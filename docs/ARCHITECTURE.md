@@ -569,6 +569,7 @@ matrix.
 | View | File | Slot | Notes |
 | --- | --- | --- | --- |
 | `MainWindow` | `views/main_window.rs` | `Main` | Sidebar (search, categories, tag filter, pinned-first list with task progress), editor and preview workspace, status bar with word count and save state. Hosts the command palette (`views/command_palette.rs`) as an overlay. |
+| `NoteList` | `views/main_window/note_list.rs` | — | The list in the sidebar. The window is drawn anew with every key that is typed, so only the rows in sight are built, however many notes there are. |
 | `BoardPane` | `views/main_window/board_pane.rs` | — | Experimental. The board in place of the editor and the preview, and the note that is edited next to it. In a narrow window, only one of the two is there. |
 | `BoardView` | `views/board.rs`, `views/board/` | — | Experimental. Cards, frames and lines; see [Boards](#boards). |
 | `NoteEditorPane` | `views/editor.rs` | — | Shared by the main window, tiles and quick notes: debounced auto-save, image paste and, in the main window, the formatting toolbar. |

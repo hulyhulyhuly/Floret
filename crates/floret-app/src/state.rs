@@ -621,6 +621,11 @@ impl AppState {
         self.visible_note_ids.iter().filter_map(|id| self.note(*id))
     }
 
+    /// The ids of [`Self::visible_notes`], in the same order.
+    pub fn visible_note_ids(&self) -> &[NoteId] {
+        &self.visible_note_ids
+    }
+
     /// Notes a category filter would show, ignoring the search.
     pub fn count_in(&self, filter: &CategoryFilter) -> usize {
         self.library.count(filter)

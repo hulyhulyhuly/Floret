@@ -5,14 +5,12 @@
 //! the bindings and the tooltips that show them.
 
 mod board_pane;
+mod note_list;
 
-use std::collections::HashMap;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use floret_core::config::ThemePreference;
 use floret_core::i18n::TextKey;
-use floret_core::markdown::TaskProgress;
 use floret_core::model::{Note, NoteId, ViewMode};
 use floret_core::search::{SearchQuery, toggle_tag_in_query};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
@@ -27,9 +25,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
-    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-    div, px, relative,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px, relative,
 };
 
 use crate::actions::{
@@ -42,8 +39,7 @@ use crate::assets::Lucide;
 use crate::library::CategoryFilter;
 use crate::state::{AppEvent, AppState, FloretAppGlobal, WindowSlot};
 use crate::text::{AppText, tr, tr_app, tr_app_fmt, tr_fmt};
-use crate::theme::{note_palette_for, sidebar_muted, ui_rems};
-use crate::views::board::DraggedNote;
+use crate::theme::{sidebar_muted, ui_rems};
 use crate::views::color_orb::{PaletteSide, color_orb};
 use crate::views::color_palette::{ColorTarget, Swatches};
 use crate::views::command_palette::{
@@ -54,13 +50,11 @@ use crate::views::history::open_version_history;
 use crate::views::note_actions;
 use crate::views::note_links::{LinkPlace, linked_note_items, toggle_link};
 use crate::views::preview::{MarkdownPreviewPane, PreviewEvent};
-use crate::views::widgets::{
-    blossom_badge, color_dot, empty_state, relative_time, row_excerpt, task_progress_badge,
-    title_bar, title_bar_controls, title_bar_row,
-};
+use crate::views::widgets::{blossom_badge, title_bar, title_bar_controls, title_bar_row};
 use crate::views::{centered_window_options, open_in_slot};
 
 use board_pane::BoardPane;
+use note_list::NoteList;
 
 /// The smallest window at 100 % UI scale.
 const MIN_SIZE: Size<f32> = Size {
@@ -69,7 +63,6 @@ const MIN_SIZE: Size<f32> = Size {
 };
 /// How long a toast stays in the status bar.
 const TOAST_DURATION: Duration = Duration::from_millis(3500);
-const EXCERPT_CHARS: usize = 90;
 
 /// Sidebar width and its drag range at 100 % UI scale.
 const SIDEBAR_WIDTH: f32 = 280.;
@@ -92,15 +85,6 @@ pub fn open_or_focus_main_window(cx: &mut App) {
     open_in_slot(WindowSlot::Main, options, cx, |window, cx| {
         cx.new(|cx| MainWindow::new(window, cx))
     });
-}
-
-/// Title, excerpt and task progress of a sidebar row, recomputed only when
-/// the note changes (all three parse Markdown).
-struct RowText {
-    updated_at: DateTime<Utc>,
-    title: SharedString,
-    excerpt: SharedString,
-    task_progress: TaskProgress,
 }
 
 struct Toast {
@@ -162,7 +146,7 @@ pub struct MainWindow {
     title_input: Entity<InputState>,
     title: LoadedTitle,
     word_count: usize,
-    row_text: HashMap<NoteId, RowText>,
+    note_list: NoteList,
     toast: Option<Toast>,
     toast_task: Option<Task<()>>,
     /// Panel sizes of the sidebar/workspace split.
@@ -172,7 +156,6 @@ pub struct MainWindow {
     layout_rem: Pixels,
     sidebar_visible: bool,
     /// Scrolls the note list to a row selected from the keyboard.
-    note_list_scroll: ScrollHandle,
     /// The command palette, or the list of notes to link to, while it is open.
     palette: Option<PaletteOverlay>,
     /// Instead of the editor and the preview, while it is shown.
@@ -303,13 +286,12 @@ impl MainWindow {
             title_input,
             title: LoadedTitle::default(),
             word_count: 0,
-            row_text: HashMap::new(),
+            note_list: NoteList::new(),
             toast: None,
             toast_task: None,
             layout: cx.new(|_| ResizableState::default()),
             layout_rem: cx.theme().font_size,
             sidebar_visible: true,
-            note_list_scroll: ScrollHandle::new(),
             palette: None,
             board: None,
             focus_handle,
@@ -356,7 +338,7 @@ impl MainWindow {
             }
             AppEvent::ConfigChanged => {
                 // Strings and the "Untitled" fallback follow the locale.
-                self.row_text.clear();
+                self.note_list.forget_texts();
                 let search = tr(cx, TextKey::SearchPlaceholder);
                 let title = tr_app(cx, AppText::TitlePlaceholderHint);
                 self.search
@@ -556,12 +538,12 @@ impl MainWindow {
 
     fn select_adjacent(&mut self, step: Step, cx: &mut Context<Self>) {
         let state = self.app.read(cx);
-        let ids: Vec<NoteId> = state.visible_notes().map(|note| note.id).collect();
+        let ids = state.visible_note_ids().to_vec();
         let current = state.active_note_id();
         let Some(ix) = adjacent_index(&ids, current.as_ref(), step) else {
             return;
         };
-        self.note_list_scroll.scroll_to_item(ix);
+        self.note_list.scroll_to(ix);
         if current != Some(ids[ix]) {
             let id = ids[ix];
             self.app
@@ -658,13 +640,9 @@ impl MainWindow {
                 self.close_palette(false, window, cx);
                 self.app
                     .update(cx, |state, cx| state.set_active_note(Some(id), cx));
-                if let Some(ix) = self
-                    .app
-                    .read(cx)
-                    .visible_notes()
-                    .position(|note| note.id == id)
-                {
-                    self.note_list_scroll.scroll_to_item(ix);
+                let ids = self.app.read(cx).visible_note_ids();
+                if let Some(ix) = ids.iter().position(|other| *other == id) {
+                    self.note_list.scroll_to(ix);
                 }
                 if self.board.is_some() {
                     self.show_active_note(cx);
@@ -1247,188 +1225,6 @@ impl MainWindow {
             .child(div().flex_none().h(px(1.)).mx_2().bg(theme.sidebar_border))
             .child(header)
             .child(content)
-    }
-
-    fn render_note_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let untitled = tr(cx, TextKey::Untitled);
-        let state = self.app.read(cx);
-        let active = state.active_note_id();
-        let notes: Vec<Note> = state.visible_notes().cloned().collect();
-        let searching = !state.search_query().trim().is_empty();
-        let tiles: Vec<NoteId> = state.windows.tile_windows.keys().copied().collect();
-        let theme = cx.theme().clone();
-        let muted = sidebar_muted(&theme);
-        let shows_board = self.board.is_some();
-        let this = cx.entity().downgrade();
-
-        if notes.is_empty() {
-            let message = if searching {
-                tr(cx, TextKey::NoSearchResults)
-            } else {
-                tr(cx, TextKey::NoNotes)
-            };
-            return div()
-                .flex_1()
-                .min_h_0()
-                .child(empty_state(message, cx))
-                .into_any_element();
-        }
-
-        // Keep the cache to notes that still exist.
-        self.row_text
-            .retain(|id, _| notes.iter().any(|note| note.id == *id));
-        let rows: Vec<AnyElement> = notes
-            .iter()
-            .enumerate()
-            .map(|(ix, note)| {
-                let text = self.row_text.entry(note.id).or_insert_with(|| RowText {
-                    updated_at: DateTime::<Utc>::MIN_UTC,
-                    title: SharedString::default(),
-                    excerpt: SharedString::default(),
-                    task_progress: TaskProgress::default(),
-                });
-                if text.updated_at != note.updated_at || text.title.is_empty() {
-                    text.updated_at = note.updated_at;
-                    let title = note.display_title(untitled);
-                    // Ask for enough text that stripping the title still
-                    // leaves a full excerpt; the row ellipsizes the rest.
-                    let excerpt = note.excerpt(EXCERPT_CHARS + title.chars().count());
-                    text.excerpt = row_excerpt(&excerpt, &title).into();
-                    text.title = title.into();
-                    text.task_progress = note.task_progress();
-                }
-                let progress = text.task_progress;
-                let id = note.id;
-                let is_active = active == Some(id);
-                let palette = note_palette_for(note.color, cx);
-                h_flex()
-                    .id(("note", ix))
-                    .debug_selector(move || format!("row-{id}"))
-                    .mx_1()
-                    .px_2()
-                    .py_2()
-                    .gap_2()
-                    .items_start()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .border_l_2()
-                    .border_color(if is_active {
-                        palette.dot
-                    } else {
-                        gpui_kit::transparent_black()
-                    })
-                    .when(is_active, |this| this.bg(theme.list_active))
-                    .hover(|this| this.bg(theme.list_hover))
-                    .child(
-                        div()
-                            .pt(ui_rems(5.))
-                            .child(color_dot(note.color, ui_rems(9.), cx)),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .font_medium()
-                                            .child(text.title.clone()),
-                                    )
-                                    .when(progress.has_tasks(), |this| {
-                                        this.child(task_progress_badge(
-                                            progress, &palette, false, cx,
-                                        ))
-                                    })
-                                    .when(note.pinned, |this| {
-                                        this.child(
-                                            Icon::new(Lucide::Pin).xsmall().text_color(muted),
-                                        )
-                                    })
-                                    .when(tiles.contains(&id) || note.tile_open, |this| {
-                                        this.child(
-                                            div()
-                                                .flex_none()
-                                                .px_1()
-                                                .rounded(ui_rems(4.))
-                                                .text_xs()
-                                                .bg(palette.header_bg)
-                                                .text_color(palette.accent)
-                                                .child(tr_app(cx, AppText::TileBadge)),
-                                        )
-                                    }),
-                            )
-                            .when(!text.excerpt.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(text.excerpt.clone()),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(relative_time(note.updated_at, cx)),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.app
-                            .update(cx, |state, cx| state.set_active_note(Some(id), cx));
-                        this.show_active_note(cx);
-                    }))
-                    .when(shows_board, |this| {
-                        let title = text.title.clone();
-                        this.on_drag(DraggedNote { id, title }, |dragged, _, _, cx| {
-                            cx.new(|_| dragged.clone())
-                        })
-                    })
-                    .context_menu({
-                        let this = this.clone();
-                        move |menu, window, cx| {
-                            let menu = menu.when(shows_board, |menu| {
-                                let this = this.clone();
-                                let item = PopupMenuItem::new(tr_app(cx, AppText::AddToBoard))
-                                    .icon(Icon::new(Lucide::Workflow))
-                                    .on_click(move |_, _, cx| {
-                                        this.update(cx, |this, cx| this.add_to_board(id, cx)).ok();
-                                    });
-                                menu.item(item).separator()
-                            });
-                            note_actions::note_menu(menu, id, window, cx)
-                        }
-                    })
-                    .into_any_element()
-            })
-            .collect();
-
-        // A scroll handle of our own (instead of `overflow_y_scrollbar`) lets
-        // keyboard navigation scroll the selected row into view.
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .child(
-                v_flex()
-                    .id("note-list")
-                    .size_full()
-                    .py_1()
-                    .gap_0p5()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.note_list_scroll)
-                    .children(rows),
-            )
-            .vertical_scrollbar(&self.note_list_scroll)
-            .into_any_element()
     }
 
     fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2051,18 +1847,5 @@ mod tests {
         assert_eq!(adjacent_index(&[7], Some(&7), Step::Next), Some(0));
         assert_eq!(adjacent_index::<i32>(&[], None, Step::Next), None);
         assert_eq!(adjacent_index(&[], Some(&1), Step::Previous), None);
-    }
-
-    #[test]
-    fn row_excerpt_drops_a_repeated_title_at_a_word_boundary() {
-        assert_eq!(
-            row_excerpt("Welcome to Floret Floret keeps notes", "Welcome to Floret"),
-            "Floret keeps notes"
-        );
-        assert_eq!(row_excerpt("Groceries", "Groceries"), "");
-        // Not a word boundary: "Plan" must not eat the start of "Planning".
-        assert_eq!(row_excerpt("Planning ahead", "Plan"), "Planning ahead");
-        assert_eq!(row_excerpt("Body text", "Other title"), "Body text");
-        assert_eq!(row_excerpt("Body text", ""), "Body text");
     }
 }
