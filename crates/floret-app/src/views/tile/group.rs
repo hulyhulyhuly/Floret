@@ -906,6 +906,32 @@ mod tests {
         assert_eq!(cx.windows().len(), 1);
     }
 
+    /// Which of the notes of the only window is in front according to the disk.
+    fn front_on_disk(app: &TestApp) -> Option<usize> {
+        let stored = app.other_process().tile_groups().expect("read");
+        let front = stored.of(app.notes[0]).map(TileGroup::front)?;
+        app.notes.iter().position(|note| *note == front)
+    }
+
+    #[gpui_kit::test]
+    fn the_tile_in_front_is_stored_soon(cx: &mut TestAppContext) {
+        let (app, window) = start(&["first", "second", "third"], GroupLayout::Tabs, cx);
+        click_on(window, "tile-tab-1", cx);
+        click_on(window, "tile-tab-2", cx);
+        assert_eq!(front_on_disk(&app), Some(0), "not at every click");
+        app.wait(Duration::from_secs(1), cx);
+        assert_eq!(front_on_disk(&app), Some(2));
+
+        // One that joins comes to the front, too.
+        act(window, DetachTile, cx);
+        let guest = app.notes[2];
+        app.state.update(cx, |state, cx| {
+            assert!(state.join_tiles(app.notes[0], &[guest], None, Side::After, guest, cx));
+        });
+        app.wait(Duration::from_secs(1), cx);
+        assert_eq!(front_on_disk(&app), Some(2));
+    }
+
     #[gpui_kit::test]
     fn hidden_windows_come_back_as_they_were(cx: &mut TestAppContext) {
         let (app, window) = start(&["first", "second", "third"], GroupLayout::Tabs, cx);
@@ -913,9 +939,7 @@ mod tests {
         cx.update(hide_tile_windows);
         cx.run_until_parked();
         assert!(windows(&app, cx).is_empty() && cx.windows().is_empty());
-        let stored = app.other_process().tile_groups().expect("read");
-        let front_on_disk = stored.of(app.notes[0]).map(TileGroup::front);
-        assert_eq!(front_on_disk, Some(app.notes[1]));
+        assert_eq!(front_on_disk(&app), Some(1));
 
         assert_eq!(cx.update(crate::commands::restore_tiles), 1);
         // Asking for another one of them does not make a second window.

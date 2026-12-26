@@ -34,6 +34,8 @@ const HISTORY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 /// How long to wait before writing changes the store refused once more.
 pub const SAVE_RETRY_DELAY: Duration = Duration::from_secs(5);
+/// Which tile is in front is stored this long after the user has turned to it.
+const FRONT_SAVE_DELAY: Duration = Duration::from_millis(600);
 
 /// Something views may want to react to beyond a re-render.
 #[derive(Debug, Clone, PartialEq)]
@@ -462,6 +464,7 @@ pub struct AppState {
     migration_hold: Option<WriterHold>,
     /// Writes the library's pending changes once the store takes them.
     pending_retry: Option<Task<()>>,
+    front_save: Option<Task<()>>,
     /// Messages from the start (e.g. about a damaged settings file), and
     /// whether they are errors, for the main window to show once it exists.
     startup_notices: Vec<(SharedString, bool)>,
@@ -487,6 +490,7 @@ impl AppState {
             migration: None,
             migration_hold: None,
             pending_retry: None,
+            front_save: None,
             startup_notices: Vec::new(),
             windows: WindowRegistry::default(),
         };
@@ -827,7 +831,7 @@ impl AppState {
         if self.report(result, cx).is_none() {
             return false;
         }
-        self.library.bring_to_front(front);
+        self.bring_tile_to_front(front, cx);
         self.arrange_windows(&places, &[], cx);
         self.notes_changed(cx);
         true
@@ -857,15 +861,20 @@ impl AppState {
     }
 
     /// Shows the tile of `id` in front in the window it shares with others. That is
-    /// stored by [`Self::save_tile_fronts`].
+    /// stored once the user has come to rest there.
     pub fn bring_tile_to_front(&mut self, id: NoteId, cx: &mut Context<Self>) {
         if self.library.bring_to_front(id) {
+            self.front_save = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(FRONT_SAVE_DELAY).await;
+                this.update(cx, |state, _| state.save_tile_fronts()).ok();
+            }));
             cx.notify();
         }
     }
 
     /// Stores which tiles are in front, unless that is not possible right now.
     pub fn save_tile_fronts(&mut self) {
+        self.front_save = None;
         if let Err(error) = self.library.save_fronts() {
             tracing::debug!(%error, "did not save which tiles are in front");
         }
