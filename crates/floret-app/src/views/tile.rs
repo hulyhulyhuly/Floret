@@ -13,7 +13,8 @@
 //! rolled-up tile has a badge instead ([`tile_links`](crate::views::tile_links)).
 //!
 //! Several notes can share the window, below each other or behind tabs; [`group`] is
-//! about that. One of them is in front then, and that is the one meant here.
+//! about that, [`docking`] and [`tab_drag`] are about dragging them together, in the
+//! window and out of it. One of them is in front then, and that is the one meant here.
 //!
 //! Keyboard: the root carries [`TILE_CONTEXT`], plus [`TILE_VIEW_CONTEXT`]
 //! while not editing; see [`crate::actions`] for the bindings. Shortcuts
@@ -28,7 +29,11 @@
 //! notes keep it marked so it reopens at launch or when the notes are shown
 //! ([`restore_tile_window`]).
 
+mod docking;
 mod group;
+mod tab_drag;
+#[cfg(test)]
+mod testing;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -44,8 +49,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, AsyncWindowContext, Bounds, Context, DisplayId, Entity,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyContext, MouseButton,
+    AnyElement, AnyView, App, AppContext as _, AsyncWindowContext, Bounds, Context, DisplayId,
+    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyContext, MouseButton,
     MouseDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, Size,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
     WindowBackgroundAppearance, WindowBounds, WindowOptions, div, point, px, size,
@@ -81,8 +86,10 @@ use crate::views::{
     TITLE_BAR_HEIGHT_AT_100, TITLE_BAR_START_PADDING, note_actions, open_in_slot_with,
     title_bar_window_options,
 };
+use docking::{TileDocking, dock_after_drag};
 use group::Card;
 pub(crate) use group::{stack_linked_tiles, stackable_tiles};
+use tab_drag::TileDrag;
 
 /// Geometry is written this long after the last move or resize.
 const GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(600);
@@ -348,17 +355,19 @@ pub fn hide_tile_windows(cx: &mut App) {
     for handle in handles {
         handle
             .update(cx, |root, window, cx| {
-                let tile = root
-                    .downcast::<Root>()
-                    .ok()
-                    .and_then(|root| root.read(cx).view().clone().downcast::<TileView>().ok());
-                if let Some(tile) = tile {
+                if let Some(tile) = tile_view(root, cx) {
                     tile.update(cx, |tile, cx| tile.save_before_close(window, cx));
                 }
                 window.remove_window();
             })
             .ok();
     }
+}
+
+/// What a window with this `root` shows, if it is one with tiles.
+fn tile_view(root: AnyView, cx: &App) -> Option<Entity<TileView>> {
+    let root = root.downcast::<Root>().ok()?;
+    root.read(cx).view().clone().downcast().ok()
 }
 
 /// Where a tile opens, and on which display: where it was, or centered on the primary
@@ -482,6 +491,8 @@ pub struct TileView {
     editor: Option<Entity<NoteEditorPane>>,
     /// The list of notes to choose one from, to link it or to add it to the window.
     palette: Option<PaletteOverlay>,
+    /// The tab or the header that the mouse button is held on.
+    drag: Option<TileDrag>,
     pub(super) link_strip: Entity<LinkStrip>,
     /// Bounds not yet written, and what they are those of; flushed by the timer, on
     /// close and on quit.
@@ -510,6 +521,7 @@ impl TileView {
     ) -> Self {
         let app = FloretAppGlobal::state(cx);
         let links = TileLinks::shared(cx);
+        let docking = TileDocking::shared(cx);
         let subscriptions = vec![
             // `render` picks up body changes; layer and title follow the notes.
             cx.observe_in(&app, window, |this, _, window, cx| {
@@ -518,6 +530,10 @@ impl TileView {
             }),
             cx.subscribe_in(&app, window, Self::on_app_event),
             cx.observe(&links, |_, _, cx| cx.notify()),
+            cx.observe_in(&docking, window, |this, _, window, cx| {
+                this.sync_opacity(window, cx);
+                cx.notify();
+            }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.on_bounds_changed(window, cx);
             }),
@@ -529,7 +545,10 @@ impl TileView {
                 this.flush_geometry(cx);
                 async {}
             }),
-            cx.on_release(|this, cx| this.flush_geometry(cx)),
+            cx.on_release(|this, cx| {
+                this.flush_geometry(cx);
+                this.forget_drag(cx);
+            }),
         ];
         // A close the user asked for (not quitting) un-marks the tiles.
         let this = cx.entity().downgrade();
@@ -562,6 +581,7 @@ impl TileView {
             window_title: String::new(),
             editor: None,
             palette: None,
+            drag: None,
             link_strip: cx.new(|cx| LinkStrip::new(note_id, window, cx)),
             pending_geometry: None,
             save_geometry: None,
@@ -746,10 +766,11 @@ impl TileView {
         .detach();
     }
 
-    /// Follows `AppConfig::tile_opacity`: a translucent tile needs a
-    /// transparent window and a Root that paints no opaque background.
+    /// Follows `AppConfig::tile_opacity`, and lets through more of what is behind while
+    /// the window is dragged there. A translucent tile needs a transparent window and a
+    /// Root that paints no opaque background.
     fn sync_opacity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let opacity = self.app.read(cx).config().tile_opacity;
+        let opacity = self.app.read(cx).config().tile_opacity * self.dragged_opacity(cx);
         if is_translucent(opacity) == self.translucent {
             return;
         }
@@ -1582,8 +1603,11 @@ impl Render for TileView {
             .on_action(cx.listener(Self::on_toggle_layout))
             .on_action(cx.listener(Self::on_show_next))
             .on_action(cx.listener(Self::on_show_previous))
+            .on_action(cx.listener(Self::on_move_backward))
+            .on_action(cx.listener(Self::on_move_forward))
             .on_action(cx.listener(Self::on_close_all))
             .size_full()
+            .opacity(self.dragged_opacity(cx))
             .when(!is_stack, |this| this.bg(paper))
             .text_color(palette.foreground)
             .border_1()
@@ -1593,6 +1617,7 @@ impl Render for TileView {
                     |this, event: &MouseDownEvent, window, cx| {
                         if event.button == MouseButton::Left {
                             snap_after_drag(this.note_id, window, cx);
+                            dock_after_drag(this.note_id, window, cx);
                         }
                     },
                 ))
@@ -1608,6 +1633,10 @@ impl Render for TileView {
                 this.child(hover_listeners(self.contents.notes.clone(), window, cx))
             })
             .children(link_frame(&notes, &palette, cx))
+            .children(self.render_offer(&palette, cx))
+            .when_some(self.contents.layout, |this, layout| {
+                this.child(self.render_drag(layout, &palette, cx))
+            })
             .children(self.palette.as_ref().map(PaletteOverlay::element))
             .into_any_element()
     }

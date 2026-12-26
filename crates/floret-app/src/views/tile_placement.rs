@@ -94,7 +94,8 @@ pub(super) fn other_tiles(id: NoteId, cx: &mut App) -> Vec<(NoteId, RawWindowHan
         .collect()
 }
 
-fn tile_handle(id: NoteId, cx: &mut App) -> Option<RawWindowHandle> {
+/// The window that shows the tile of `id`, unless that is the one being updated.
+pub(super) fn tile_handle(id: NoteId, cx: &mut App) -> Option<RawWindowHandle> {
     let state = FloretAppGlobal::state(cx).read(cx);
     let window = *state.windows.tile_windows.get(&id)?;
     let handle = window.update(cx, |_, window, _| window_ext::raw_handle(window));
@@ -203,20 +204,22 @@ pub(super) fn snap_after_drag(id: NoteId, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             let input = drag_ended(cx).await;
-            let is_moved = cx.update(|window, _| {
-                let now = window.bounds();
-                // Another size means that the tile was resized, or dropped where the
-                // system does that. A screen with another scale changes it, too, but
-                // by less than a pixel.
-                let grown = now.size - before.size;
-                let is_same_size = grown.width.abs() < px(1.) && grown.height.abs() < px(1.);
-                now.origin != before.origin && is_same_size
-            });
+            let is_moved = cx.update(|window, _| is_moved(before, window));
             if is_moved.unwrap_or(false) && !input.place_freely {
                 snap(id, cx);
             }
         })
         .detach();
+}
+
+/// Whether `window`, which was at `before`, has been moved since then and not resized.
+pub(super) fn is_moved(before: Bounds<Pixels>, window: &Window) -> bool {
+    let now = window.bounds();
+    // It gets another size also where the system does that when it is let go. A screen
+    // with another scale changes it, too, but by less than a pixel.
+    let grown = now.size - before.size;
+    let is_same_size = grown.width.abs() < px(1.) && grown.height.abs() < px(1.);
+    now.origin != before.origin && is_same_size
 }
 
 /// Waits until the user has let go of the mouse button and it is known where the window

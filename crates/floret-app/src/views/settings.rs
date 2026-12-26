@@ -644,11 +644,21 @@ impl SettingsView {
             )
             .description(tr_app(cx, AppText::TileSnappingHint))
         });
+        let docking = capabilities.placement.then(|| {
+            switch_item(
+                tr_app(cx, AppText::TileDocking),
+                |c| c.tile_docking,
+                |c, v| c.tile_docking = v,
+                defaults.tile_docking,
+            )
+            .description(tr_app(cx, AppText::TileDockingHint))
+        });
         let experiments = SettingGroup::new()
             .title(tr_app(cx, AppText::Experiments))
             .item(links)
             .item(resonance)
-            .items(snapping);
+            .items(snapping)
+            .items(docking);
         let page = SettingPage::new(tr(cx, TextKey::SettingsTiles))
             .icon(Icon::new(Lucide::StickyNote))
             .group(group)

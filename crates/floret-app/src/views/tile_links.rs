@@ -47,12 +47,11 @@ use crate::views::note_links::{
     LinkPlace, arrow, go_to_note, goes_elsewhere, linked_note_items, linked_rows, shortened,
     toggle_link,
 };
+use crate::views::pointer_drag::{DRAG_DISTANCE, on_escape, pointer_listeners};
 use crate::views::tile::{stack_linked_tiles, stackable_tiles};
 use crate::views::tile_placement::{gather_linked_tiles, other_tiles};
+use crate::views::widgets::action_pill;
 
-/// How far the pointer moves with the button held until it drags the handle.
-/// Anything less is a click.
-const DRAG_DISTANCE: f64 = 4.;
 /// How long the pointer rests on a strip or a title before the linked tiles light up.
 /// Crossing the desktop takes less.
 const HOVER_DELAY: Duration = Duration::from_millis(120);
@@ -381,13 +380,7 @@ impl LinkStrip {
 
     fn start_dragging(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
-        let this = cx.weak_entity();
-        self.escape = Some(cx.intercept_keystrokes(move |event, _, cx| {
-            if event.keystroke.key == "escape" {
-                this.update(cx, |this, cx| this.stop_dragging(cx)).ok();
-                cx.stop_propagation();
-            }
-        }));
+        self.escape = Some(on_escape(Self::stop_dragging, cx));
         let drag = LinkDrag {
             source: self.note_id,
             target: None,
@@ -663,34 +656,6 @@ impl LinkStrip {
             cx.notify();
         }
     }
-
-    /// Listens to the pointer in the whole window and, while a button is held,
-    /// outside of it: once pressed, the handle is dragged away from its strip.
-    fn pointer_listeners(cx: &Context<Self>) -> impl IntoElement + use<> {
-        let this = cx.weak_entity();
-        canvas(
-            |_, _, _| {},
-            move |_, _, window, _| {
-                window.on_mouse_event({
-                    let this = this.clone();
-                    move |event: &MouseMoveEvent, phase, window, cx| {
-                        if phase.capture() {
-                            this.update(cx, |this, cx| this.on_pointer_moved(event, window, cx))
-                                .ok();
-                        }
-                    }
-                });
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase.capture() && event.button == MouseButton::Left {
-                        this.update(cx, |this, cx| this.on_release(event, window, cx))
-                            .ok();
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size_0()
-    }
 }
 
 impl Render for LinkStrip {
@@ -729,7 +694,12 @@ impl Render for LinkStrip {
                     this.child(self.render_chip_row(chips, cx))
                 }
             })
-            .child(Self::pointer_listeners(cx))
+            // Once pressed, the handle is dragged away from its strip.
+            .child(pointer_listeners(
+                Self::on_pointer_moved,
+                Self::on_release,
+                cx,
+            ))
             .into_any_element()
     }
 }
@@ -917,18 +887,7 @@ pub(crate) fn link_frame(notes: &[Note], palette: &NotePalette, cx: &App) -> Opt
         .items_center()
         .justify_center()
         .bg(palette.accent.opacity(0.12))
-        .child(
-            h_flex()
-                .gap_1()
-                .px_2()
-                .py_0p5()
-                .rounded_full()
-                .bg(palette.accent)
-                .text_color(palette.surface_bg)
-                .text_sm()
-                .child(Icon::new(Lucide::Link).small())
-                .child(tr_app(cx, label)),
-        );
+        .child(action_pill(Lucide::Link, label, palette, cx));
     Some(around.into_any_element())
 }
 

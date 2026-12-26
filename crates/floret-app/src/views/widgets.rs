@@ -5,7 +5,7 @@ use floret_core::markdown::TaskProgress;
 use floret_core::model::NoteColor;
 use floret_core::storage::IMAGE_EXTENSIONS;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Icon, TitleBar, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex};
 use gpui_kit::{
     App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Rems, SharedString,
     Styled as _, Window, div, img, px,
@@ -176,6 +176,20 @@ pub(crate) fn task_progress_badge(
             "{}/{}",
             progress.done, progress.total
         )))
+}
+
+/// Says on top of a tile what letting go of something does there.
+pub(crate) fn action_pill(icon: Lucide, text: AppText, palette: &NotePalette, cx: &App) -> Div {
+    h_flex()
+        .gap_1()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .bg(palette.accent)
+        .text_color(palette.surface_bg)
+        .text_sm()
+        .child(Icon::new(icon).small())
+        .child(tr_app(cx, text))
 }
 
 /// "Just now", "5 min ago", "Yesterday" or a local date.

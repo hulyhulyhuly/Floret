@@ -5,8 +5,8 @@
 //! are those of that note. The window itself, with its place, its layer and whether it is
 //! rolled up, belongs to the group ([`TileGroup`]).
 //!
-//! Notes come into a window by the list that [`JoinTile`] opens, or all at once if they
-//! are linked ([`stack_linked_tiles`]).
+//! Notes come into a window by the list that [`JoinTile`] opens, by dragging their tile
+//! there ([`super::docking`]), or all at once if they are linked ([`stack_linked_tiles`]).
 
 use floret_core::groups::{GroupLayout, Side, TileGroup};
 use floret_core::i18n::TextKey;
@@ -455,7 +455,7 @@ impl TileView {
     }
 
     /// What the tab and the card of a note have in common: they show its links, a click
-    /// turns to it, and the middle button closes it.
+    /// turns to it, the middle button closes it, and it can be dragged.
     fn stands_for(
         &self,
         element: Stateful<Div>,
@@ -467,8 +467,9 @@ impl TileView {
             .when(has_links, |this| shows_links(this, id, cx))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.bring_to_front(id, window, cx);
+                    this.on_tile_pressed(id, event, cx);
                 }),
             )
             .on_mouse_down(
@@ -477,6 +478,7 @@ impl TileView {
                     this.close_note(id, window, cx);
                 }),
             )
+            .when(self.is_dragged(id), |this| this.opacity(0.5))
     }
 
     /// The row with a tab for each note.
@@ -560,7 +562,7 @@ impl TileView {
             })
             .child(div().min_w_0().truncate().child(title))
             .when(is_front, |this| {
-                this.child(div().flex_none().child(self.close_tool(id, cx)))
+                this.child(not_dragged(div().child(self.close_tool(id, cx))))
             });
         let tab = self.stands_for(tab, id, cx);
         self.with_menu(tab, id, false, cx)
@@ -684,13 +686,13 @@ impl TileView {
         let color = color_orb(target, note.color, PaletteSide::Below, window, cx);
         // Those of the others would only be in the way of their titles.
         let tools = is_front.then(|| {
-            h_flex()
+            let tools = h_flex()
                 .debug_selector(|| "card-tools".into())
-                .flex_none()
                 .gap_0p5()
                 .children(self.note_tools(id, cx))
                 .child(self.detach_tool(id, cx))
-                .child(self.close_tool(id, cx))
+                .child(self.close_tool(id, cx));
+            not_dragged(tools)
         });
         let header = h_flex()
             .id("card-header")
@@ -732,6 +734,14 @@ impl TileView {
     }
 }
 
+/// Lets `tools` keep the mouse button to themselves, so that the tab or the header that they
+/// are in is not dragged by them.
+fn not_dragged(tools: Div) -> Div {
+    tools
+        .flex_none()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 /// Whether the header of a card in a window this wide has room for the badge with its tasks
 /// next to the title.
 fn has_room_for_progress(is_front: bool, window_width: Pixels, rem: Pixels) -> bool {
@@ -752,95 +762,15 @@ mod tests {
     use floret_core::model::NoteGeometry;
     use floret_core::storage::NoteStore as _;
     use gpui_kit::{
-        AnyWindowHandle, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-        point, size,
+        Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size,
     };
 
     use super::*;
     use crate::actions::{CloseWindow, EditInPlace, ToggleTileShade};
     use crate::state::{AppEvent, TileUnit};
-    use crate::test_app::{
-        TestApp, act_and_type, bounds, click, close, grant_resize, resize, view,
-    };
+    use crate::test_app::{TestApp, act_and_type, bounds, close, grant_resize, resize, view};
+    use crate::views::tile::testing::{act, click_on, frame, front, join, start, title, windows};
     use crate::views::tile::{hide_tile_windows, restore_tile_window, tile_unshaded_min_size};
-
-    /// The app with a note for each body, the tiles of all of them in one window, and
-    /// the first one in front.
-    fn start(
-        bodies: &[&str],
-        layout: GroupLayout,
-        cx: &mut TestAppContext,
-    ) -> (TestApp, AnyWindowHandle) {
-        let app = TestApp::start(bodies, cx);
-        let window = app.open_tile(app.notes[0], cx);
-        join(&app, 0, &app.notes[1..], layout, cx);
-        assert_eq!(app.open_tile(app.notes[0], cx), window);
-        resize(window, size(px(400.), px(600.)), cx);
-        app.wait(Duration::from_secs(1), cx);
-        (app, window)
-    }
-
-    fn join(
-        app: &TestApp,
-        host: usize,
-        guests: &[NoteId],
-        layout: GroupLayout,
-        cx: &mut TestAppContext,
-    ) {
-        let host = app.notes[host];
-        app.state.update(cx, |state, cx| {
-            assert!(state.join_tiles(host, guests, Some(layout), Side::After, host, cx));
-        });
-        cx.run_until_parked();
-    }
-
-    /// Which notes have a tile in each window that is open, in their order.
-    fn windows(app: &TestApp, cx: &TestAppContext) -> Vec<Vec<usize>> {
-        app.state.read_with(cx, |state, _| {
-            let index_of = |id: &NoteId| app.notes.iter().position(|note| note == id);
-            let handles = state.windows.tile_handles();
-            let mut windows: Vec<Vec<_>> = handles
-                .iter()
-                .map(|handle| {
-                    let shown = state.windows.tile_windows.iter();
-                    let shown = shown.filter(|(_, other)| *other == handle);
-                    let first = shown.map(|(id, _)| *id).next().expect("a tile");
-                    let members = state.tile_members(first).iter();
-                    members.filter_map(index_of).collect()
-                })
-                .collect();
-            windows.sort();
-            windows
-        })
-    }
-
-    /// The note that the window shows in front, as its index.
-    fn front(app: &TestApp, window: AnyWindowHandle, cx: &mut TestAppContext) -> usize {
-        let id = view::<TileView>(window, cx).read_with(cx, |tile, _| tile.note_id);
-        let index = app.notes.iter().position(|note| *note == id);
-        index.expect("one of the notes")
-    }
-
-    fn title(window: AnyWindowHandle, cx: &mut TestAppContext) -> String {
-        view::<TileView>(window, cx).read_with(cx, |tile, _| tile.window_title.clone())
-    }
-
-    fn frame(app: &TestApp, index: usize, cx: &TestAppContext) -> TileFrame {
-        let id = app.notes[index];
-        let frame = app.state.read_with(cx, |state, _| state.tile_frame(id));
-        frame.expect("the note")
-    }
-
-    fn click_on(window: AnyWindowHandle, selector: &'static str, cx: &mut TestAppContext) {
-        let place = bounds(window, selector, cx).expect("drawn").center();
-        click(window, place, cx);
-        cx.run_until_parked();
-    }
-
-    fn act(window: AnyWindowHandle, action: impl gpui_kit::Action, cx: &mut TestAppContext) {
-        cx.dispatch_action(window, action);
-        cx.run_until_parked();
-    }
 
     #[gpui_kit::test]
     fn a_note_from_the_list_comes_into_the_window(cx: &mut TestAppContext) {

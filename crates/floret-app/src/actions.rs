@@ -114,6 +114,10 @@ gpui_kit::actions!(
         ShowNextTile,
         /// Turn to the previous tile in the window.
         ShowPreviousTile,
+        /// Let the tile in front change places with the one before it.
+        MoveTileBackward,
+        /// Let the tile in front change places with the one after it.
+        MoveTileForward,
         /// Close the window and all tiles in it.
         CloseAllTiles,
     ]
@@ -386,6 +390,8 @@ shortcut_table! {
     TileLayout => Shortcut::new(Scope::Tile, Local(AppText::ToggleTileLayout), &["secondary-shift-g"], unit::<ToggleTileLayout>),
     TileNext => Shortcut::new(Scope::Tile, Local(AppText::NextTile), &["ctrl-tab"], unit::<ShowNextTile>),
     TilePrevious => Shortcut::new(Scope::Tile, Local(AppText::PreviousTile), &["ctrl-shift-tab"], unit::<ShowPreviousTile>),
+    TileMoveBackward => Shortcut::new(Scope::Tile, Local(AppText::MoveTileBackward), &["ctrl-shift-pageup"], unit::<MoveTileBackward>),
+    TileMoveForward => Shortcut::new(Scope::Tile, Local(AppText::MoveTileForward), &["ctrl-shift-pagedown"], unit::<MoveTileForward>),
     TileCloseAll => Shortcut::new(Scope::Tile, Local(AppText::CloseAllTiles), &["secondary-shift-w"], unit::<CloseAllTiles>),
 
     // Quick notes.

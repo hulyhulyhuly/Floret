@@ -18,6 +18,7 @@ pub mod note_actions;
 pub(crate) mod note_links;
 pub(crate) mod note_text;
 pub mod notepad;
+mod pointer_drag;
 pub mod preview;
 pub mod settings;
 pub mod shortcuts;
