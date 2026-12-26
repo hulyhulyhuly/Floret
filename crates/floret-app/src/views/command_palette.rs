@@ -6,13 +6,15 @@
 //!
 //! With [`PaletteContent::LinksOf`], it is the way to link a note with any other one
 //! instead: it offers nothing but notes, and checks those that are linked already. With
-//! [`PaletteContent::JoinTile`], it is the way to put a note into the window of another.
+//! [`PaletteContent::JoinTile`], it is the way to put a note into the window of another,
+//! and with [`PaletteContent::BoardNotes`] onto the board.
 //!
 //! The palette is rendered as a modal overlay inside the main window or a tile
 //! ([`PaletteOverlay`]) and reports choices back via [`CommandPaletteEvent`] so it
 //! never depends on other windows or pane internals.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use floret_core::config::{ColorTheme, ThemePreference, ZoomStep};
 use floret_core::fuzzy::fuzzy_score;
@@ -56,6 +58,9 @@ pub enum PaletteContent {
     /// The notes that can come into the window of the tile of this one. Those with a tile
     /// on the desktop come first.
     JoinTile(NoteId),
+    /// All notes, to put them onto the board. Those that are there already are checked, and
+    /// come last. They are offered all the same, to find them there.
+    BoardNotes,
 }
 
 impl PaletteContent {
@@ -64,6 +69,7 @@ impl PaletteContent {
             Self::NotesAndCommands => AppText::CommandPalettePlaceholder,
             Self::LinksOf(_) => AppText::LinkPickerPlaceholder,
             Self::JoinTile(_) => AppText::JoinPickerPlaceholder,
+            Self::BoardNotes => AppText::BoardPickerPlaceholder,
         }
     }
 
@@ -73,6 +79,7 @@ impl PaletteContent {
             Self::NotesAndCommands => AppText::PaletteHintSelect,
             Self::LinksOf(_) => AppText::PaletteHintLink,
             Self::JoinTile(_) => AppText::PaletteHintJoin,
+            Self::BoardNotes => AppText::PaletteHintAddToBoard,
         }
     }
 
@@ -95,6 +102,7 @@ pub enum PaletteCommand {
     ExportMarkdown,
     VersionHistory,
     SetViewMode(ViewMode),
+    ShowBoard,
     ToggleSidebar,
     OpenSettings,
     OpenShortcuts,
@@ -122,8 +130,8 @@ struct NoteEntry {
     id: NoteId,
     color: NoteColor,
     pinned: bool,
-    /// See [`PaletteContent::LinksOf`].
-    linked: bool,
+    /// See [`PaletteContent::LinksOf`] and [`PaletteContent::BoardNotes`].
+    is_checked: bool,
     title: SharedString,
     category: SharedString,
     excerpt: SharedString,
@@ -299,17 +307,24 @@ fn note_secondary_hint(note: &NoteEntry, uncategorized: &'static str) -> SharedS
 fn snapshot_notes(content: PaletteContent, state: &AppState) -> Vec<NoteEntry> {
     let untitled = state.locale().tr(TextKey::Untitled);
     let is_offered = |id: NoteId| match content {
-        PaletteContent::NotesAndCommands => true,
+        PaletteContent::NotesAndCommands | PaletteContent::BoardNotes => true,
         PaletteContent::LinksOf(source) => id != source,
         PaletteContent::JoinTile(host) => !state.tile_members(host).contains(&id),
     };
-    let is_linked = |id: NoteId| match content {
+    let on_board: HashSet<NoteId> = state
+        .board()
+        .filter(|_| content == PaletteContent::BoardNotes)
+        .map(|board| board.cards().iter().map(|card| card.note).collect())
+        .unwrap_or_default();
+    let is_checked = |id: NoteId| match content {
         PaletteContent::LinksOf(source) => state.links_to(source, id),
+        PaletteContent::BoardNotes => on_board.contains(&id),
         PaletteContent::NotesAndCommands | PaletteContent::JoinTile(_) => false,
     };
     let comes_first = |entry: &NoteEntry| match content {
         PaletteContent::JoinTile(_) => state.windows.tile_windows.contains_key(&entry.id),
-        PaletteContent::NotesAndCommands | PaletteContent::LinksOf(_) => entry.linked,
+        PaletteContent::NotesAndCommands | PaletteContent::LinksOf(_) => entry.is_checked,
+        PaletteContent::BoardNotes => !entry.is_checked,
     };
     let mut entries: Vec<NoteEntry> = state
         .notes()
@@ -323,7 +338,7 @@ fn snapshot_notes(content: PaletteContent, state: &AppState) -> Vec<NoteEntry> {
                 id: note.id,
                 color: note.color,
                 pinned: note.pinned,
-                linked: is_linked(note.id),
+                is_checked: is_checked(note.id),
                 title: title.into(),
                 category: note.category.clone().into(),
                 excerpt: excerpt.into(),
@@ -479,6 +494,15 @@ fn build_commands(content: PaletteContent, state: &AppState) -> Vec<CommandEntry
         Some(ShortcutId::MainPreviewMode),
         view_mode == ViewMode::Preview,
     ));
+    if state.config().board_view {
+        commands.push(app_cmd(
+            PaletteCommand::ShowBoard,
+            Lucide::Workflow,
+            AppText::PaletteModeBoard,
+            Some(ShortcutId::MainBoard),
+            state.board().is_some(),
+        ));
+    }
     commands.push(app_cmd(
         PaletteCommand::ToggleSidebar,
         Lucide::PanelLeft,
@@ -844,7 +868,7 @@ impl CommandPalette {
                                 .text_color(theme.muted_foreground),
                         )
                     })
-                    .when(note.linked, |this| {
+                    .when(note.is_checked, |this| {
                         this.child(Icon::new(Lucide::Check).xsmall().text_color(theme.link))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1096,7 +1120,7 @@ mod tests {
             id: NoteId::new(),
             color: NoteColor::Yellow,
             pinned: false,
-            linked: false,
+            is_checked: false,
             title: title.to_owned().into(),
             category: category.to_owned().into(),
             excerpt: excerpt.to_owned().into(),

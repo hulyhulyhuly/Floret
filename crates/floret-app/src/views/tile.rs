@@ -1092,7 +1092,7 @@ impl TileView {
                 toggle_link(source, chosen, !has_strip, cx);
             }
             Some(PaletteContent::JoinTile(host)) => self.join(host, chosen, window, cx),
-            Some(PaletteContent::NotesAndCommands) | None => {}
+            Some(PaletteContent::NotesAndCommands | PaletteContent::BoardNotes) | None => {}
         }
     }
 
@@ -1100,6 +1100,7 @@ impl TileView {
         self.flush_editor(cx);
         self.app.update(cx, |state, cx| {
             state.set_active_note(Some(note_id), cx);
+            state.want_active_note(cx);
             state.request(AppEvent::RequestOpenMain, cx);
         });
     }

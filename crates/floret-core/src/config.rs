@@ -188,6 +188,9 @@ pub struct AppConfig {
     /// A tile that is let go over another one shares its window from then on (see
     /// [`crate::groups`]). Off by default while it is an experiment.
     pub tile_docking: bool,
+    /// The main window can lay notes out on boards (see [`crate::boards`]). Off by default
+    /// while it is an experiment; boards that exist are kept either way.
+    pub board_view: bool,
     /// Raw HTML embedded in notes is rendered rather than shown as text.
     pub render_raw_html: bool,
     /// Custom data directory; `None` uses the platform default. Must be
@@ -230,6 +233,7 @@ impl Default for AppConfig {
             tile_link_resonance: true,
             tile_snapping: false,
             tile_docking: false,
+            board_view: false,
             render_raw_html: true,
             data_dir_override: None,
             ui_scale: DEFAULT_UI_SCALE,
@@ -776,6 +780,7 @@ mod tests {
             tile_link_resonance: false,
             tile_snapping: true,
             tile_docking: true,
+            board_view: true,
             render_raw_html: false,
             data_dir_override: Some(absolute_dir()),
             ui_scale: 1.35,

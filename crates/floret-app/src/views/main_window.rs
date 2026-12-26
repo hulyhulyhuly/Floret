@@ -4,6 +4,8 @@
 //! Keyboard: the root carries [`MAIN_CONTEXT`]; see [`crate::actions`] for
 //! the bindings and the tooltips that show them.
 
+mod board_pane;
+
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -41,6 +43,8 @@ use crate::library::CategoryFilter;
 use crate::state::{AppEvent, AppState, FloretAppGlobal, WindowSlot};
 use crate::text::{AppText, tr, tr_app, tr_app_fmt, tr_fmt};
 use crate::theme::{note_palette_for, sidebar_muted, ui_rems};
+use crate::views::board::DraggedNote;
+use crate::views::color_orb::{PaletteSide, color_orb};
 use crate::views::color_palette::{ColorTarget, Swatches};
 use crate::views::command_palette::{
     CommandPaletteEvent, PaletteCommand, PaletteContent, PaletteOverlay,
@@ -55,6 +59,8 @@ use crate::views::widgets::{
     title_bar, title_bar_controls, title_bar_row,
 };
 use crate::views::{centered_window_options, open_in_slot};
+
+use board_pane::BoardPane;
 
 /// The smallest window at 100 % UI scale.
 const MIN_SIZE: Size<f32> = Size {
@@ -169,6 +175,8 @@ pub struct MainWindow {
     note_list_scroll: ScrollHandle,
     /// The command palette, or the list of notes to link to, while it is open.
     palette: Option<PaletteOverlay>,
+    /// Instead of the editor and the preview, while it is shown.
+    board: Option<BoardPane>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -204,6 +212,8 @@ impl MainWindow {
         let subscriptions = vec![
             cx.observe_in(&app, window, |this, _, window, cx| {
                 this.sync_search_input(window, cx);
+                this.check_board(window, cx);
+                this.show_wanted_note(cx);
                 cx.notify();
             }),
             // Keep MAIN_CONTEXT bindings reachable: when the focused element
@@ -301,11 +311,16 @@ impl MainWindow {
             sidebar_visible: true,
             note_list_scroll: ScrollHandle::new(),
             palette: None,
+            board: None,
             focus_handle,
             _subscriptions: subscriptions,
         };
         this.sync_title_input(window, cx);
         this.sync_text(cx);
+        if this.app.read(cx).shows_board() {
+            this.show_board(window, cx);
+        }
+        this.show_wanted_note(cx);
         // What happened while starting (e.g. damaged settings) is shown in the
         // first main window; there is nowhere to show it before.
         let notices = this.app.update(cx, |state, _| state.take_startup_notices());
@@ -451,7 +466,8 @@ impl MainWindow {
 
     // ----- Actions -------------------------------------------------------
 
-    fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+    fn set_mode(&mut self, mode: ViewMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_board(window, cx);
         self.app
             .update(cx, |state, cx| state.set_view_mode(mode, cx));
     }
@@ -550,6 +566,7 @@ impl MainWindow {
             let id = ids[ix];
             self.app
                 .update(cx, |state, cx| state.set_active_note(Some(id), cx));
+            self.show_active_note(cx);
         }
         cx.notify();
     }
@@ -633,6 +650,11 @@ impl MainWindow {
                     toggle_link(source, id, true, cx);
                     return;
                 }
+                if content == Some(PaletteContent::BoardNotes) {
+                    self.close_palette(true, window, cx);
+                    self.add_to_board(id, cx);
+                    return;
+                }
                 self.close_palette(false, window, cx);
                 self.app
                     .update(cx, |state, cx| state.set_active_note(Some(id), cx));
@@ -644,11 +666,11 @@ impl MainWindow {
                 {
                     self.note_list_scroll.scroll_to_item(ix);
                 }
-                if self.app.read(cx).view_mode() == ViewMode::Preview {
+                if self.board.is_some() {
+                    self.show_active_note(cx);
                     window.focus(&self.focus_handle, cx);
                 } else {
-                    self.editor
-                        .update(cx, |editor, cx| editor.focus(window, cx));
+                    self.focus_text(window, cx);
                 }
             }
             CommandPaletteEvent::RunCommand(command) => {
@@ -665,6 +687,9 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         match command {
+            PaletteCommand::NewNote if self.board.is_some() => {
+                self.on_new_note(&NewNote, window, cx);
+            }
             PaletteCommand::NewNote => {
                 self.app
                     .update(cx, |state, cx| state.create_and_select_note(cx));
@@ -704,8 +729,9 @@ impl MainWindow {
                     open_version_history(id, window, cx);
                 }
             }
+            PaletteCommand::ShowBoard => self.show_board(window, cx),
             PaletteCommand::SetViewMode(mode) => {
-                self.set_mode(mode, cx);
+                self.set_mode(mode, window, cx);
                 if mode == ViewMode::Preview {
                     window.focus(&self.focus_handle, cx);
                 }
@@ -772,7 +798,9 @@ impl MainWindow {
         let untitled = tr(cx, TextKey::Untitled);
         let active_title = state.active_note().map(|note| note.display_title(untitled));
         let has_note = active_title.is_some();
-        let mode = state.view_mode();
+        // None of them while the board is there instead.
+        let mode = self.board.is_none().then(|| state.view_mode());
+        let has_boards = state.config().board_view;
         let tile_open = state
             .active_note_id()
             .is_some_and(|id| state.windows.tile_windows.contains_key(&id));
@@ -785,23 +813,23 @@ impl MainWindow {
                 Button::new("mode-edit")
                     .icon(Lucide::PencilLine)
                     .tooltip(ShortcutId::MainEditMode.hint(tr(cx, TextKey::ModeEdit), cx))
-                    .selected(mode == ViewMode::Edit),
+                    .selected(mode == Some(ViewMode::Edit)),
             )
             .child(
                 Button::new("mode-split")
                     .icon(Lucide::Columns2)
                     .tooltip(ShortcutId::MainSplitMode.hint(tr(cx, TextKey::ModeSplit), cx))
-                    .selected(mode == ViewMode::Split),
+                    .selected(mode == Some(ViewMode::Split)),
             )
             .child(
                 Button::new("mode-preview")
                     .icon(Lucide::BookOpenText)
                     .tooltip(ShortcutId::MainPreviewMode.hint(tr(cx, TextKey::ModePreview), cx))
-                    .selected(mode == ViewMode::Preview),
+                    .selected(mode == Some(ViewMode::Preview)),
             )
-            .on_click(cx.listener(|this, clicked: &Vec<usize>, _, cx| {
+            .on_click(cx.listener(|this, clicked: &Vec<usize>, window, cx| {
                 if let Some(mode) = clicked.first().and_then(|ix| ViewMode::ALL.get(*ix)) {
-                    this.set_mode(*mode, cx);
+                    this.set_mode(*mode, window, cx);
                 }
             }));
 
@@ -844,6 +872,21 @@ impl MainWindow {
                     title_bar_controls()
                         .gap_1()
                         .child(mode_group)
+                        .when(has_boards, |this| {
+                            this.child(
+                                tool(
+                                    "tb-board",
+                                    Lucide::Workflow,
+                                    ShortcutId::MainBoard.hint(tr_app(cx, AppText::Board), cx),
+                                )
+                                .selected(self.board.is_some())
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.show_board(window, cx);
+                                    },
+                                )),
+                            )
+                        })
                         .child(div().w(ui_rems(6.)))
                         .child(
                             tool(
@@ -1215,6 +1258,8 @@ impl MainWindow {
         let tiles: Vec<NoteId> = state.windows.tile_windows.keys().copied().collect();
         let theme = cx.theme().clone();
         let muted = sidebar_muted(&theme);
+        let shows_board = self.board.is_some();
+        let this = cx.entity().downgrade();
 
         if notes.is_empty() {
             let message = if searching {
@@ -1258,6 +1303,7 @@ impl MainWindow {
                 let palette = note_palette_for(note.color, cx);
                 h_flex()
                     .id(("note", ix))
+                    .debug_selector(move || format!("row-{id}"))
                     .mx_1()
                     .px_2()
                     .py_2()
@@ -1338,9 +1384,28 @@ impl MainWindow {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.app
                             .update(cx, |state, cx| state.set_active_note(Some(id), cx));
+                        this.show_active_note(cx);
                     }))
-                    .context_menu(move |menu, window, cx| {
-                        note_actions::note_menu(menu, id, window, cx)
+                    .when(shows_board, |this| {
+                        let title = text.title.clone();
+                        this.on_drag(DraggedNote { id, title }, |dragged, _, _, cx| {
+                            cx.new(|_| dragged.clone())
+                        })
+                    })
+                    .context_menu({
+                        let this = this.clone();
+                        move |menu, window, cx| {
+                            let menu = menu.when(shows_board, |menu| {
+                                let this = this.clone();
+                                let item = PopupMenuItem::new(tr_app(cx, AppText::AddToBoard))
+                                    .icon(Icon::new(Lucide::Workflow))
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |this, cx| this.add_to_board(id, cx)).ok();
+                                    });
+                                menu.item(item).separator()
+                            });
+                            note_actions::note_menu(menu, id, window, cx)
+                        }
                     })
                     .into_any_element()
             })
@@ -1367,6 +1432,9 @@ impl MainWindow {
     }
 
     fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(board) = self.render_board(window, cx) {
+            return board;
+        }
         let state = self.app.read(cx);
         let Some(note) = state.active_note().cloned() else {
             return v_flex()
@@ -1422,23 +1490,29 @@ impl MainWindow {
     fn render_note_header(
         &self,
         note: &Note,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let id = note.id;
         let theme = cx.theme().clone();
         let tile_open = self.app.read(cx).windows.tile_windows.contains_key(&id);
         let target = ColorTarget::Note(id);
-        let swatches = Swatches::new(target, note.color, 10., move |choice, window, cx| {
-            target.choose(choice, window, cx);
-        });
-        // Two rows of dots, no higher than the title beside them. The latest of the
-        // user's own colors and the button for another one go at their end.
-        let colors = h_flex()
-            .flex_none()
-            .gap_1()
-            .child(swatches.presets(cx))
-            .child(swatches.own(2, 3, cx));
+        let colors = if self.board.is_some() {
+            // Next to a board, all of them would leave no room for the title.
+            color_orb(target, note.color, PaletteSide::Below, window, cx).into_any_element()
+        } else {
+            let swatches = Swatches::new(target, note.color, 10., move |choice, window, cx| {
+                target.choose(choice, window, cx);
+            });
+            // Two rows of dots, no higher than the title beside them. The latest of the
+            // user's own colors and the button for another one go at their end.
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .child(swatches.presets(cx))
+                .child(swatches.own(2, 3, cx))
+                .into_any_element()
+        };
 
         h_flex()
             .flex_none()
@@ -1525,6 +1599,7 @@ impl MainWindow {
                         this.on_delete(&DeleteActiveNote, window, cx);
                     })),
             )
+            .children(self.close_beside_button(cx))
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1610,7 +1685,10 @@ impl MainWindow {
                 )
             })
             .children(crate::views::updates::status_bar_hint(cx))
-            .child(tr(cx, TextKey::from(mode)))
+            .child(match self.board_counts(cx) {
+                Some(counts) => SharedString::from(counts),
+                None => tr(cx, TextKey::from(mode)).into(),
+            })
     }
 }
 
@@ -1677,15 +1755,18 @@ impl Render for MainWindow {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .on_action(
-                cx.listener(|this, _: &SetEditMode, _, cx| this.set_mode(ViewMode::Edit, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &SetSplitMode, _, cx| this.set_mode(ViewMode::Split, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &SetPreviewMode, _, cx| this.set_mode(ViewMode::Preview, cx)),
-            )
+            .on_action(cx.listener(|this, _: &SetEditMode, window, cx| {
+                this.set_mode(ViewMode::Edit, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SetSplitMode, window, cx| {
+                this.set_mode(ViewMode::Split, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SetPreviewMode, window, cx| {
+                this.set_mode(ViewMode::Preview, window, cx);
+            }))
+            .on_action(cx.listener(Self::on_show_board))
+            .on_action(cx.listener(Self::on_close_beside))
+            .on_action(cx.listener(Self::on_new_note))
             .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_toggle_pin))
             .on_action(cx.listener(Self::on_open_as_tile))

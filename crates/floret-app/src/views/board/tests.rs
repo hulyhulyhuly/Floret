@@ -1,0 +1,630 @@
+//! What the board does under the pointer and with keys, in a real window.
+
+use floret_core::boards::{Area, Board, CARD_SIZE, Camera, Card, CardSide, MIN_ITEM_SIZE};
+use floret_core::groups::GroupLayout;
+use floret_core::storage::DeleteMode;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{
+    AppContext as _, Modifiers, MouseButton, MouseDownEvent, TestAppContext, VisualTestContext,
+    point,
+};
+
+use super::GRID;
+use super::scene::Selection;
+use super::testing::{Shown, card_at};
+use crate::test_app::{bounds, close};
+
+const NONE: Modifiers = Modifiers {
+    control: false,
+    alt: false,
+    shift: false,
+    platform: false,
+    function: false,
+};
+const SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ..NONE
+};
+/// Places for three cards with nothing on top of each other: the first two next to each
+/// other, the third one below the first.
+const PLACES: [(f32, f32); 3] = [(0., 0.), (400., 0.), (0., 300.)];
+/// A place on the title of a card, from its upper left corner.
+const TITLE: (f32, f32) = (100., 14.);
+
+fn on_title(card: Area) -> (f32, f32) {
+    (card.x + TITLE.0, card.y + TITLE.1)
+}
+
+fn has_dialog(shown: &Shown, cx: &mut TestAppContext) -> bool {
+    cx.update_window(shown.window, |_, window, cx| window.has_active_dialog(cx))
+        .expect("the window is open")
+}
+
+fn note_count(shown: &Shown, cx: &TestAppContext) -> usize {
+    let state = &shown.app.state;
+    state.read_with(cx, |state, _| state.visible_notes().count())
+}
+
+// ----- Moving things ---------------------------------------------------------
+
+#[gpui_kit::test]
+fn a_card_goes_where_it_is_dragged(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    let from = on_title(shown.area(0, cx));
+    shown.press(from, NONE, cx);
+    shown.pull((from.0 + 60., from.1 + 60.), NONE, cx);
+    shown.pull((from.0 + 103., from.1 + 47.), NONE, cx);
+    assert_eq!(shown.area(0, cx), card_at((0., 0.)), "still being dragged");
+    let seen = |cx: &mut TestAppContext| {
+        let note = shown.app.notes[0];
+        shown
+            .view(cx)
+            .read_with(cx, |view, _| view.scene.card(note).expect("a card"))
+    };
+    assert_eq!(seen(cx), card_at((100., 50.)), "on the grid");
+
+    shown.release((from.0 + 103., from.1 + 47.), cx);
+    assert_eq!(shown.area(0, cx), card_at((100., 50.)));
+    assert_eq!(shown.area(1, cx), card_at((400., 0.)), "left alone");
+    let id = shown.board(cx).id;
+    let stored = shown.app.other_process().board(id).expect("on the disk");
+    let card = stored.card(shown.app.notes[0]).expect("a card");
+    assert_eq!(card.area, card_at((100., 50.)));
+
+    shown.keys("secondary-z", cx);
+    assert_eq!(shown.area(0, cx), card_at((0., 0.)));
+    assert_eq!(seen(cx), card_at((0., 0.)));
+    shown.keys("secondary-shift-z", cx);
+    assert_eq!(shown.area(0, cx), card_at((100., 50.)));
+}
+
+#[gpui_kit::test]
+fn alt_lets_a_card_go_between_the_points_of_the_grid(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    let (x, y) = on_title(shown.area(0, cx));
+    shown.drag((x, y), (x + 63., y + 24.), Modifiers::alt(), cx);
+    assert_eq!(shown.area(0, cx), card_at((63., 24.)));
+}
+
+#[gpui_kit::test]
+fn a_click_moves_nothing(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    let (x, y) = on_title(shown.area(0, cx));
+    shown.press((x, y), NONE, cx);
+    shown.pull((x + 2., y + 1.), NONE, cx);
+    shown.release((x + 2., y + 1.), cx);
+    assert_eq!(shown.area(0, cx), card_at((0., 0.)));
+    // It makes the note the one that the list marks and the shortcuts are about.
+    let active = shown
+        .app
+        .state
+        .read_with(cx, |state, _| state.active_note_id());
+    assert_eq!(active, Some(shown.app.notes[0]));
+}
+
+#[gpui_kit::test]
+fn escape_takes_back_what_is_being_dragged(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    let before = shown.board(cx);
+    let (x, y) = on_title(shown.area(0, cx));
+    shown.press((x, y), NONE, cx);
+    shown.pull((x + 80., y + 80.), NONE, cx);
+    shown.keys("escape", cx);
+    let seen = shown
+        .view(cx)
+        .read_with(cx, |view, _| view.scene.card(shown.app.notes[0]));
+    assert_eq!(seen, Some(card_at((0., 0.))));
+    shown.pull((x + 90., y + 90.), NONE, cx);
+    shown.release((x + 90., y + 90.), cx);
+    assert_eq!(shown.board(cx), before);
+}
+
+#[gpui_kit::test]
+fn a_card_that_cannot_be_stored_goes_back(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    shown.app.refuse_saves(true, cx);
+    let (x, y) = on_title(shown.area(0, cx));
+    shown.drag((x, y), (x + 80., y + 80.), NONE, cx);
+    let seen = shown
+        .view(cx)
+        .read_with(cx, |view, _| view.scene.card(shown.app.notes[0]));
+    assert_eq!(seen, Some(card_at((0., 0.))));
+}
+
+#[gpui_kit::test]
+fn several_cards_go_together(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two", "three"], &PLACES, cx);
+    shown.click(on_title(shown.area(0, cx)), NONE, cx);
+    shown.click(on_title(shown.area(1, cx)), SHIFT, cx);
+    let (x, y) = on_title(shown.area(1, cx));
+    shown.drag((x, y), (x, y + 50.), NONE, cx);
+    assert_eq!(shown.area(0, cx), card_at((0., 50.)));
+    assert_eq!(shown.area(1, cx), card_at((400., 50.)));
+    assert_eq!(shown.area(2, cx), card_at((0., 300.)));
+
+    // Both of them are one step.
+    shown.keys("secondary-z", cx);
+    assert_eq!(shown.area(0, cx), card_at((0., 0.)));
+    assert_eq!(shown.area(1, cx), card_at((400., 0.)));
+
+    // A click on one of them selects just that one.
+    shown.click(on_title(shown.area(1, cx)), NONE, cx);
+    let selection = shown
+        .view(cx)
+        .read_with(cx, |view, _| view.selection.clone());
+    assert_eq!(selection, Selection::of_card(shown.app.notes[1]));
+}
+
+#[gpui_kit::test]
+fn shift_draws_an_area_that_selects(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two", "three"], &PLACES, cx);
+    shown.press((-20., -20.), SHIFT, cx);
+    shown.pull((100., 100.), SHIFT, cx);
+    shown.pull((300., 500.), SHIFT, cx);
+    shown.release((300., 500.), cx);
+    let selected = |cx: &mut TestAppContext| {
+        let view = shown.view(cx);
+        view.read_with(cx, |view, _| view.selection.cards.clone())
+    };
+    let notes = &shown.app.notes;
+    assert_eq!(selected(cx), [notes[0], notes[2]], "all of them is in it");
+    shown.keys("secondary-a", cx);
+    assert_eq!(selected(cx).len(), 3);
+    shown.keys("escape", cx);
+    assert_eq!(selected(cx), []);
+}
+
+#[gpui_kit::test]
+fn a_frame_takes_along_what_is_in_it(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &[(20., 60.), (400., 60.)], cx);
+    let area = Area::new(0., 0., 300., 260.);
+    let frame = shown.change(|board| board.add_frame("Plan", area).expect("room"), cx);
+    shown.drag((100., 15.), (100., 65.), NONE, cx);
+    let place = |cx: &TestAppContext| shown.board(cx).frame(frame).expect("there").area;
+    assert_eq!(place(cx), area.moved_by((0., 50.)));
+    assert_eq!(shown.area(0, cx), card_at((20., 110.)));
+    assert_eq!(shown.area(1, cx), card_at((400., 60.)));
+
+    // Its corner changes the size, and what is in it stays.
+    let (right, bottom) = (place(cx).right() - 5., place(cx).bottom() - 5.);
+    shown.drag((right, bottom), (right + 50., bottom + 30.), NONE, cx);
+    assert_eq!((place(cx).width, place(cx).height), (350., 290.));
+    assert_eq!(shown.area(0, cx), card_at((20., 110.)));
+
+    // It goes, and the cards stay.
+    shown.keys("delete", cx);
+    assert!(shown.board(cx).frames().is_empty());
+    assert_eq!(shown.board(cx).cards().len(), 2);
+}
+
+#[gpui_kit::test]
+fn a_card_gets_another_size_by_its_corner(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    let corner = (CARD_SIZE.0 - 4., CARD_SIZE.1 - 4.);
+    shown.drag(corner, (corner.0 + 41., corner.1 - 38.), NONE, cx);
+    let area = Area::new(0., 0., CARD_SIZE.0 + 40., CARD_SIZE.1 - 40.);
+    assert_eq!(shown.area(0, cx), area);
+    let corner = (area.width - 4., area.height - 4.);
+    shown.drag(corner, (-200., -200.), NONE, cx);
+    let (width, height) = MIN_ITEM_SIZE;
+    assert_eq!(shown.area(0, cx), Area::new(0., 0., width, height));
+}
+
+#[gpui_kit::test]
+fn arrow_keys_move_what_is_selected(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    shown.click(on_title(shown.area(0, cx)), NONE, cx);
+    shown.keys("right right down", cx);
+    assert_eq!(shown.area(0, cx), card_at((0., 0.)), "until the keys rest");
+    shown.rest(cx);
+    assert_eq!(shown.area(0, cx), card_at((20., 10.)));
+    shown.keys("shift-down", cx);
+    // Anything else that is done stores it first.
+    shown.keys("secondary-z", cx);
+    assert_eq!(shown.area(0, cx), card_at((20., 10.)));
+    shown.keys("secondary-z", cx);
+    assert_eq!(
+        shown.area(0, cx),
+        card_at((0., 0.)),
+        "all of it in one step"
+    );
+
+    // With nothing selected, the board itself moves.
+    shown.keys("escape", cx);
+    let before = shown.sight(cx);
+    shown.keys("right", cx);
+    assert!(shown.sight(cx).x > before.x);
+    assert_eq!(shown.area(0, cx), card_at((0., 0.)));
+}
+
+#[gpui_kit::test]
+fn tab_goes_from_card_to_card(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two", "three"], &PLACES, cx);
+    let selected = |cx: &mut TestAppContext| {
+        let note = shown.view(cx).read_with(cx, |view, _| view.single_card());
+        let index = shown.app.notes.iter().position(|id| Some(*id) == note);
+        index.expect("one card is selected")
+    };
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        shown.keys("tab", cx);
+        seen.push(selected(cx));
+    }
+    assert_eq!(seen, [0, 1, 2, 0]);
+    shown.keys("shift-tab", cx);
+    assert_eq!(selected(cx), 2);
+}
+
+// ----- Links -----------------------------------------------------------------
+
+#[gpui_kit::test]
+fn dragging_from_a_dot_links_two_notes(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    let dot = CardSide::Right.middle_of(shown.area(0, cx));
+    let target = shown.area(1, cx).center();
+    shown.drag(dot, target, NONE, cx);
+    assert!(shown.links(0, 1, cx) && !shown.links(1, 0, cx));
+    assert_eq!(shown.area(0, cx), card_at((0., 0.)), "the card stays");
+    // The same way again is not the way to remove it.
+    shown.drag(dot, target, NONE, cx);
+    assert!(shown.links(0, 1, cx));
+    // Back to where it came from: nothing.
+    shown.drag(dot, shown.area(0, cx).center(), NONE, cx);
+    assert_eq!(note_count(&shown, cx), 2);
+}
+
+#[gpui_kit::test]
+fn a_line_dragged_to_an_empty_place_writes_a_linked_note(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    let dot = CardSide::Bottom.middle_of(shown.area(0, cx));
+    shown.drag(dot, (130., 300.), NONE, cx);
+    let board = shown.board(cx);
+    let new = board.cards().last().expect("a new card");
+    assert_eq!(
+        new.area,
+        card_at((0., 300.)),
+        "it begins where the line ends"
+    );
+    let source = shown.app.notes[0];
+    let state = shown.app.state.clone();
+    assert!(state.read_with(cx, |state, _| state.links_to(source, new.note)));
+    // It can be written right away.
+    cx.simulate_input(shown.window, "Fresh");
+    close(shown.window, cx);
+    assert_eq!(shown.app.body_on_disk(new.note), "Fresh");
+}
+
+#[gpui_kit::test]
+fn a_double_click_writes_a_note_or_edits_one(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    shown.double_click((130., 400.), cx);
+    assert_eq!(shown.board(cx).cards().len(), 3);
+    assert_eq!(note_count(&shown, cx), 3);
+    let new = shown.board(cx).cards()[2];
+    assert_eq!(new.area.center(), (130., 400.));
+
+    shown.double_click(on_title(shown.area(0, cx)), cx);
+    assert_eq!(shown.board(cx).cards().len(), 3);
+    cx.simulate_input(shown.window, "The ");
+    close(shown.window, cx);
+    assert_eq!(shown.app.body_on_disk(shown.app.notes[0]), "The one");
+}
+
+#[gpui_kit::test]
+fn delete_takes_a_card_off_and_keeps_its_note(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    shown.click(on_title(shown.area(0, cx)), NONE, cx);
+    shown.keys("delete", cx);
+    assert_eq!(shown.board(cx).cards().len(), 1);
+    assert_eq!(shown.app.body_on_disk(shown.app.notes[0]), "one");
+    shown.keys("secondary-z", cx);
+    assert_eq!(shown.area(0, cx), card_at((0., 0.)));
+}
+
+#[gpui_kit::test]
+fn delete_removes_a_link_unless_the_text_has_it(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["# One", "see [[One]]", "three"], &PLACES, cx);
+    shown.call(
+        |view, _, cx| {
+            let notes = shown.app.notes.clone();
+            view.link(notes[0], notes[2], cx);
+        },
+        cx,
+    );
+    assert!(shown.links(0, 2, cx) && shown.links(1, 0, cx));
+    // The lines go straight down, and straight to the left.
+    let (below, beside) = ((CARD_SIZE.0 / 2., 240.), (330., CARD_SIZE.1 / 2.));
+    shown.click(below, NONE, cx);
+    shown.keys("delete", cx);
+    assert!(!shown.links(0, 2, cx));
+    shown.click(beside, NONE, cx);
+    shown.keys("delete", cx);
+    assert!(shown.links(1, 0, cx), "only an edit removes that");
+    assert_eq!(shown.board(cx).cards().len(), 3);
+}
+
+#[gpui_kit::test]
+fn a_link_gets_a_label(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    let notes = shown.app.notes.clone();
+    shown.call(|view, _, cx| view.link(notes[0], notes[1], cx), cx);
+    shown.double_click((330., CARD_SIZE.1 / 2.), cx);
+    assert!(has_dialog(&shown, cx));
+    cx.simulate_input(shown.window, "then");
+    shown.keys("enter", cx);
+    assert!(!has_dialog(&shown, cx));
+    let label = |cx: &mut TestAppContext| {
+        let view = shown.view(cx);
+        view.read_with(cx, |view, _| view.scene.lines[0].link.label.clone())
+    };
+    assert_eq!(label(cx).as_deref(), Some("then"));
+}
+
+// ----- What is in sight ------------------------------------------------------
+
+#[gpui_kit::test]
+fn the_wheel_moves_the_board_and_zooms(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    let before = shown.sight(cx);
+    shown.scroll((100., 100.), point(0., -3.), NONE, cx);
+    let after = shown.sight(cx);
+    assert!(after.y > before.y && after.x == before.x);
+    shown.scroll((100., 100.), point(0., -3.), SHIFT, cx);
+    assert!(shown.sight(cx).x > before.x, "sideways");
+
+    // What is under the pointer stays there.
+    let pointer = shown.spot((100., 100.), cx);
+    let ctrl = cx.update(|cx| Modifiers::secondary_key(cx));
+    for _ in 0..3 {
+        shown.scroll((100., 100.), point(0., 3.), ctrl, cx);
+    }
+    let zoomed = shown.view(cx).read_with(cx, |view, _| view.camera.zoom);
+    assert!(zoomed > 1.3, "{zoomed}");
+    let now = shown.spot((100., 100.), cx);
+    assert!((now - pointer).magnitude() < 0.5, "{now:?} {pointer:?}");
+}
+
+#[gpui_kit::test]
+fn a_dragged_card_stays_under_the_pointer_when_the_wheel_is_turned(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    let before = shown.area(0, cx);
+    let from = on_title(before);
+    let to = (from.0 + 100., from.1);
+    shown.press(from, NONE, cx);
+    shown.pull(to, NONE, cx);
+    let pointer = shown.spot(to, cx);
+    shown.scroll(to, point(0., -6.), NONE, cx);
+    let under = shown
+        .view(cx)
+        .read_with(cx, |view, cx| view.viewport(cx).to_board(pointer));
+    assert!(under.1 > to.1 + 50., "the board has moved");
+    shown.release(under, cx);
+    let after = shown.area(0, cx);
+    assert_eq!(after.x, before.x + 100.);
+    let way = under.1 - from.1;
+    assert!((after.y - before.y - way).abs() <= GRID / 2., "{after:?}");
+}
+
+#[gpui_kit::test]
+fn dragging_the_ground_moves_the_board(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    shown.click(on_title(shown.area(0, cx)), NONE, cx);
+    let before = shown.sight(cx);
+    shown.drag((500., 400.), (440., 370.), NONE, cx);
+    let after = shown.sight(cx);
+    assert_eq!((after.x, after.y), (before.x + 60., before.y + 30.));
+    let selected = shown.view(cx).read_with(cx, |view, _| view.single_card());
+    assert_eq!(selected, Some(shown.app.notes[0]), "still selected");
+}
+
+#[gpui_kit::test]
+fn a_board_looks_the_way_it_was_left(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    shown.scroll((100., 100.), point(0., -9.), NONE, cx);
+    let ctrl = cx.update(|cx| Modifiers::secondary_key(cx));
+    shown.scroll((100., 100.), point(0., -9.), ctrl, cx);
+    let camera = shown.view(cx).read_with(cx, |view, _| view.camera);
+    assert_ne!(camera, Camera::default());
+    // It closes before that would have been stored by itself.
+    close(shown.window, cx);
+    let shown = shown.in_window_again(cx);
+    assert_eq!(shown.view(cx).read_with(cx, |view, _| view.camera), camera);
+}
+
+#[gpui_kit::test]
+fn all_of_a_board_that_nobody_has_seen_is_shown(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &[], cx);
+    let store = shown.app.other_process();
+    let mut board = Board::new("Far away").expect("a name");
+    let places = [(5_000., 5_000.), (7_000., 6_000.)];
+    let cards = shown.app.notes.iter().zip(places);
+    let cards = cards.map(|(note, place)| Card {
+        note: *note,
+        area: card_at(place),
+    });
+    board.add_cards(cards).expect("room");
+    store.create_board(&board).expect("stored");
+    shown.app.state.update(cx, |state, cx| {
+        assert!(state.open_board(Some(board.id), cx));
+    });
+    cx.run_until_parked();
+    let sight = shown.sight(cx);
+    for place in places {
+        assert!(sight.encloses(card_at(place)), "{place:?} in {sight:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_card_whose_note_is_edited_stays_in_sight(cx: &mut TestAppContext) {
+    // At the right end of what there is room for before the note is next to the board.
+    let shown = Shown::start(&["one"], &[(560., 0.)], cx);
+    let area = shown.area(0, cx);
+    let before = shown.sight(cx);
+    assert!(before.encloses(area));
+    shown.click(on_title(area), NONE, cx);
+    shown.keys("enter", cx);
+    let after = shown.sight(cx);
+    assert!(after.width < before.width);
+    assert!(after.encloses(area));
+}
+
+// ----- Together with the rest of the app -------------------------------------
+
+#[gpui_kit::test]
+fn what_others_do_is_seen(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    let id = shown.board(cx).id;
+    let store = shown.app.other_process();
+    let note = shown.app.notes[0];
+    store
+        .update_board::<_, floret_core::CoreError>(id, |board| {
+            board.place_card(note, card_at((70., 80.)));
+            Ok(())
+        })
+        .expect("stored");
+    shown.app.reload(cx);
+    assert_eq!(shown.area(0, cx), card_at((70., 80.)));
+
+    // A note that is gone has no card, and nothing that is done here brings it back.
+    shown.app.delete_elsewhere(note, cx);
+    let counts = |cx: &mut TestAppContext| shown.view(cx).read_with(cx, |view, _| view.counts());
+    assert_eq!(counts(cx), (1, 0));
+    shown.keys("secondary-a delete", cx);
+    assert_eq!(counts(cx), (0, 0));
+
+    // With the board deleted, another one is shown.
+    store
+        .delete_board(id, DeleteMode::Permanent)
+        .expect("deleted");
+    shown.app.reload(cx);
+    shown.call(|view, _, _| assert_ne!(view.board, Some(id)), cx);
+}
+
+#[gpui_kit::test]
+fn notes_are_dragged_from_the_list(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES[..1], cx);
+    let id = shown.app.notes[1];
+    let row: &'static str = format!("row-{id}").leak();
+    let row = bounds(shown.window, row, cx).expect("drawn").center();
+    let to = shown.spot((500., 300.), cx);
+    let mut window = VisualTestContext::from_window(shown.window, cx);
+    window.simulate_mouse_move(row, None, NONE);
+    window.simulate_mouse_down(row, MouseButton::Left, NONE);
+    for part in [0.2, 0.6, 1.] {
+        window.simulate_mouse_move(row + (to - row) * part, MouseButton::Left, NONE);
+    }
+    window.simulate_mouse_up(to, MouseButton::Left, NONE);
+    cx.run_until_parked();
+    assert_eq!(shown.area(1, cx).center(), (500., 300.));
+    let selected = shown.view(cx).read_with(cx, |view, _| view.single_card());
+    assert_eq!(selected, Some(id));
+}
+
+#[gpui_kit::test]
+fn linked_notes_can_be_added_and_put_in_order(cx: &mut TestAppContext) {
+    let shown = Shown::start(
+        &["# One", "to [[One]]", "# Three", "alone"],
+        &PLACES[..1],
+        cx,
+    );
+    let notes = shown.app.notes.clone();
+    shown.call(|view, _, cx| view.link(notes[0], notes[2], cx), cx);
+    let missing = shown.call(|view, _, cx| view.missing_links(notes[0], cx), cx);
+    assert_eq!(missing, 2);
+    shown.call(|view, _, cx| view.add_linked(notes[0], cx), cx);
+    let board = shown.board(cx);
+    assert_eq!(board.cards().len(), 3);
+    assert!(board.card(notes[3]).is_none());
+
+    // From left to right, the way the links go, and nothing on top of another.
+    shown.call(
+        |view, _, cx| {
+            view.select(Selection::default(), cx);
+            view.tidy_up(cx);
+        },
+        cx,
+    );
+    let areas = [1, 0, 2].map(|index| shown.area(index, cx));
+    assert!(areas[0].right() < areas[1].x && areas[1].right() < areas[2].x);
+}
+
+#[gpui_kit::test]
+fn a_frame_and_a_window_with_tiles_can_be_made_of_each_other(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two", "three"], &PLACES, cx);
+    let notes = shown.app.notes.clone();
+    let area = Area::new(-20., -60., 700., 260.);
+    let frame = shown.change(|board| board.add_frame("Plan", area).expect("room"), cx);
+    shown.call(|view, _, cx| view.open_in_one_window(frame, cx), cx);
+    shown.app.state.read_with(cx, |state, _| {
+        assert_eq!(state.tile_members(notes[0]), [notes[0], notes[1]]);
+        let group = state.tile_group(notes[0]).expect("they share a window");
+        assert_eq!(group.layout(), GroupLayout::Stack);
+        assert!(state.windows.tile_windows.contains_key(&notes[0]));
+    });
+
+    // And back: the notes go below each other, with a frame around them.
+    shown.change(|board| board.remove_frames(&[frame]), cx);
+    shown.call(
+        |view, window, cx| view.frame_tile_window(notes[0], window, cx),
+        cx,
+    );
+    let board = shown.board(cx);
+    let [frame] = board.frames() else {
+        panic!("one frame: {:?}", board.frames());
+    };
+    for index in [0, 1] {
+        assert!(frame.area.contains(shown.area(index, cx).center()));
+    }
+    assert_eq!(shown.area(1, cx).x, shown.area(0, cx).x);
+    assert!(shown.area(1, cx).y >= shown.area(0, cx).bottom());
+    // It asks what to call it.
+    assert!(has_dialog(&shown, cx));
+    cx.simulate_input(shown.window, "Trip");
+    shown.keys("enter", cx);
+    assert_eq!(shown.board(cx).frames()[0].title, "Trip");
+}
+
+#[gpui_kit::test]
+fn boards_are_made_named_and_deleted(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    let first = shown.board(cx).id;
+    shown.call(|view, window, cx| view.prompt_new_board(window, cx), cx);
+    cx.simulate_input(shown.window, "Trip");
+    shown.keys("enter", cx);
+    assert_eq!(shown.board(cx).name(), "Trip");
+    assert!(shown.board(cx).cards().is_empty());
+    assert!(bounds(shown.window, "board-hint", cx).is_some());
+
+    shown.call(|view, window, cx| view.prompt_board_name(window, cx), cx);
+    shown.keys("secondary-a", cx);
+    cx.simulate_input(shown.window, "Summer");
+    shown.keys("enter", cx);
+    assert_eq!(shown.board(cx).name(), "Summer");
+
+    shown.call(|view, window, cx| view.confirm_delete(window, cx), cx);
+    shown.keys("enter", cx);
+    assert_eq!(shown.board(cx).id, first, "the other one is shown");
+    assert_eq!(shown.app.body_on_disk(shown.app.notes[0]), "one");
+}
+
+#[gpui_kit::test]
+fn the_menu_is_about_what_is_under_the_pointer(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    let right_click = |place, cx: &mut TestAppContext| {
+        let event = MouseDownEvent {
+            position: shown.spot(place, cx),
+            button: MouseButton::Right,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        };
+        shown.send(event, cx);
+    };
+    right_click(on_title(shown.area(1, cx)), cx);
+    let selected = shown.view(cx).read_with(cx, |view, _| view.single_card());
+    assert_eq!(selected, Some(shown.app.notes[1]));
+    // The first entry of the menu edits the note next to the board.
+    shown.keys("down enter", cx);
+    cx.simulate_input(shown.window, "Now ");
+    close(shown.window, cx);
+    assert_eq!(shown.app.body_on_disk(shown.app.notes[1]), "Now two");
+}

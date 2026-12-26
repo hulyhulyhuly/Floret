@@ -120,6 +120,11 @@ and see [Install](#install) for what to do with it.
   - *Dragging tiles together*: hold a tile over another one for a moment and let go,
     and both share a window: behind tabs in the middle, below each other at the top
     or the bottom. The other tile shows what would happen.
+  - *Boards*: lay notes out in the main window (`Ctrl/Cmd+4`). Each one has a card,
+    the links between notes are lines, and a line dragged from the dot of a card to
+    another one links the two. Frames keep cards together, and *Tidy Up* arranges
+    them by their links. Boards go to Obsidian and other programs, and come back, as
+    [JSON Canvas](https://jsoncanvas.org) files.
 
 ### Local-first, plain-file storage
 
@@ -216,6 +221,7 @@ These are deliberate choices, not oversights:
 | Linking tiles (experimental) | ✅ | ✅ | ✅ in the menu | ✅ in the menu |
 | Several tiles in one window | ✅ | ✅ | ✅ | ✅ |
 | Gathering, snapping and dragging tiles together (experimental) | ✅ | ✅ | ❌ | ❌ |
+| Boards (experimental) | ✅ | ✅ | ✅ | ✅ |
 | System tray | ✅ | ✅ menu bar | ✅ SNI ² | ✅ SNI ² |
 | Global shortcuts | ✅ | ✅ | ✅ | ⚠️ XWayland focus only ³ |
 | Launch at login | ✅ `HKCU\…\Run` | ✅ LaunchAgent | ✅ XDG autostart | ✅ XDG autostart |
@@ -590,6 +596,9 @@ floret-cli mcp [--read-only]
   [Cross-process concurrency](docs/ARCHITECTURE.md#cross-process-concurrency)).
 - **Links between notes**: `link list` shows those in both directions, and also those
   in the text of notes. `link add` and `link remove` leave the text alone.
+- **Boards**: `board export <name-or-id> <folder>` writes a board as a JSON Canvas file
+  with the Markdown files and images of its notes, and `board import <file>` makes a
+  board, and notes, of such a file.
 
 **[docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md)** describes the setup of each AI tool
 and compares the CLI with the MCP server.
@@ -640,6 +649,16 @@ view the full in-app shortcut reference in *Settings → Shortcuts*.
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tile | Tiles in one window |
 | `Ctrl+Shift+Page Down` / `Page Up` | Move the tile forward / backward | Tiles in one window |
 | `Ctrl/Cmd+Shift+W` | Close all tiles in the window | Tiles in one window |
+| `Ctrl/Cmd+4` | Show the board (with the experiment switched on) | Main window |
+| `Tab` / `Shift+Tab` | Next / previous card | Board |
+| `Enter` | Edit the note next to the board, the title of a frame or the label of a link | Board |
+| `Esc` | Close the note next to the board | Main window |
+| `A` / `F` | Add notes / put a frame around the selection | Board |
+| `←` `→` `↑` `↓`, with `Shift` further | Move the selection, or the board if nothing is selected | Board |
+| `Shift`+click, `Shift`+drag / `Ctrl/Cmd+A` | Select several cards / everything | Board |
+| `Delete` | Take cards off the board, remove a frame or a link | Board |
+| `Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` | Undo / redo | Board |
+| `Ctrl/Cmd`+wheel, `+` / `-` / `0` / `1` | Zoom / larger / smaller / natural size / show everything | Board |
 | `Ctrl/Cmd+Enter` / `Esc` | Save & close (discards if empty) | Quick note |
 | `Ctrl/Cmd+Shift+T` | Pin quick note as a desktop tile | Quick note |
 | `Ctrl/Cmd+Shift+O` | Open quick note in main window | Quick note |
@@ -674,6 +693,7 @@ notes/<uuid>.md       note body (plain Markdown)
 meta/<uuid>.json      metadata sidecar (color, geometry, category, pin, ...)
 images/<uuid>.<ext>   pasted or imported images, referenced as images/<file>
 history/<uuid>.jsonl  earlier texts of a note (deleted together with it)
+boards/<uuid>.json    a board: where the cards of its notes and its frames are
 categories.json       category list (so empty categories persist)
 tile_groups.json      which tiles share a window
 .seeded               first-run marker for the welcome note

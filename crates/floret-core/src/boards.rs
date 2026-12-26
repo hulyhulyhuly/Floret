@@ -123,6 +123,14 @@ impl Area {
             && other.y < self.bottom()
     }
 
+    /// Whether all of `other` is in this one.
+    pub fn encloses(self, other: Self) -> bool {
+        self.x <= other.x
+            && self.y <= other.y
+            && self.right() >= other.right()
+            && self.bottom() >= other.bottom()
+    }
+
     /// The smallest one around both.
     pub fn joined(self, other: Self) -> Self {
         Self::between(
@@ -302,14 +310,23 @@ impl Camera {
     }
 }
 
+/// What is on a board and where, to come back to it later.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardLayout {
+    cards: Vec<Card>,
+    frames: Vec<Frame>,
+}
+
 /// Notes laid out on a plane; see the [module docs](self).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Board {
     pub id: BoardId,
     #[serde(default)]
     name: String,
+    /// What was in sight last, or `None` if nobody has looked at the board yet, for example
+    /// because it was imported. All of it should be shown then.
     #[serde(default)]
-    pub camera: Camera,
+    pub camera: Option<Camera>,
     /// One for a note at most. The later ones are in front of the earlier ones.
     #[serde(default, deserialize_with = "deserialize_leniently")]
     cards: Vec<Card>,
@@ -325,7 +342,7 @@ impl Board {
         Ok(Self {
             id: BoardId(Uuid::now_v7()),
             name: checked_name(name)?,
-            camera: Camera::default(),
+            camera: None,
             cards: Vec::new(),
             frames: Vec::new(),
             shown_at: Utc::now(),
@@ -426,6 +443,19 @@ impl Board {
         Ok(())
     }
 
+    pub fn layout(&self) -> BoardLayout {
+        BoardLayout {
+            cards: self.cards.clone(),
+            frames: self.frames.clone(),
+        }
+    }
+
+    /// Puts everything back to where it was in `layout`, and removes what was not there.
+    pub fn restore_layout(&mut self, layout: BoardLayout) {
+        self.cards = layout.cards;
+        self.frames = layout.frames;
+    }
+
     /// A board as it was read from a file that anybody can have changed, without what
     /// makes no sense in it.
     pub(crate) fn sanitized(mut self, id: BoardId) -> Self {
@@ -435,7 +465,7 @@ impl Board {
         if self.name.is_empty() {
             self.name = "Board".to_owned();
         }
-        self.camera = self.camera.sanitized();
+        self.camera = self.camera.map(Camera::sanitized);
         let mut notes = HashSet::new();
         self.cards.retain(|card| notes.insert(card.note));
         self.cards.truncate(MAX_ITEMS);
@@ -509,6 +539,11 @@ mod tests {
         assert!(area.contains((10., 70.)) && !area.contains((9., 30.)));
         assert!(area.overlaps(Area::new(100., 60., 50., 50.)));
         assert!(!area.overlaps(Area::new(110., 20., 50., 50.)), "next to it");
+        assert!(area.encloses(area) && area.encloses(Area::new(20., 30., 90., 40.)));
+        assert!(!area.encloses(Area::new(20., 30., 91., 40.)));
+        // Neither of these ends can be written down exactly.
+        let far = Area::new(4_909.662, 4_622.24, 2_440.676, 1_935.519_2);
+        assert!(far.encloses(Area::new(5_000., 5_000., 260., 180.)));
         assert_eq!(Area::between((110., 20.), (10., 70.)), area);
         assert_eq!(
             area.joined(Area::new(-10., 30., 10., 10.)),
@@ -603,6 +638,23 @@ mod tests {
     }
 
     #[test]
+    fn a_board_goes_back_to_an_earlier_layout() {
+        let [a, b] = [card(0., 0.), card(300., 0.)];
+        let mut board = board(&[a, b]);
+        let before = board.layout();
+        board.remove_cards(&[a.note]);
+        board.place_card(b.note, Area::new(9., 9., 200., 100.));
+        board.add_frame("New", Area::default()).expect("a frame");
+        board.rename("Another name").expect("a name");
+        assert_ne!(board.layout(), before);
+
+        board.restore_layout(before.clone());
+        assert_eq!(board.layout(), before);
+        assert_eq!((board.cards(), board.frames()), (&[a, b][..], &[][..]));
+        assert_eq!(board.name(), "Another name");
+    }
+
+    #[test]
     fn boards_have_names() {
         let mut board = Board::new("  Plan ").expect("a name");
         assert_eq!(board.name(), "Plan");
@@ -644,8 +696,8 @@ mod tests {
         let board: Board = serde_json::from_value(json).expect("a board");
         let board = board.sanitized(id);
         assert_eq!((board.id, board.name()), (id, "a name"));
-        assert_eq!(board.camera.zoom, MAX_ZOOM);
-        assert_eq!(board.camera.x, Camera::default().x);
+        let camera = board.camera.expect("stored");
+        assert_eq!((camera.x, camera.zoom), (Camera::default().x, MAX_ZOOM));
         assert_eq!(board.cards().len(), 2);
         assert_eq!(board.cards()[0], kept);
         let (width, height) = MIN_ITEM_SIZE;
@@ -654,6 +706,7 @@ mod tests {
 
         let empty = serde_json::json!({ "id": id });
         let board: Board = serde_json::from_value(empty).expect("a board");
+        assert_eq!(board.camera, None);
         assert_eq!(board.sanitized(id).name(), "Board");
     }
 }

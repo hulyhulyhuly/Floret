@@ -653,12 +653,20 @@ impl SettingsView {
             )
             .description(tr_app(cx, AppText::TileDockingHint))
         });
+        let boards = switch_item(
+            tr_app(cx, AppText::BoardView),
+            |c| c.board_view,
+            |c, v| c.board_view = v,
+            defaults.board_view,
+        )
+        .description(tr_app(cx, AppText::BoardViewHint));
         let experiments = SettingGroup::new()
             .title(tr_app(cx, AppText::Experiments))
             .item(links)
             .item(resonance)
             .items(snapping)
-            .items(docking);
+            .items(docking)
+            .item(boards);
         let page = SettingPage::new(tr(cx, TextKey::SettingsTiles))
             .icon(Icon::new(Lucide::StickyNote))
             .group(group)
@@ -692,10 +700,14 @@ impl SettingsView {
             .description(tr_app(cx, AppText::InAppShortcutsHint))
             .resettable(false)
             .group(global);
-        ShortcutGroup::ALL.into_iter().fold(page, |page, group| {
+        let has_boards = FloretAppGlobal::state(cx).read(cx).config().board_view;
+        let groups = ShortcutGroup::ALL.into_iter();
+        let groups = groups.filter(|group| has_boards || *group != ShortcutGroup::Board);
+        groups.fold(page, |page, group| {
             let rows = SHORTCUTS
                 .iter()
-                .filter(|shortcut| shortcut.listed && shortcut.scope.group() == group)
+                .filter(|shortcut| shortcut.is_listed(has_boards))
+                .filter(|shortcut| shortcut.scope.group() == group)
                 .map(|shortcut| {
                     SettingItem::new(
                         shortcut.label.text(cx),
