@@ -12,6 +12,8 @@
 //! A tile that is rolled up has a badge with the number of its links instead, and shows
 //! the chips in place of its title when that is clicked.
 //!
+//! In a window with several tiles, the strip is that of the one in front.
+//!
 //! No lines cross the desktop. Instead, a tile gets a frame, and an arrow before its
 //! title, while it is linked with the one in front, or with the one on whose strip or
 //! title the pointer rests.
@@ -45,6 +47,7 @@ use crate::views::note_links::{
     LinkPlace, arrow, go_to_note, goes_elsewhere, linked_note_items, linked_rows, shortened,
     toggle_link,
 };
+use crate::views::tile::{stack_linked_tiles, stackable_tiles};
 use crate::views::tile_placement::{gather_linked_tiles, other_tiles};
 
 /// How far the pointer moves with the button held until it drags the handle.
@@ -149,7 +152,7 @@ impl TileLinks {
     }
 
     /// The pointer is no longer on the strip or the title of `id`.
-    fn pointer_left(&mut self, id: NoteId, cx: &mut Context<Self>) {
+    pub(crate) fn pointer_left(&mut self, id: NoteId, cx: &mut Context<Self>) {
         self.reached.take_if(|(reached, _)| *reached == id);
         if set_or_clear(&mut self.hovered, id, false) {
             cx.notify();
@@ -197,19 +200,26 @@ pub(crate) fn shows_links(area: Stateful<Div>, id: NoteId, cx: &mut App) -> Stat
     })
 }
 
-/// Notices that the pointer has left an area of [`shows_links`] and the window of the
-/// tile of `id` at once, which the area is not told. To be drawn with the tile.
-pub(crate) fn hover_listeners(id: NoteId, window: &Window, cx: &mut App) -> impl IntoElement {
+/// Notices that the pointer has left an area of [`shows_links`] and the window with the
+/// tiles of `ids` at once, which the area is not told. To be drawn with the tiles.
+pub(crate) fn hover_listeners(ids: Vec<NoteId>, window: &Window, cx: &mut App) -> impl IntoElement {
     let links = TileLinks::shared(cx);
+    let left = move |cx: &mut App| {
+        links.update(cx, |links, cx| {
+            for id in &ids {
+                links.pointer_left(*id, cx);
+            }
+        });
+    };
     if KNOWS_HOVERED_WINDOW && !window.is_window_hovered() {
-        links.update(cx, |links, cx| links.pointer_left(id, cx));
+        left(cx);
     }
     canvas(
         |_, _, _| {},
         move |_, _, window, _| {
             window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
                 if phase.capture() {
-                    links.update(cx, |links, cx| links.pointer_left(id, cx));
+                    left(cx);
                 }
             });
         },
@@ -241,11 +251,12 @@ struct Press {
     closed_menu: bool,
 }
 
-/// The strip at the bottom of a tile. Exists for every tile, also while it is
+/// The strip at the bottom of a window with tiles. Exists for every one, also while it is
 /// not shown.
 pub(crate) struct LinkStrip {
     app: Entity<AppState>,
     links: Entity<TileLinks>,
+    /// The one in front.
     note_id: NoteId,
     can_drag: bool,
     press: Option<Press>,
@@ -294,6 +305,26 @@ impl LinkStrip {
             is_over_title: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Turns to another note, which is in front in the window from now on.
+    pub(crate) fn set_note(&mut self, id: NoteId, window: &Window, cx: &mut Context<Self>) {
+        if self.note_id == id {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.note_id, id);
+        let is_active = window.is_window_active();
+        self.links.update(cx, |links, cx| {
+            links.forget(previous, cx);
+            links.set_active(id, is_active, cx);
+        });
+        // Nothing begun with the other one goes on.
+        self.press = None;
+        self.lookup = None;
+        self.escape = None;
+        self.menu = None;
+        self.is_over_title = false;
+        cx.notify();
     }
 
     // ----- Dragging the handle -------------------------------------------
@@ -758,6 +789,7 @@ fn link_items(menu: PopupMenu, source: NoteId, window: &Window, cx: &App) -> Pop
     let empty = fitted_menu(menu, window);
     let can_gather =
         WindowCapabilities::current().placement && !state.linked_with(source).is_empty();
+    let can_stack = !stackable_tiles(source, state).is_empty();
     let menu = linked.chain(others).fold(empty, |menu, (note, is_linked)| {
         let target = note.id;
         menu.item(
@@ -785,6 +817,12 @@ fn link_items(menu: PopupMenu, source: NoteId, window: &Window, cx: &App) -> Pop
                 .on_click(move |_, window, cx| gather_linked_tiles(source, window, cx)),
         )
     })
+    .when(can_stack, |menu| {
+        menu.item(
+            PopupMenuItem::new(tr_app(cx, AppText::StackLinkedTiles))
+                .on_click(move |_, _, cx| stack_linked_tiles(source, cx)),
+        )
+    })
 }
 
 /// Why a tile has a frame.
@@ -799,6 +837,17 @@ enum LinkFrame {
 }
 
 impl LinkFrame {
+    /// The frame around a window with the tiles of `notes`. Links between those need none.
+    fn around(notes: &[Note], links: &TileLinks, state: &AppState) -> Option<Self> {
+        let shown = links.shown();
+        let is_shown_here = notes.iter().any(|note| Some(note.id) == shown);
+        let frames = notes.iter().filter_map(|note| Self::of(note, links, state));
+        // Those that ask for attention win.
+        frames
+            .filter(|frame| !(is_shown_here && matches!(frame, Self::Linked(_))))
+            .min_by_key(|frame| matches!(frame, Self::Linked(_)))
+    }
+
     fn of(note: &Note, links: &TileLinks, state: &AppState) -> Option<Self> {
         if links.flash.as_ref().is_some_and(|(id, _)| *id == note.id) {
             return Some(Self::Flash);
@@ -821,26 +870,23 @@ impl LinkFrame {
             .map(|linked| Self::Linked(linked.direction))
             .next()
     }
-
-    fn current(note: &Note, cx: &App) -> Option<Self> {
-        let links = cx.try_global::<TileLinksGlobal>()?.0.read(cx);
-        Self::of(note, links, FloretAppGlobal::state(cx).read(cx))
-    }
 }
 
 /// Which way the tile of `note` is linked with the one whose links are shown, if it has
 /// a frame for that. Says what the frame does not, and to those who do not see its color.
 pub(crate) fn link_arrow(note: &Note, cx: &App) -> Option<Lucide> {
-    match LinkFrame::current(note, cx)? {
+    let links = cx.try_global::<TileLinksGlobal>()?.0.read(cx);
+    match LinkFrame::of(note, links, FloretAppGlobal::state(cx).read(cx))? {
         LinkFrame::Linked(direction) => Some(arrow(direction)),
         LinkFrame::DropTarget(_) | LinkFrame::Flash => None,
     }
 }
 
-/// Drawn over the tile of `note` while its links have something to tell. Lets
-/// the pointer through.
-pub(crate) fn link_frame(note: &Note, palette: &NotePalette, cx: &App) -> Option<AnyElement> {
-    let frame = LinkFrame::current(note, cx)?;
+/// Drawn over a window with the tiles of `notes` while their links have something to tell.
+/// Lets the pointer through.
+pub(crate) fn link_frame(notes: &[Note], palette: &NotePalette, cx: &App) -> Option<AnyElement> {
+    let links = cx.try_global::<TileLinksGlobal>()?.0.read(cx);
+    let frame = LinkFrame::around(notes, links, FloretAppGlobal::state(cx).read(cx))?;
     let glow = BoxShadow::new(px(0.), px(0.), palette.accent.opacity(0.5))
         .blur_radius(px(12.))
         .inset();

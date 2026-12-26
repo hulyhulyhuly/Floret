@@ -224,7 +224,7 @@ impl QuickNoteView {
         let note_id = self.note_id;
         let geometry = crate::views::tile::window_geometry(window);
         self.app.update(cx, |state, cx| {
-            state.update_note_geometry(note_id, geometry, cx);
+            state.update_tile_geometry(note_id, geometry, cx);
         });
         crate::views::tile::open_tile_window(note_id, cx);
         window.remove_window();

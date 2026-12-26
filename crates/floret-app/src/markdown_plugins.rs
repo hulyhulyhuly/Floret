@@ -27,10 +27,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use floret_core::storage::{IMAGES_DIR_NAME, MAX_IMAGE_BYTES, is_safe_image_file_name};
 use floret_core::url::{percent_decode, percent_encode};
-use gpui_kit::component::text::{MarkdownExtensions, TaskToggleEvent, TextView, TextViewStyle};
+use gpui_kit::component::text::{
+    MarkdownExtensions, TaskToggleEvent, TextView, TextViewState, TextViewStyle,
+};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, Div, ElementId, Hsla, Image, ImageCacheError, ImageFormat, ImageSource,
+    App, Div, ElementId, Entity, Hsla, Image, ImageCacheError, ImageFormat, ImageSource,
     ParentElement as _, SharedString, SharedUri, StyleRefinement, Styled as _, Window, rems,
 };
 use markdown::ParseOptions;
@@ -228,10 +230,37 @@ impl PreparedMarkdown {
         window: &Window,
         cx: &App,
     ) -> TextView {
+        let view = TextView::markdown(id, self.rendered(raw_html).text.clone());
+        self.configured(view, raw_html, on_toggle_task, window, cx)
+    }
+
+    /// [`Self::view`] with a `state` that is there also while nothing shows it. When it is
+    /// shown again, the text is scrolled as far as it was.
+    pub fn view_in(
+        &self,
+        state: &Entity<TextViewState>,
+        raw_html: bool,
+        on_toggle_task: Option<TaskToggleHandler>,
+        window: &Window,
+        cx: &mut App,
+    ) -> TextView {
+        let text = &self.rendered(raw_html).text;
+        state.update(cx, |state, cx| state.set_text(text, cx));
+        self.configured(TextView::new(state), raw_html, on_toggle_task, window, cx)
+    }
+
+    fn configured(
+        &self,
+        view: TextView,
+        raw_html: bool,
+        on_toggle_task: Option<TaskToggleHandler>,
+        window: &Window,
+        cx: &App,
+    ) -> TextView {
         // Installed for every note, not only ones with local images: the
         // resolver is what keeps any other `file:` URL from being loaded.
         let rendered = self.rendered(raw_html).clone();
-        let mut view = TextView::markdown(id, rendered.text.clone())
+        let mut view = view
             .markdown_extensions(floret_markdown_extensions(raw_html))
             .style(text_view_style(window))
             .blockquote_style(StyleRefinement {

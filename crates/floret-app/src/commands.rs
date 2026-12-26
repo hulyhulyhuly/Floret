@@ -372,16 +372,16 @@ pub fn open_file(path: &std::path::Path, cx: &mut App) {
 }
 
 /// Reopens the tiles that were open when the app last quit, without taking
-/// focus. Returns how many tiles were requested.
+/// focus. Returns how many windows that makes; tiles can share one.
 pub fn restore_tiles(cx: &mut App) -> usize {
     let state = FloretAppGlobal::state(cx);
-    let tiles: Vec<_> = state
-        .read(cx)
-        .notes()
-        .iter()
-        .filter(|note| note.tile_open)
-        .map(|note| note.id)
-        .collect();
+    let tiles: Vec<_> = {
+        let state = state.read(cx);
+        let open = state.notes().iter().filter(|note| note.tile_open);
+        open.map(|note| note.id)
+            .filter(|id| state.front_of(*id) == *id)
+            .collect()
+    };
     for &id in &tiles {
         views::tile::restore_tile_window(id, cx);
     }
@@ -402,12 +402,9 @@ pub fn show_note_windows(cx: &mut App) {
     let state = FloretAppGlobal::state(cx);
     let windows: Vec<AnyWindowHandle> = {
         let windows = &state.read(cx).windows;
-        windows
-            .tile_windows
-            .values()
-            .chain(&windows.quick_note_windows)
-            .copied()
-            .collect()
+        let mut handles = windows.tile_handles();
+        handles.extend(&windows.quick_note_windows);
+        handles
     };
     for handle in windows {
         handle

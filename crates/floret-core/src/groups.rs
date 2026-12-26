@@ -139,6 +139,17 @@ impl TileGroup {
             .unwrap_or(self.members[0])
     }
 
+    /// Shows the note in front that is there in `before`, an earlier state of this group. If
+    /// it has left since then, that is the one after it, or else the one before it.
+    pub fn keep_front_of(&mut self, before: &Self) {
+        let front = before.index_of(before.front()).unwrap_or(0);
+        let (earlier, later) = before.members.split_at(front);
+        let mut candidates = later.iter().chain(earlier.iter().rev());
+        if let Some(note) = candidates.find(|note| self.contains(**note)) {
+            self.active_member = Some(*note);
+        }
+    }
+
     pub fn is_collapsed(&self, note: NoteId) -> bool {
         self.collapsed_members.contains(&note)
     }
@@ -578,6 +589,29 @@ mod tests {
         assert_eq!(last.geometry(a.geometry), expected);
         assert!(groups.is_empty());
         assert_eq!(groups.leave(a.id), None);
+    }
+
+    #[test]
+    fn another_note_comes_to_the_front_when_that_one_leaves() {
+        let [a, b, c, d] = tiles();
+        let mut groups = TileGroups::default();
+        let joined = groups.join(&a, &[&b, &c, &d], None, Side::After);
+        let id = joined.expect("join").group;
+        let mut before = groups.get(id).expect("the group").clone();
+        // As it is stored, without the one that is in front now.
+        let front_without = |before: &TileGroup, gone: &[&Note]| {
+            let mut group = groups.get(id).expect("the group").clone();
+            for note in gone {
+                group.remove(note.id);
+            }
+            group.keep_front_of(before);
+            group.front()
+        };
+        before.active_member = Some(c.id);
+        assert_eq!(front_without(&before, &[]), c.id);
+        assert_eq!(front_without(&before, &[&a]), c.id);
+        assert_eq!(front_without(&before, &[&c]), d.id);
+        assert_eq!(front_without(&before, &[&c, &d]), b.id);
     }
 
     #[test]

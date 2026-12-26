@@ -107,6 +107,22 @@ app_text_catalog! {
     RollUpTile => "Roll Up", "收起磁貼", "收起磁贴";
     ExpandTile => "Expand", "展開磁貼", "展开磁贴";
 
+    // Tiles that share a window.
+    JoinTile => "Add a Note to This Window…", "將筆記加入此視窗…", "将笔记加入此窗口…";
+    JoinPickerPlaceholder => "Which note to add to this window?", "要將哪一則筆記加入此視窗？", "要将哪条笔记加入此窗口？";
+    PaletteHintJoin => "Add", "加入", "加入";
+    WindowIsFull => "A window has room for {count} notes at most.", "一個視窗最多容納 {count} 則筆記。", "一个窗口最多容纳 {count} 条笔记。";
+    DetachTile => "Move to Its Own Window", "移到獨立視窗", "移到独立窗口";
+    ShowAsTabs => "Show as Tabs", "以分頁顯示", "以标签页显示";
+    ShowAsStack => "Show Below Each Other", "上下排列顯示", "上下排列显示";
+    ToggleTileLayout => "Switch Between Stack and Tabs", "切換上下排列／分頁", "切换上下排列/标签页";
+    NextTile => "Next Tile in the Window", "視窗中的下一張磁貼", "窗口中的下一张磁贴";
+    PreviousTile => "Previous Tile in the Window", "視窗中的上一張磁貼", "窗口中的上一张磁贴";
+    CloseAllTiles => "Close All Tiles in the Window", "關閉視窗中的所有磁貼", "关闭窗口中的所有磁贴";
+    CollapseCard => "Collapse", "收合", "折叠";
+    ExpandCard => "Expand", "展開", "展开";
+    StackLinkedTiles => "Stack Linked Tiles", "將相連的磁貼疊成一疊", "将相连的磁贴叠成一叠";
+
     // Links between notes.
     LinkToNote => "Link to a Note…", "連結到筆記…", "链接到笔记…";
     LinkPickerPlaceholder => "Which note to link to?", "要連結到哪一則筆記？", "要链接到哪条笔记？";

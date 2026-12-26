@@ -10,6 +10,7 @@ use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _, Size, WindowExt as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Div, InteractiveElement as _, ParentElement as _,
     Pixels, SharedString, Styled as _, Window, div, px,
@@ -153,6 +154,7 @@ pub fn note_menu(
         return menu;
     };
     let tile_open = state.read(cx).windows.tile_windows.contains_key(&id);
+    let shares_window = state.read(cx).tile_group(id).is_some();
     let (pin_label, pin_icon) = if note.pinned {
         (TextKey::Unpin, Lucide::PinOff)
     } else {
@@ -164,12 +166,15 @@ pub fn note_menu(
         TextKey::PinAsTile
     };
     let current_color = note.color;
-    let layer = TileLayer::of(&note);
+    let layer = state
+        .read(cx)
+        .tile_frame(id)
+        .map_or(TileLayer::Normal, |frame| frame.layer);
     let capabilities = WindowCapabilities::current();
     let current_category = note.category;
     let set_layer = move |layer: TileLayer, cx: &mut App| {
         let state = FloretAppGlobal::state(cx);
-        state.update(cx, |state, cx| state.set_note_layer(id, layer, cx));
+        state.update(cx, |state, cx| state.set_tile_layer(id, layer, cx));
     };
 
     let mut menu = menu
@@ -185,7 +190,17 @@ pub fn note_menu(
             PopupMenuItem::new(tr(cx, tile_label))
                 .icon(Icon::new(Lucide::StickyNote))
                 .on_click(move |_, _, cx| toggle_tile(id, cx)),
-        );
+        )
+        .when(shares_window, |menu| {
+            menu.item(
+                PopupMenuItem::new(tr_app(cx, AppText::DetachTile))
+                    .icon(Icon::new(Lucide::SquareArrowOutUpRight))
+                    .on_click(move |_, _, cx| {
+                        let state = FloretAppGlobal::state(cx);
+                        state.update(cx, |state, cx| state.detach_tile(id, None, cx));
+                    }),
+            )
+        });
     // Tile layers only where the platform can keep them (see TileLayer).
     if capabilities.always_on_top {
         menu = menu.item(

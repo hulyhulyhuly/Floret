@@ -338,7 +338,7 @@ pub struct Note {
     pub tile_open: bool,
     /// Whether the note's desktop tile is rolled up to its header bar.
     /// `geometry` then keeps the unshaded height, which rolling the tile
-    /// down restores; see [`Note::geometry_from_window`].
+    /// down restores.
     #[serde(default)]
     pub shaded: bool,
     /// Explicit title. Blank values are ignored in favor of the title derived
@@ -410,21 +410,6 @@ impl Note {
     /// See [`crate::search::extract_tags`].
     pub fn tags(&self) -> Vec<String> {
         crate::search::extract_tags(&self.body)
-    }
-
-    /// The geometry to store for this note's tile while its window has the
-    /// bounds `window`. A shaded tile's window is only its header bar, so
-    /// the stored height, the one rolling the tile down restores, is kept;
-    /// position and width always follow the window.
-    pub fn geometry_from_window(&self, window: NoteGeometry) -> NoteGeometry {
-        if self.shaded {
-            NoteGeometry {
-                height: self.geometry.height,
-                ..window
-            }
-        } else {
-            window
-        }
     }
 
     /// Whether nobody wrote anything in the note: no text and no title.
@@ -642,40 +627,6 @@ mod tests {
         let json = serde_json::to_string(&note).expect("serialize");
         let back: Note = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, note);
-    }
-
-    #[test]
-    fn shaded_tiles_keep_their_unshaded_height() {
-        let mut note = Note::new("x");
-        note.geometry = NoteGeometry {
-            x: 10.0,
-            y: 20.0,
-            width: 300.0,
-            height: 240.0,
-        };
-        let header_bar = NoteGeometry {
-            x: 50.0,
-            y: -60.0,
-            width: 320.0,
-            height: 36.0,
-        };
-        assert_eq!(
-            note.geometry_from_window(header_bar),
-            header_bar,
-            "an unshaded tile stores its window as it is"
-        );
-
-        note.shaded = true;
-        assert_eq!(
-            note.geometry_from_window(header_bar),
-            NoteGeometry {
-                x: 50.0,
-                y: -60.0,
-                width: 320.0,
-                height: 240.0,
-            },
-            "moving or widening a shaded tile keeps the height it rolls down to"
-        );
     }
 
     #[test]

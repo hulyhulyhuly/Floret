@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use floret_core::links::{FoundNote, LinkTarget, with_plain_links};
 use floret_core::model::NoteId;
-use gpui_kit::component::text::TextView;
-use gpui_kit::{App, ElementId, Window};
+use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::{App, ElementId, Entity, Window};
 
 use crate::markdown_plugins::{PreparedMarkdown, TaskToggleHandler};
 use crate::state::{AppState, FloretAppGlobal};
@@ -82,12 +82,36 @@ impl NoteText {
         window: &Window,
         cx: &App,
     ) -> TextView {
-        let raw_html = FloretAppGlobal::state(cx).read(cx).config().render_raw_html;
-        let source = self.note_id;
-        self.prepared
-            .view(id, raw_html, on_toggle_task, window, cx)
-            .on_link_click(move |url, event, window, cx| {
-                follow_link(url, source, place, event, window, cx);
-            })
+        let raw_html = renders_raw_html(cx);
+        let view = self.prepared.view(id, raw_html, on_toggle_task, window, cx);
+        self.with_links(view, place)
     }
+
+    /// [`Self::view`] that is scrolled as far as the last time; see
+    /// [`PreparedMarkdown::view_in`].
+    pub fn view_in(
+        &self,
+        state: &Entity<TextViewState>,
+        place: LinkPlace,
+        on_toggle_task: Option<TaskToggleHandler>,
+        window: &Window,
+        cx: &mut App,
+    ) -> TextView {
+        let raw_html = renders_raw_html(cx);
+        let view = self
+            .prepared
+            .view_in(state, raw_html, on_toggle_task, window, cx);
+        self.with_links(view, place)
+    }
+
+    fn with_links(&self, view: TextView, place: LinkPlace) -> TextView {
+        let source = self.note_id;
+        view.on_link_click(move |url, event, window, cx| {
+            follow_link(url, source, place, event, window, cx);
+        })
+    }
+}
+
+fn renders_raw_html(cx: &App) -> bool {
+    FloretAppGlobal::state(cx).read(cx).config().render_raw_html
 }

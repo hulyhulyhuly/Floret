@@ -92,7 +92,7 @@ pub(crate) fn open_in_slot_with<V: Render + 'static>(
             }
         };
         cx.update(|cx| {
-            state.update(cx, |state, _| state.windows.finish_open(slot, handle));
+            state.update(cx, |state, cx| state.finish_open_window(slot, handle, cx));
             if let Some(handle) = handle
                 && activate
             {
