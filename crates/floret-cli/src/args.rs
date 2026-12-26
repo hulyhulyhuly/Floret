@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use floret_core::groups::GroupLayout;
 use floret_core::model::{NoteColor, NoteKind, PRESET_NAMES};
 use floret_platform::ai_clients::AiClient;
 
@@ -409,8 +410,23 @@ pub enum TileCommand {
         #[arg(long, value_enum)]
         layer: Option<Layer>,
     },
-    /// Close the note's desktop tile
+    /// Close the note's desktop tile; others in the same window stay
     Close {
+        #[arg(help = ID_HELP)]
+        id: String,
+    },
+    /// List the tiles that share a window
+    Groups,
+    /// Show notes in one window: that of the first one, with the others after it
+    Group {
+        #[arg(required = true, num_args = 2.., value_name = "ID", help = ID_HELP)]
+        ids: Vec<String>,
+        /// How they share it (a new window: stack; one that is shared already: as it is)
+        #[arg(long, value_enum)]
+        layout: Option<Layout>,
+    },
+    /// Give the note a window of its own again
+    Ungroup {
         #[arg(help = ID_HELP)]
         id: String,
     },
@@ -442,6 +458,24 @@ pub enum LinkCommand {
         #[arg(help = TARGET_HELP)]
         target: String,
     },
+}
+
+/// How notes share the window of a tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Layout {
+    /// Below each other
+    Stack,
+    /// One at a time, with a tab for each
+    Tabs,
+}
+
+impl From<Layout> for GroupLayout {
+    fn from(layout: Layout) -> Self {
+        match layout {
+            Layout::Stack => Self::Stack,
+            Layout::Tabs => Self::Tabs,
+        }
+    }
 }
 
 /// Where a tile sits in the window stack, as the app's tile toolbar sets

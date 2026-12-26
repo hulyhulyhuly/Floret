@@ -8,6 +8,7 @@
 use std::io::{self, Write};
 
 use chrono::{DateTime, Utc};
+use floret_core::groups::{GroupLayout, TileGroup};
 use floret_core::links::{LinkDirection, LinkOrigin, LinkedNote};
 use floret_core::markdown::TaskItem;
 use floret_core::model::{Note, NoteColor, NoteId};
@@ -214,6 +215,34 @@ impl LinkView {
     }
 }
 
+/// Notes whose tiles share a window, as listed by `tile groups`.
+#[derive(Debug, Serialize)]
+pub struct GroupView {
+    pub layout: GroupLayout,
+    /// That of the window; the `layer` of each note is for the time after.
+    pub layer: Layer,
+    /// Id of the note that is in front when the window opens.
+    pub front: String,
+    /// In the order they are shown.
+    pub notes: Vec<NoteSummary>,
+}
+
+impl GroupView {
+    /// `notes` are those of the library, or at least the ones in the group.
+    pub fn new(group: &TileGroup, notes: &[Note], short_ids: &ShortIds) -> Self {
+        let find = |id: &NoteId| notes.iter().find(|note| note.id == *id);
+        let members = group.members().iter().filter_map(find);
+        Self {
+            layout: group.layout(),
+            layer: Layer::of(group.kind, group.always_on_top),
+            front: group.front().to_string(),
+            notes: members
+                .map(|note| NoteSummary::new(note, short_ids))
+                .collect(),
+        }
+    }
+}
+
 // ----- Plain-text views ------------------------------------------------
 
 /// One line per note, in columns.
@@ -377,6 +406,21 @@ pub fn link_line(
         target.display_title(),
         notified_suffix(gui_notified)
     )
+}
+
+/// `<layout> (<layer>)`, and then a line for each note, with a mark at the one in front.
+pub fn group_text(group: &GroupView) -> String {
+    let layout = match group.layout {
+        GroupLayout::Stack => "stack",
+        GroupLayout::Tabs => "tabs",
+    };
+    let mut text = format!("{layout} ({})\n", layer_name(group.layer));
+    for note in &group.notes {
+        let mark = if note.id == group.front { '*' } else { ' ' };
+        let (id, title) = (&note.short_id, note.display_title());
+        text.push_str(&format!("{mark} {id}  {title}\n"));
+    }
+    text
 }
 
 pub fn layer_name(layer: Layer) -> &'static str {

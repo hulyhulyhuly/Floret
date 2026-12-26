@@ -456,7 +456,7 @@ mod tests {
         let tools_list = phase1[2]["result"]["tools"]
             .as_array()
             .expect("tools array");
-        assert_eq!(tools_list.len(), 15);
+        assert_eq!(tools_list.len(), 18);
 
         assert_eq!(phase1[3]["id"], 4);
         assert!(phase1[3]["result"].get("isError").is_none());

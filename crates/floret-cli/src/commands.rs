@@ -4,25 +4,26 @@ use std::io::Read;
 
 use chrono::{DateTime, Utc};
 use floret_core::CoreError;
+use floret_core::groups::{Side, TileGroup};
 use floret_core::links::LinkGraph;
 use floret_core::markdown::{list_tasks, toggle_task_checkbox};
 use floret_core::model::{CategoryName, Note, NoteId, display_order};
 use floret_core::search::SearchQuery;
-use floret_core::storage::{DeleteMode, MAX_IMPORT_BYTES, NoteStore as _};
+use floret_core::storage::{DeleteMode, MAX_IMPORT_BYTES, NoteStore as _, TileChange};
 use floret_platform::single_instance::InstanceMessage;
 use serde::Serialize;
 use serde_json::json;
 
 use crate::args::{
-    AppendArgs, CategoryCommand, Command, CreateArgs, LinkCommand, ListArgs, NoteCommand,
-    TaskCommand, TileCommand, UpdateArgs,
+    AppendArgs, CategoryCommand, Command, CreateArgs, Layer, Layout, LinkCommand, ListArgs,
+    NoteCommand, TaskCommand, TileCommand, UpdateArgs,
 };
 use crate::context::{Context, LinkEnds, NotifyMode, read_body_source, read_stdin_bounded};
 use crate::error::{CliError, CliResult, ErrorKind};
 use crate::output::{
-    LinkView, NoteDetail, NoteSummary, Report, ShortIds, TaskView, VersionSummary, layer_name,
-    link_line, link_table, note_line, note_table, note_text, notified_suffix, task_table,
-    time_text, version_table,
+    GroupView, LinkView, NoteDetail, NoteSummary, Report, ShortIds, TaskView, VersionSummary,
+    group_text, layer_name, link_line, link_table, note_line, note_table, note_text,
+    notified_suffix, task_table, time_text, version_table,
 };
 
 /// Result of running one command: either a dual JSON/text report or verbatim
@@ -666,22 +667,8 @@ fn cmd_tile(cmd: TileCommand, ctx: &Context) -> CliResult<Report> {
         TileCommand::Open { id, layer } => {
             let (note_id, notes) = ctx.resolve_note(&id)?;
             let short_ids = ShortIds::for_notes(&notes);
-            let (stored, changed) = ctx.store.update_note::<CliError>(note_id, |note| {
-                let mut changed = false;
-                if !note.tile_open {
-                    note.tile_open = true;
-                    changed = true;
-                }
-                if let Some(layer) = layer {
-                    let (kind, on_top) = layer.note_fields();
-                    if note.kind != kind || note.always_on_top != on_top {
-                        note.kind = kind;
-                        note.always_on_top = on_top;
-                        changed = true;
-                    }
-                }
-                Ok(changed)
-            })?;
+            let layer = layer.map(Layer::note_fields);
+            let (stored, changed) = ctx.store.open_tile(note_id, layer)?;
 
             // Always notify with OpenTile so an already-marked tile still
             // focuses/reopens in the running app.
@@ -704,28 +691,104 @@ fn cmd_tile(cmd: TileCommand, ctx: &Context) -> CliResult<Report> {
         }
         TileCommand::Close { id } => {
             let (note_id, notes) = ctx.resolve_note(&id)?;
-            let short_ids = ShortIds::for_notes(&notes);
-            let (stored, changed) = ctx.store.update_note::<CliError>(note_id, |note| {
-                if note.tile_open {
-                    note.tile_open = false;
-                    Ok(true)
-                } else {
-                    Ok(false)
-                }
-            })?;
-
+            let change = ctx.store.close_tiles(&[note_id])?;
             let gui_notified =
                 ctx.notify_best_effort(&InstanceMessage::CloseTile(note_id.to_string()));
-            let summary = NoteSummary::new(&stored, &short_ids);
-            let text = note_line("tile closed", &summary, gui_notified);
-            let json = json!({
-                "note": summary,
-                "changed": changed,
-                "gui_notified": gui_notified,
-            });
-            Ok(Report::new(json, text))
+            tile_report("tile closed", note_id, &notes, &change, gui_notified)
+        }
+        TileCommand::Groups => cmd_tile_groups(ctx),
+        TileCommand::Group { ids, layout } => cmd_tile_group(&ids, layout, ctx),
+        TileCommand::Ungroup { id } => {
+            let (note_id, notes) = ctx.resolve_note(&id)?;
+            let change = ctx.store.detach_tile(note_id, None)?;
+            let gui_notified = change.changed && ctx.notify_best_effort(&InstanceMessage::Reload);
+            let verb = if change.changed {
+                "ungrouped"
+            } else {
+                "not grouped"
+            };
+            tile_report(verb, note_id, &notes, &change, gui_notified)
         }
     }
+}
+
+fn cmd_tile_groups(ctx: &Context) -> CliResult<Report> {
+    let notes = ctx.store.list()?;
+    let short_ids = ShortIds::for_notes(&notes);
+    let groups: Vec<_> = ctx
+        .store
+        .tile_groups()?
+        .iter()
+        .map(|group| GroupView::new(group, &notes, &short_ids))
+        .collect();
+    let text = if groups.is_empty() {
+        "No tiles share a window.\n".to_owned()
+    } else {
+        groups.iter().map(group_text).collect::<Vec<_>>().join("\n")
+    };
+    let json = json!({
+        "total": groups.len(),
+        "groups": groups,
+    });
+    Ok(Report::new(json, text))
+}
+
+fn cmd_tile_group(queries: &[String], layout: Option<Layout>, ctx: &Context) -> CliResult<Report> {
+    let (ids, notes) = ctx.resolve_notes(queries)?;
+    let Some((host, guests)) = ids.split_first() else {
+        return Err(CliError::invalid("a group needs at least two notes"));
+    };
+    let layout = layout.map(Into::into);
+    let change = ctx.store.join_tiles(*host, guests, layout, Side::After)?;
+    let gui_notified = ctx.notify_best_effort(&InstanceMessage::OpenTile(host.to_string()));
+    let short_ids = ShortIds::for_notes(&notes);
+    let notes: Vec<_> = notes
+        .iter()
+        .map(|note| after(&change, note))
+        .cloned()
+        .collect();
+    let group: &TileGroup = change
+        .groups
+        .of(*host)
+        .ok_or(CoreError::NoteNotFound(*host))?;
+    let group = GroupView::new(group, &notes, &short_ids);
+    let text = format!(
+        "one window{}:\n{}",
+        notified_suffix(gui_notified),
+        group_text(&group)
+    );
+    let json = json!({
+        "group": group,
+        "changed": change.changed,
+        "gui_notified": gui_notified,
+    });
+    Ok(Report::new(json, text))
+}
+
+/// Describes the note `id`, one of `notes` as they were before `change`. `verb` says what
+/// happened.
+fn tile_report(
+    verb: &str,
+    id: NoteId,
+    notes: &[Note],
+    change: &TileChange,
+    gui_notified: bool,
+) -> CliResult<Report> {
+    let note = after(change, resolved(notes, id)?);
+    let summary = NoteSummary::new(note, &ShortIds::for_notes(notes));
+    let text = note_line(verb, &summary, gui_notified);
+    let json = json!({
+        "note": summary,
+        "changed": change.changed,
+        "gui_notified": gui_notified,
+    });
+    Ok(Report::new(json, text))
+}
+
+/// `note` as it is after `change`, which only has those that are different now.
+fn after<'a>(change: &'a TileChange, note: &'a Note) -> &'a Note {
+    let changed = change.notes.iter().find(|changed| changed.id == note.id);
+    changed.unwrap_or(note)
 }
 
 // ----- link ------------------------------------------------------------

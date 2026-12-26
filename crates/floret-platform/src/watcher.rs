@@ -8,7 +8,7 @@
 //! Tracked paths (relative to the watched data directory):
 //! - `notes/<name>.md` (non-hidden, direct children of `notes/`)
 //! - `meta/<name>.json` (non-hidden, direct children of `meta/`)
-//! - `categories.json` at the root
+//! - `categories.json` and `tile_groups.json` at the root
 //!
 //! Creating, removing or renaming `notes/` or `meta/` itself also counts, so
 //! swapping a whole directory in (restoring a backup) is noticed.
@@ -56,8 +56,9 @@ const STABLE_WATCH: Duration = Duration::from_secs(10);
 /// A coalesced filesystem notification for the watched data directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchEvent {
-    /// One or more tracked files (`notes/*.md`, `meta/*.json`, or
-    /// `categories.json`) were created, modified, renamed, or removed.
+    /// One or more tracked files (`notes/*.md`, `meta/*.json`,
+    /// `categories.json` or `tile_groups.json`) were created, modified, renamed,
+    /// or removed.
     DataChanged,
 }
 
@@ -566,7 +567,7 @@ fn is_relevant_event_kind(kind: EventKind) -> bool {
 /// Returns whether `path` refers to a tracked Floret data file under `root`:
 /// - `notes/<name>.md` (non-hidden, no nested subdirectories)
 /// - `meta/<name>.json` (non-hidden, no nested subdirectories)
-/// - `categories.json` at `root`
+/// - `categories.json` and `tile_groups.json` at `root`
 ///
 /// Everything else (`.floret.lock`, `.floret-moved`, `.seeded`, `*.tmp`,
 /// `images/*`, hidden dot-files, subdirectories, and unrelated paths) returns
@@ -627,7 +628,7 @@ fn matches_relative_path(relative: &Path, accept: impl Fn(&[&str]) -> bool) -> b
 
 fn is_relevant_relative_segments(segments: &[&str]) -> bool {
     match segments {
-        ["categories.json"] => true,
+        ["categories.json" | "tile_groups.json"] => true,
         ["notes", name] => is_tracked_file(name, ".md"),
         ["meta", name] => is_tracked_file(name, ".json"),
         _ => false,
@@ -792,6 +793,10 @@ mod tests {
             root,
             Path::new("/home/alice/.local/share/floret/categories.json")
         ));
+        assert!(is_relevant_path(
+            root,
+            Path::new("/home/alice/.local/share/floret/tile_groups.json")
+        ));
         // Trailing slash on root and Unicode note names.
         assert!(is_relevant_path(
             Path::new("/home/alice/.local/share/floret/"),
@@ -867,6 +872,7 @@ mod tests {
             "/data/floret/.DS_Store",
             "/data/floret/config.json",
             "/data/floret/categories.json.tmp",
+            "/data/floret/tile_groups.json.corrupt",
             "/data/floret/.floret-tmp123.tmp",
             "/data/floret/notes/abc.md.tmp",
             "/data/floret/notes/.floret-abc123.tmp",

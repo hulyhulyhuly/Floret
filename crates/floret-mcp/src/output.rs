@@ -4,6 +4,7 @@
 //! through MCP and one read through the CLI look identical to an agent.
 
 use chrono::{DateTime, Utc};
+use floret_core::groups::{GroupLayout, TileGroup};
 use floret_core::links::{LinkDirection, LinkOrigin, LinkedNote};
 use floret_core::model::{Note, NoteColor, NoteId, NoteKind};
 use serde::{Deserialize, Serialize};
@@ -163,10 +164,53 @@ pub struct Deleted {
     pub gui_notified: bool,
 }
 
-/// Result of `open_tile` and `close_tile`.
+/// Result of `open_tile`, `close_tile` and `ungroup_tile`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TileChanged {
     pub note: NoteSummary,
+    pub changed: bool,
+    pub gui_notified: bool,
+}
+
+/// Notes whose tiles share a window.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GroupRow {
+    pub layout: GroupLayout,
+    /// That of the window; the `layer` of each note is for the time after.
+    pub layer: Layer,
+    /// Id of the note that is in front when the window opens.
+    pub front: String,
+    /// In the order they are shown.
+    pub notes: Vec<NoteSummary>,
+}
+
+impl GroupRow {
+    /// `notes` are those of the library, or at least the ones in the group.
+    pub fn new(group: &TileGroup, notes: &[Note], short_ids: ShortIds) -> Self {
+        let find = |id: &NoteId| notes.iter().find(|note| note.id == *id);
+        let members = group.members().iter().filter_map(find);
+        Self {
+            layout: group.layout(),
+            layer: Layer::of(group.kind, group.always_on_top),
+            front: group.front().to_string(),
+            notes: members
+                .map(|note| NoteSummary::new(note, short_ids))
+                .collect(),
+        }
+    }
+}
+
+/// Result of `list_tile_groups`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GroupList {
+    pub groups: Vec<GroupRow>,
+    pub total: usize,
+}
+
+/// Result of `group_tiles`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GroupChanged {
+    pub group: GroupRow,
     pub changed: bool,
     pub gui_notified: bool,
 }

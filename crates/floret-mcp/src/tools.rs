@@ -10,6 +10,7 @@
 //! `-32602` (`Invalid params`).
 
 use chrono::{DateTime, Utc};
+use floret_core::groups::{GroupLayout, MAX_GROUP_MEMBERS};
 use floret_core::links::MAX_LABEL_CHARS;
 use floret_core::model::{NoteColor, PRESET_NAMES};
 use serde::de::DeserializeOwned;
@@ -52,6 +53,7 @@ const DESTRUCTIVE_ANNOTATIONS: ToolAnnotations = ToolAnnotations {
 };
 
 const LAYER_ENUM: [&str; 3] = ["normal", "always-on-top", "desktop"];
+const LAYOUT_ENUM: [&str; 2] = ["stack", "tabs"];
 
 /// The query language of [`floret_core::search`], as agents need to know it:
 /// without this, searching for `-v` silently means "everything without v".
@@ -129,12 +131,15 @@ fn dispatch(
         "get_note" => Ok(run_get_note(service, arguments)),
         "list_categories" => Ok(run_list_categories(service, arguments)),
         "list_links" => Ok(run_list_links(service, arguments)),
+        "list_tile_groups" => Ok(run_list_tile_groups(service, arguments)),
         "create_note" => Ok(run_create_note(service, arguments)),
         "update_note" => Ok(run_update_note(service, arguments)),
         "append_note" => Ok(run_append_note(service, arguments)),
         "delete_note" => Ok(run_delete_note(service, arguments)),
         "open_tile" => Ok(run_open_tile(service, arguments)),
         "close_tile" => Ok(run_close_tile(service, arguments)),
+        "group_tiles" => Ok(run_group_tiles(service, arguments)),
+        "ungroup_tile" => Ok(run_ungroup_tile(service, arguments)),
         "link_notes" => Ok(run_link_notes(service, arguments)),
         "unlink_notes" => Ok(run_unlink_notes(service, arguments)),
         "open_note" => Ok(run_open_note(service, arguments)),
@@ -225,6 +230,13 @@ struct OpenTileArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct GroupTilesArgs {
+    ids: Vec<String>,
+    layout: Option<GroupLayout>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LinkNotesArgs {
     id: String,
     target_id: String,
@@ -283,6 +295,11 @@ fn run_list_categories(service: &McpService, arguments: Value) -> ServiceResult<
 fn run_list_links(service: &McpService, arguments: Value) -> ServiceResult<Value> {
     let args: IdArgs = parse_args(arguments)?;
     to_json_value(service.list_links(&args.id)?)
+}
+
+fn run_list_tile_groups(service: &McpService, arguments: Value) -> ServiceResult<Value> {
+    let _args: EmptyArgs = parse_args(arguments)?;
+    to_json_value(service.list_tile_groups()?)
 }
 
 fn run_create_note(service: &McpService, arguments: Value) -> ServiceResult<Value> {
@@ -344,6 +361,16 @@ fn run_open_tile(service: &McpService, arguments: Value) -> ServiceResult<Value>
 fn run_close_tile(service: &McpService, arguments: Value) -> ServiceResult<Value> {
     let args: IdArgs = parse_args(arguments)?;
     to_json_value(service.close_tile(&args.id)?)
+}
+
+fn run_group_tiles(service: &McpService, arguments: Value) -> ServiceResult<Value> {
+    let args: GroupTilesArgs = parse_args(arguments)?;
+    to_json_value(service.group_tiles(&args.ids, args.layout)?)
+}
+
+fn run_ungroup_tile(service: &McpService, arguments: Value) -> ServiceResult<Value> {
+    let args: IdArgs = parse_args(arguments)?;
+    to_json_value(service.ungroup_tile(&args.id)?)
 }
 
 fn run_link_notes(service: &McpService, arguments: Value) -> ServiceResult<Value> {
@@ -518,6 +545,16 @@ fn read_only_tools() -> Vec<ToolDefinition> {
             }),
             annotations: READ_ONLY_ANNOTATIONS,
         },
+        ToolDefinition {
+            name: "list_tile_groups",
+            description: "List the desktop tiles that share a window: its `layout` (\"stack\": below each other, \"tabs\": one at a time), its `layer`, the `notes` in their order, and the one in `front`.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            annotations: READ_ONLY_ANNOTATIONS,
+        },
     ]
 }
 
@@ -643,7 +680,44 @@ fn write_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "close_tile",
-            description: "Close a note's desktop tile and notify a running Floret app.",
+            description: "Close a note's desktop tile and notify a running Floret app. Others in the same window stay.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": id_property_schema()
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            }),
+            annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
+        },
+        ToolDefinition {
+            name: "group_tiles",
+            description: "Show notes as desktop tiles that share one window: that of the first one, with the others after it in the given order. Also adds notes to a window that is shared already, and rearranges it.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "ids": {
+                        "type": "array",
+                        "items": id_property_schema(),
+                        "minItems": 2,
+                        "maxItems": MAX_GROUP_MEMBERS,
+                        "description": "The notes, starting with the one whose window it is."
+                    },
+                    "layout": {
+                        "type": "string",
+                        "enum": LAYOUT_ENUM,
+                        "description": "\"stack\": below each other; \"tabs\": one at a time, with a tab for each. Omit for a stack, or to keep the layout of a window that is shared already."
+                    }
+                },
+                "required": ["ids"],
+                "additionalProperties": false
+            }),
+            annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
+        },
+        ToolDefinition {
+            name: "ungroup_tile",
+            description: "Give a note that shares the window of its desktop tile with others a window of its own again.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -739,7 +813,7 @@ mod tests {
         let rw_names: Vec<&str> = list(&rw).tools.into_iter().map(|t| t.name).collect();
         let ro_names: Vec<&str> = list(&ro).tools.into_iter().map(|t| t.name).collect();
 
-        assert_eq!(rw_names.len(), 15);
+        assert_eq!(rw_names.len(), 18);
         assert_eq!(
             ro_names,
             vec![
@@ -748,13 +822,16 @@ mod tests {
                 "search_notes",
                 "get_note",
                 "list_categories",
-                "list_links"
+                "list_links",
+                "list_tile_groups"
             ]
         );
 
         let link = json!({"id": "0193abcd", "target_id": "0193abce"});
         for (name, arguments) in [
             ("create_note", json!({"body": "nope"})),
+            ("group_tiles", json!({"ids": ["0193abcd", "0193abce"]})),
+            ("ungroup_tile", json!({"id": "0193abcd"})),
             ("link_notes", link.clone()),
             ("unlink_notes", link),
         ] {

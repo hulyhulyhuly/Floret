@@ -10,6 +10,7 @@
 //! images/<uuid>.<ext> pasted or imported images
 //! history/<uuid>.jsonl earlier versions of the note's text
 //! categories.json     category names, so empty categories persist
+//! tile_groups.json    which tiles share a window
 //! .seeded             marker: the first-run welcome note was handled
 //! .floret.lock        cross-process advisory lock; never holds data
 //! .floret-moved       marker: the library moved elsewhere (see below)
@@ -23,6 +24,7 @@
 mod fs_store;
 mod history;
 mod migrate;
+mod tile_groups;
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -37,7 +39,8 @@ use crate::error::{CoreError, Result};
 use crate::model::{Note, NoteId};
 
 pub use fs_store::{
-    FsNoteStore, NoteListing, UnreadableNote, WriterHold, is_safe_image_file_name, read_bounded,
+    FsNoteStore, NoteListing, TileChange, UnreadableNote, WriterHold, is_safe_image_file_name,
+    read_bounded,
 };
 pub use history::NoteVersion;
 pub use migrate::migrate_data_dir;
@@ -53,6 +56,8 @@ pub const IMAGES_DIR_NAME: &str = "images";
 pub const HISTORY_DIR_NAME: &str = "history";
 /// Category list, relative to the data directory.
 pub const CATEGORIES_FILE_NAME: &str = "categories.json";
+/// Which tiles share a window, relative to the data directory; see [`crate::groups`].
+pub const TILE_GROUPS_FILE_NAME: &str = "tile_groups.json";
 /// First-run marker, relative to the data directory.
 pub const SEEDED_MARKER_FILE_NAME: &str = ".seeded";
 /// Cross-process advisory lock file, relative to the data directory. It is
@@ -270,6 +275,20 @@ fn adopt_unknown_fields(target: &mut Value, source: Value) -> bool {
         }
     }
     adopted
+}
+
+/// Keeps `bytes`, the content of a JSON file that makes no sense (say, a hand edit that
+/// lost a brace), at `aside` before the file is written anew, so the user can still
+/// recover it. Best effort: writing the file matters more.
+pub(crate) fn set_aside_corrupt(aside: &Path, bytes: &[u8]) {
+    match write_atomic(aside, bytes) {
+        Ok(()) => {
+            tracing::warn!(path = %aside.display(), "kept a copy of an unreadable file");
+        }
+        Err(error) => {
+            tracing::warn!(path = %aside.display(), %error, "could not keep an unreadable file");
+        }
+    }
 }
 
 /// Writes `bytes` to `path` atomically: readers observe either the old or the

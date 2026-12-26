@@ -52,6 +52,10 @@ pub enum CoreError {
     #[error("{0}")]
     InvalidLink(&'static str),
 
+    /// See [`crate::groups::TileGroups::join`].
+    #[error("{0}")]
+    InvalidGroup(&'static str),
+
     /// The extension is not in [`crate::storage::IMAGE_EXTENSIONS`].
     #[error("unsupported image extension {0:?}")]
     InvalidImageExtension(String),

@@ -136,6 +136,17 @@ impl Context {
         Ok((id, listing.into_notes_with(&[id])?))
     }
 
+    /// As [`Self::resolve_note`], for several notes.
+    pub fn resolve_notes(&self, queries: &[String]) -> CliResult<(Vec<NoteId>, Vec<Note>)> {
+        let listing = self.store.list_all()?;
+        let ids = queries
+            .iter()
+            .map(|query| resolve_note_id(query, listing.ids()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let notes = listing.into_notes_with(&ids)?;
+        Ok((ids, notes))
+    }
+
     /// As [`Self::resolve_note`], for the two ends of a link.
     pub fn resolve_link(&self, query: &str, target_query: &str) -> CliResult<LinkEnds> {
         let listing = self.store.list_all()?;
