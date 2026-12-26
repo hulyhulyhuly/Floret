@@ -78,6 +78,7 @@ Tiles*:
 
 - Tables no longer break the longest text of a column into two lines when the UI scale
   is not 100 %.
+- The heads of tables can be read in dark windows. They were dark gray on black.
 - A tile on a second monitor comes back to its place after a restart. It opened in the
   middle of the main screen before, and far too big.
 - Windows that open on a second monitor with another scale have the right size.

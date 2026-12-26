@@ -37,10 +37,10 @@ pub(super) fn register(color_theme: ColorTheme, cx: &mut App) {
     let [light, dark] = match color_theme {
         ColorTheme::Floret => {
             let registry = ThemeRegistry::global(cx);
-            [
-                registry.default_light_theme().clone(),
-                registry.default_dark_theme().clone(),
-            ]
+            let mut dark = ThemeConfig::clone(registry.default_dark_theme());
+            // Its own color for them is almost as dark as what they are on.
+            dark.colors.table_head_foreground = dark.colors.muted_foreground.clone();
+            [registry.default_light_theme().clone(), Rc::new(dark)]
         }
         ColorTheme::KohakuGems => sides(KOHAKU_GEMS),
     };
@@ -148,6 +148,23 @@ mod tests {
         };
         let ground = window.blend(ground);
         contrast(opaque(ground.blend(text)), opaque(ground))
+    }
+
+    #[gpui_kit::test]
+    fn the_heads_of_tables_can_be_read_in_every_theme(cx: &mut TestAppContext) {
+        let app = TestApp::start(&[], cx);
+        for color_theme in ColorTheme::ALL {
+            for mode in [ThemePreference::Light, ThemePreference::Dark] {
+                show(&app, color_theme, mode, cx);
+                let theme = cx.read(|cx| cx.theme().clone());
+                let contrast = legibility(
+                    theme.table_head_foreground,
+                    theme.table_head,
+                    theme.background,
+                );
+                assert!(contrast >= 4.5, "{contrast} in {color_theme:?}, {mode:?}");
+            }
+        }
     }
 
     #[gpui_kit::test]

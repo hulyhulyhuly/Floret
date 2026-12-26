@@ -62,7 +62,11 @@ pub fn resolve_mode(preference: ThemePreference, appearance: WindowAppearance) -
 pub fn sync_theme(config: &AppConfig, window_appearance: Option<WindowAppearance>, cx: &mut App) {
     let appearance = window_appearance.unwrap_or_else(|| cx.window_appearance());
     let mode = resolve_mode(config.theme, appearance);
-    let other_theme = stationery(cx).theme != config.color_theme;
+    // Nothing says so before the first time.
+    let shown = cx
+        .try_global::<paper::Stationery>()
+        .map(|shown| shown.theme);
+    let other_theme = shown != Some(config.color_theme);
     if other_theme {
         color_theme::register(config.color_theme, cx);
     }
