@@ -1,29 +1,34 @@
 //! Command handlers for `floret-cli`.
 
+use std::collections::HashSet;
 use std::io::Read;
+use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use floret_core::CoreError;
+use floret_core::boards::Board;
 use floret_core::groups::{Side, TileGroup};
 use floret_core::links::LinkGraph;
 use floret_core::markdown::{list_tasks, toggle_task_checkbox};
 use floret_core::model::{CategoryName, Note, NoteId, display_order};
 use floret_core::search::SearchQuery;
-use floret_core::storage::{DeleteMode, MAX_IMPORT_BYTES, NoteStore as _, TileChange};
+use floret_core::storage::{
+    DeleteMode, ImportedBoard, MAX_IMPORT_BYTES, NoteStore as _, TileChange,
+};
 use floret_platform::single_instance::InstanceMessage;
 use serde::Serialize;
 use serde_json::json;
 
 use crate::args::{
-    AppendArgs, CategoryCommand, Command, CreateArgs, Layer, Layout, LinkCommand, ListArgs,
-    NoteCommand, TaskCommand, TileCommand, UpdateArgs,
+    AppendArgs, BoardCommand, CategoryCommand, Command, CreateArgs, Layer, Layout, LinkCommand,
+    ListArgs, NoteCommand, TaskCommand, TileCommand, UpdateArgs,
 };
 use crate::context::{Context, LinkEnds, NotifyMode, read_body_source, read_stdin_bounded};
 use crate::error::{CliError, CliResult, ErrorKind};
 use crate::output::{
-    GroupView, LinkView, NoteDetail, NoteSummary, Report, ShortIds, TaskView, VersionSummary,
-    group_text, layer_name, link_line, link_table, note_line, note_table, note_text,
-    notified_suffix, task_table, time_text, version_table,
+    BoardView, GroupView, LinkView, NoteDetail, NoteSummary, Report, ShortIds, TaskView,
+    VersionSummary, board_line, group_text, layer_name, link_line, link_table, note_line,
+    note_table, note_text, notified_suffix, task_table, time_text, version_table,
 };
 
 /// Result of running one command: either a dual JSON/text report or verbatim
@@ -41,6 +46,7 @@ pub fn run(command: Command, ctx: &Context, stdin: &mut impl Read) -> CliResult<
         Command::Category(cmd) => cmd_category(cmd, ctx).map(CommandOutput::Report),
         Command::Tile(cmd) => cmd_tile(cmd, ctx).map(CommandOutput::Report),
         Command::Link(cmd) => cmd_link(cmd, ctx).map(CommandOutput::Report),
+        Command::Board(cmd) => cmd_board(cmd, ctx).map(CommandOutput::Report),
         Command::Mcp { .. } | Command::Setup(_) => {
             unreachable!("handled directly in main, without this context")
         }
@@ -957,6 +963,79 @@ pub fn append_body(body: &str, addition: &str, separator: &str) -> String {
         return format!("{body}{addition}");
     }
     format!("{body}{separator}{addition}")
+}
+
+// ----- board -----------------------------------------------------------
+
+fn cmd_board(cmd: BoardCommand, ctx: &Context) -> CliResult<Report> {
+    match cmd {
+        BoardCommand::List => cmd_board_list(ctx),
+        BoardCommand::Export { board, folder } => cmd_board_export(&board, &folder, ctx),
+        BoardCommand::Import { file, category } => cmd_board_import(&file, category, ctx),
+    }
+}
+
+/// `boards` the way they are listed.
+fn board_views(boards: &[Board], ctx: &Context) -> CliResult<Vec<BoardView>> {
+    let notes: HashSet<NoteId> = ctx.store.list_all()?.ids().collect();
+    let views = boards
+        .iter()
+        .map(|board| BoardView::new(board, |id| notes.contains(&id)));
+    Ok(views.collect())
+}
+
+fn cmd_board_list(ctx: &Context) -> CliResult<Report> {
+    let boards = board_views(&ctx.store.boards()?, ctx)?;
+    let text = if boards.is_empty() {
+        "No boards.\n".to_owned()
+    } else {
+        boards.iter().map(board_line).collect()
+    };
+    let json = json!({
+        "total": boards.len(),
+        "boards": boards,
+    });
+    Ok(Report::new(json, text))
+}
+
+fn cmd_board_export(query: &str, folder: &Path, ctx: &Context) -> CliResult<Report> {
+    let board = ctx.resolve_board(query)?;
+    let path = ctx.store.export_board(board.id, folder)?;
+    let path = path.display().to_string();
+    let views = board_views(&[board], ctx)?;
+    let text = format!("exported {}  {path}\n", views[0].name);
+    let json = json!({
+        "board": views[0],
+        "path": path,
+    });
+    Ok(Report::new(json, text))
+}
+
+fn cmd_board_import(file: &Path, category: Option<String>, ctx: &Context) -> CliResult<Report> {
+    let category = category.unwrap_or_default();
+    let imported = ctx.store.import_canvas(file, &category);
+    let ImportedBoard {
+        board,
+        new_notes,
+        left_out,
+    } = imported.map_err(|error| match error {
+        CoreError::Json { .. } => CliError::invalid(error.to_string()),
+        error => error.into(),
+    })?;
+    let gui_notified = ctx.notify_best_effort(&InstanceMessage::Reload);
+    let views = board_views(&[board], ctx)?;
+    let text = format!(
+        "imported {}new notes: {new_notes}, left out: {left_out}{}\n",
+        board_line(&views[0]),
+        notified_suffix(gui_notified),
+    );
+    let json = json!({
+        "board": views[0],
+        "new_notes": new_notes,
+        "left_out": left_out,
+        "gui_notified": gui_notified,
+    });
+    Ok(Report::new(json, text))
 }
 
 #[cfg(test)]

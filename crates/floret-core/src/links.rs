@@ -14,9 +14,9 @@
 mod graph;
 mod text;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
-pub use graph::{FoundNote, LinkDirection, LinkGraph, LinkOrigin, LinkedNote};
+pub use graph::{FoundNote, LinkDirection, LinkGraph, LinkOrigin, LinkedNote, LinkedPair};
 pub(crate) use text::without_brackets;
 pub use text::{LinkTarget, markdown_link, with_plain_links};
 
@@ -96,23 +96,6 @@ fn checked_label(label: &str) -> Result<Option<String>> {
         ));
     }
     Ok((!label.is_empty()).then(|| label.to_owned()))
-}
-
-/// Reads links one by one, so that one that makes no sense, written by hand or by a
-/// newer version, does not cost the note the others.
-pub(crate) fn deserialize_leniently<'de, D>(deserializer: D) -> Result<Vec<NoteLink>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let links = Vec::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(links
-        .into_iter()
-        .filter_map(|link| {
-            serde_json::from_value(link)
-                .inspect_err(|error| tracing::warn!(%error, "ignoring an invalid link"))
-                .ok()
-        })
-        .collect())
 }
 
 /// `links` of the note `id` as they were stored, without what [`Note::link_to`]

@@ -5,16 +5,18 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    CATEGORIES_FILE_NAME, HISTORY_DIR_NAME, IMAGES_DIR_NAME, META_DIR_NAME, MOVED_MARKER_FILE_NAME,
-    NOTES_DIR_NAME, SEEDED_MARKER_FILE_NAME, TILE_GROUPS_FILE_NAME, is_temp_file_name, sync_dir,
+    BOARDS_DIR_NAME, CATEGORIES_FILE_NAME, HISTORY_DIR_NAME, IMAGES_DIR_NAME, META_DIR_NAME,
+    MOVED_MARKER_FILE_NAME, NOTES_DIR_NAME, SEEDED_MARKER_FILE_NAME, TILE_GROUPS_FILE_NAME,
+    is_temp_file_name, sync_dir,
 };
 use crate::error::{CoreError, Result};
 
-const DATA_DIRS: [&str; 4] = [
+const DATA_DIRS: [&str; 5] = [
     NOTES_DIR_NAME,
     META_DIR_NAME,
     IMAGES_DIR_NAME,
     HISTORY_DIR_NAME,
+    BOARDS_DIR_NAME,
 ];
 /// Top-level files that are part of the library. The lock file
 /// ([`super::LOCK_FILE_NAME`]) is deliberately absent: it holds no data, a
@@ -26,7 +28,7 @@ const DATA_FILES: [&str; 3] = [
     SEEDED_MARKER_FILE_NAME,
 ];
 
-/// Copies Floret's data (`notes/`, `meta/`, `images/`, `history/`,
+/// Copies Floret's data (`notes/`, `meta/`, `images/`, `history/`, `boards/`,
 /// `categories.json`, `tile_groups.json` and the first-run marker) from
 /// `from` to `to`, verifying every copied file byte for byte and flushing it
 /// to disk: the caller switches to `to` and marks `from` as moved right after
@@ -288,6 +290,7 @@ fn remove_even_if_read_only(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boards::Board;
     use crate::groups::{GroupLayout, Side};
     use crate::model::Note;
     use crate::storage::{FsNoteStore, LOCK_FILE_NAME, NoteStore};
@@ -315,6 +318,8 @@ mod tests {
                 )
             })
             .expect("group");
+        let board = Board::new("Plan").expect("a name");
+        store.create_board(&board).expect("board");
         std::fs::write(store.images_dir().join("pic.png"), b"png bytes").expect("image");
         std::fs::write(store.notes_dir().join(".floret-x.tmp"), "partial").expect("tmp");
         store
@@ -349,6 +354,9 @@ mod tests {
         let groups = new_store.tile_groups().expect("groups");
         assert_eq!(groups, old_store.tile_groups().expect("groups"));
         assert!(!groups.is_empty());
+        let boards = new_store.boards().expect("boards");
+        assert_eq!(boards, old_store.boards().expect("boards"));
+        assert_eq!(boards.len(), 1);
         assert_eq!(
             std::fs::read(new_store.images_dir().join("pic.png")).expect("image"),
             b"png bytes"

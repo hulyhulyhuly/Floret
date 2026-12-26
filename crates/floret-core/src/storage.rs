@@ -11,6 +11,7 @@
 //! history/<uuid>.jsonl earlier versions of the note's text
 //! categories.json     category names, so empty categories persist
 //! tile_groups.json    which tiles share a window
+//! boards/<uuid>.json  where the cards of notes are on a board
 //! .seeded             marker: the first-run welcome note was handled
 //! .floret.lock        cross-process advisory lock; never holds data
 //! .floret-moved       marker: the library moved elsewhere (see below)
@@ -21,6 +22,7 @@
 //! [`CoreError::DataDirMoved`], so a process that opened the store before the
 //! move (e.g. `floret-cli`) can never write into the abandoned copy.
 
+mod boards;
 mod fs_store;
 mod history;
 mod migrate;
@@ -32,12 +34,14 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize as _, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::error::{CoreError, Result};
 use crate::model::{Note, NoteId};
 
+pub use boards::ImportedBoard;
 pub use fs_store::{
     FsNoteStore, NoteListing, TileChange, UnreadableNote, WriterHold, is_safe_image_file_name,
     read_bounded,
@@ -54,6 +58,8 @@ pub const META_DIR_NAME: &str = "meta";
 pub const IMAGES_DIR_NAME: &str = "images";
 /// Directory of earlier note versions, relative to the data directory.
 pub const HISTORY_DIR_NAME: &str = "history";
+/// Directory of boards, relative to the data directory; see [`crate::boards`].
+pub const BOARDS_DIR_NAME: &str = "boards";
 /// Category list, relative to the data directory.
 pub const CATEGORIES_FILE_NAME: &str = "categories.json";
 /// Which tiles share a window, relative to the data directory; see [`crate::groups`].
@@ -234,6 +240,25 @@ pub(crate) fn strip_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes)
 }
 
+/// Reads the items of a list one by one, so that one that makes no sense, written by
+/// hand or by a newer version, does not cost the others.
+pub(crate) fn deserialize_leniently<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let items = Vec::<Value>::deserialize(deserializer)?;
+    let items = items.into_iter().filter_map(|item| {
+        serde_json::from_value(item)
+            .inspect_err(|error| {
+                let kind = std::any::type_name::<T>();
+                tracing::warn!(%error, kind, "ignoring an item that makes no sense");
+            })
+            .ok()
+    });
+    Ok(items.collect())
+}
+
 /// `value` as JSON to replace a file that now holds `existing`, with the fields
 /// in there that this version of Floret does not know.
 ///
@@ -288,6 +313,32 @@ pub(crate) fn set_aside_corrupt(aside: &Path, bytes: &[u8]) {
         Err(error) => {
             tracing::warn!(path = %aside.display(), %error, "could not keep an unreadable file");
         }
+    }
+}
+
+/// Most characters in the name of an exported file. With the ending and a number, that
+/// stays below what file systems allow, also where each one takes several bytes.
+const MAX_FILE_STEM_CHARS: usize = 80;
+
+/// The name of a file for something called `title`, without an ending: characters that
+/// Windows forbids, such as path separators, are replaced.
+pub fn file_stem_for(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .take(MAX_FILE_STEM_CHARS)
+        .collect();
+    let stem = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if stem.is_empty() {
+        "note".to_owned()
+    } else if fs_store::is_windows_reserved_name(stem) {
+        format!("{stem}_")
+    } else {
+        stem.to_owned()
     }
 }
 
@@ -444,6 +495,26 @@ mod tests {
             vec![pinned.id, plain.id]
         );
         assert_eq!(store.search("", None).expect("search").len(), 3);
+    }
+
+    #[test]
+    fn file_names_are_safe() {
+        for (title, stem) in [
+            ("Groceries", "Groceries"),
+            ("a/b: c?", "a-b- c-"),
+            ("  .. ", "note"),
+            ("", "note"),
+            (".hidden. ", "hidden"),
+            ("日記", "日記"),
+            ("two\nlines", "two lines"),
+            ("con", "con_"),
+            ("Lpt1.x", "Lpt1.x_"),
+        ] {
+            assert_eq!(file_stem_for(title), stem, "{title:?}");
+        }
+        let long = file_stem_for(&"長".repeat(500));
+        assert_eq!(long.chars().count(), MAX_FILE_STEM_CHARS);
+        assert!(long.len() < 250, "{}", long.len());
     }
 
     #[test]

@@ -43,6 +43,18 @@ pub struct LinkedNote {
     pub label: Option<String>,
 }
 
+/// Two notes that are linked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedPair {
+    /// The one that links to the other. If both do, that is either of them.
+    pub from: NoteId,
+    pub to: NoteId,
+    pub both_ways: bool,
+    /// See [`LinkedNote::origin`].
+    pub origin: LinkOrigin,
+    pub label: Option<String>,
+}
+
 /// What [`LinkGraph::find`] has found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoundNote {
@@ -136,6 +148,39 @@ impl LinkGraph {
     /// only link to it, in the order of the notes.
     pub fn linked_with(&self, id: NoteId) -> &[LinkedNote] {
         self.linked.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Which of `notes` are linked with each other, every two of them once.
+    pub fn between(&self, notes: &[NoteId]) -> Vec<LinkedPair> {
+        let places: HashMap<NoteId, usize> = notes
+            .iter()
+            .enumerate()
+            .map(|(place, id)| (*id, place))
+            .collect();
+        let mut pairs = Vec::new();
+        for (place, id) in notes.iter().enumerate() {
+            for other in self.linked_with(*id) {
+                let Some(other_place) = places.get(&other.id) else {
+                    continue;
+                };
+                // The other one says the same, seen from there.
+                let is_said_there = match other.direction {
+                    LinkDirection::Outgoing => false,
+                    LinkDirection::Incoming => true,
+                    LinkDirection::Both => *other_place < place,
+                };
+                if !is_said_there {
+                    pairs.push(LinkedPair {
+                        from: *id,
+                        to: other.id,
+                        both_ways: other.direction == LinkDirection::Both,
+                        origin: other.origin,
+                        label: other.label.clone(),
+                    });
+                }
+            }
+        }
+        pairs
     }
 
     /// The note among `notes`, the ones of the last [`Self::update`], that a link in the
@@ -361,6 +406,40 @@ mod tests {
         assert_eq!(seen_from(&notes, 2), [(0, Incoming, label("plan"))]);
         assert_eq!(seen_from(&notes, 3), [(0, Outgoing, None)]);
         assert!(LinkGraph::of(&notes).linked_with(NoteId::new()).is_empty());
+    }
+
+    #[test]
+    fn pairs_of_linked_notes_come_once() {
+        let mut notes = notes(&["0", "1", "2", "3 [[1]]"]);
+        let ids: Vec<NoteId> = notes.iter().map(|note| note.id).collect();
+        notes[0].link_to(ids[1], None).expect("linked");
+        notes[1].link_to(ids[0], Some("back")).expect("linked");
+        notes[2].link_to(ids[0], Some("up")).expect("linked");
+        let graph = LinkGraph::of(&notes);
+
+        let pair = |from: usize, to: usize, both_ways, origin, label: Option<&str>| LinkedPair {
+            from: ids[from],
+            to: ids[to],
+            both_ways,
+            origin,
+            label: label.map(str::to_owned),
+        };
+        assert_eq!(
+            graph.between(&ids),
+            [
+                pair(0, 1, true, LinkOrigin::Stored, Some("back")),
+                pair(2, 0, false, LinkOrigin::Stored, Some("up")),
+                pair(3, 1, false, LinkOrigin::Text, None),
+            ]
+        );
+        assert_eq!(
+            graph.between(&[ids[2], ids[1], ids[0]]),
+            [
+                pair(2, 0, false, LinkOrigin::Stored, Some("up")),
+                pair(1, 0, true, LinkOrigin::Stored, Some("back")),
+            ]
+        );
+        assert_eq!(graph.between(&ids[2..]), []);
     }
 
     #[test]

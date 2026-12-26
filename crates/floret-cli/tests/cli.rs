@@ -860,6 +860,90 @@ fn tiles_can_share_a_window() {
 }
 
 #[test]
+fn boards_go_to_other_programs_and_come_back() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let data = dir.path().join("data");
+    let base = [
+        "--data-dir",
+        data.to_str().expect("utf8 path"),
+        "--no-notify",
+    ];
+    let run = |args: &[&str]| run_cli(&[&base[..], &["board"], args].concat(), None);
+    let run_json = |args: &[&str]| json_stdout(&run(&[&["--json"], args].concat()));
+    let error_of = |args: &[&str], exit_code: i32| -> Value {
+        let out = run(&[&["--json"], args].concat());
+        assert_eq!(out.status.code(), Some(exit_code), "{out:?}");
+        let error: Value = serde_json::from_str(&stderr_str(&out)).expect("json");
+        error["error"].clone()
+    };
+
+    assert_eq!(stdout_str(&run(&["list"])), "No boards.\n");
+
+    let canvas = dir.path().join("Plan.canvas");
+    let canvas_arg = canvas.to_str().expect("utf8 path");
+    let nodes = [("a", "# Idea", 0), ("b", "# Plan", 300)].map(|(id, text, x)| {
+        json!({
+            "id": id, "type": "text", "text": text,
+            "x": x, "y": 0, "width": 200, "height": 100,
+        })
+    });
+    let edge = json!({ "id": "e", "fromNode": "a", "toNode": "b", "label": "then" });
+    let text = json!({ "nodes": nodes, "edges": [edge] }).to_string();
+    std::fs::write(&canvas, text).expect("write");
+    let imported = run_json(&["import", canvas_arg, "--category", "Work"]);
+    assert_eq!(
+        json!([
+            imported["new_notes"],
+            imported["left_out"],
+            imported["gui_notified"]
+        ]),
+        json!([2, 0, false])
+    );
+    let board = &imported["board"];
+    assert_eq!(
+        json!([board["name"], board["cards"], board["frames"]]),
+        json!(["Plan", 2, 0])
+    );
+    let id = board["id"].as_str().expect("an id");
+    let listed = run_json(&["list"]);
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["boards"][0], *board);
+    assert_eq!(
+        stdout_str(&run(&["list"])),
+        format!("{id}  2 cards  Plan\n")
+    );
+
+    // By its name, and by the beginning of its id with or without hyphens.
+    let out = dir.path().join("out");
+    let out_arg = out.to_str().expect("utf8 path");
+    let hex = id.replace('-', "");
+    for query in ["plan", &id[..15], &hex[..14], id] {
+        let exported = run_json(&["export", query, out_arg]);
+        let path = Path::new(exported["path"].as_str().expect("a path"));
+        assert!(path.starts_with(&out) && path.is_file(), "{path:?}");
+        assert_eq!(exported["board"]["id"], *id);
+    }
+    let exported = out.join("Plan").join("Plan.canvas");
+    let exported = exported.to_str().expect("utf8 path");
+    let again = stdout_str(&run(&["import", exported]));
+    assert!(again.ends_with("new notes: 0, left out: 0\n"), "{again}");
+
+    let error = error_of(&["export", "Plan", out_arg], 3);
+    assert_eq!(error["code"], "ambiguous");
+    assert_eq!(error["candidates"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        error_of(&["export", "Trip", out_arg], 3)["code"],
+        "not_found"
+    );
+    std::fs::write(&canvas, "not a canvas").expect("write");
+    assert_eq!(
+        error_of(&["import", canvas_arg], 2)["code"],
+        "invalid_input"
+    );
+    assert_eq!(run_json(&["list"])["total"], 2);
+}
+
+#[test]
 fn clap_usage_error_respects_json_flag() {
     let out = run_cli(&["--json", "note", "--no-such-flag"], None);
     assert_eq!(out.status.code(), Some(2));

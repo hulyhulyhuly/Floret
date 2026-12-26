@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 
+use crate::boards::BoardId;
 use crate::model::NoteId;
 
 /// Errors produced by the core crate.
@@ -55,6 +56,13 @@ pub enum CoreError {
     /// See [`crate::groups::TileGroups::join`].
     #[error("{0}")]
     InvalidGroup(&'static str),
+
+    /// See [`crate::boards::Board`].
+    #[error("{0}")]
+    InvalidBoard(&'static str),
+
+    #[error("board {0} not found")]
+    BoardNotFound(BoardId),
 
     /// The extension is not in [`crate::storage::IMAGE_EXTENSIONS`].
     #[error("unsupported image extension {0:?}")]
