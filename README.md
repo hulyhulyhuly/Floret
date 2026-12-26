@@ -103,6 +103,10 @@ and see [Install](#install) for what to do with it.
   prefer.
 - **Roll-up**: shrink a tile to its header bar by double-clicking the title or
   pressing `Ctrl/Cmd+Shift+S`; the same again restores its height.
+- **Several tiles in one window**, below each other or behind tabs: right-click the
+  title of a tile and choose *Add a Note to This Window…*. Drag a tab or the header
+  of a note to another place, or out of the window to give it its own again. The
+  button with the two shapes switches between a stack and tabs.
 - **Quick notes**: a small capture window, opened from the tray, a global
   shortcut or `Ctrl/Cmd+Shift+N`, with the note's color and category in its
   header. A quick note you leave empty is discarded when its window closes.
@@ -113,6 +117,9 @@ and see [Install](#install) for what to do with it.
     its links instead.
   - *Snapping tiles*: a tile that you let go near another one, or near the edge of
     the screen, lines up with it.
+  - *Dragging tiles together*: hold a tile over another one for a moment and let go,
+    and both share a window: behind tabs in the middle, below each other at the top
+    or the bottom. The other tile shows what would happen.
 
 ### Local-first, plain-file storage
 
@@ -207,7 +214,8 @@ These are deliberate choices, not oversights:
 | Tile *pinned to desktop* | ✅ | ✅ | ❌ | ❌ |
 | Tiles hidden from taskbar | ✅ | ✅ ¹ | ❌ | ❌ |
 | Linking tiles (experimental) | ✅ | ✅ | ✅ in the menu | ✅ in the menu |
-| Gathering and snapping tiles (experimental) | ✅ | ✅ | ❌ | ❌ |
+| Several tiles in one window | ✅ | ✅ | ✅ | ✅ |
+| Gathering, snapping and dragging tiles together (experimental) | ✅ | ✅ | ❌ | ❌ |
 | System tray | ✅ | ✅ menu bar | ✅ SNI ² | ✅ SNI ² |
 | Global shortcuts | ✅ | ✅ | ✅ | ⚠️ XWayland focus only ³ |
 | Launch at login | ✅ `HKCU\…\Run` | ✅ LaunchAgent | ✅ XDG autostart | ✅ XDG autostart |
@@ -626,6 +634,12 @@ view the full in-app shortcut reference in *Settings → Shortcuts*.
 | `Ctrl/Cmd+Shift+D` | Toggle pin to desktop | Desktop tile |
 | `Ctrl/Cmd+Alt+=` / `-` | Increase / decrease tile opacity | Desktop tile |
 | `Ctrl/Cmd+Shift+M` | Toggle Markdown rendering on tiles | Desktop tile |
+| `Ctrl/Cmd+Shift+A` | Add a note to the window | Desktop tile |
+| `Ctrl/Cmd+Shift+U` | Move the tile to its own window | Tiles in one window |
+| `Ctrl/Cmd+Shift+G` | Switch between stack and tabs | Tiles in one window |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tile | Tiles in one window |
+| `Ctrl+Shift+Page Down` / `Page Up` | Move the tile forward / backward | Tiles in one window |
+| `Ctrl/Cmd+Shift+W` | Close all tiles in the window | Tiles in one window |
 | `Ctrl/Cmd+Enter` / `Esc` | Save & close (discards if empty) | Quick note |
 | `Ctrl/Cmd+Shift+T` | Pin quick note as a desktop tile | Quick note |
 | `Ctrl/Cmd+Shift+O` | Open quick note in main window | Quick note |
@@ -661,6 +675,7 @@ meta/<uuid>.json      metadata sidecar (color, geometry, category, pin, ...)
 images/<uuid>.<ext>   pasted or imported images, referenced as images/<file>
 history/<uuid>.jsonl  earlier texts of a note (deleted together with it)
 categories.json       category list (so empty categories persist)
+tile_groups.json      which tiles share a window
 .seeded               first-run marker for the welcome note
 ```
 

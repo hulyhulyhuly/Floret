@@ -112,6 +112,7 @@ compiled only once.
 | `search` | `SearchQuery` (the search syntax shared by the sidebar, the CLI and the MCP server), `extract_tags` and `collect_tags` for inline `#tag` and front matter `tags:`, and `toggle_tag_in_query`. |
 | `fuzzy` | `fuzzy_score`, the dependency-free subsequence matcher behind the command palette. |
 | `links` | Links between notes, of which there are two kinds. `NoteLink` is metadata, stored with the note it starts at: no `updated_at`, no history. The others are in the text (`links::text`): `[[Title]]`, `[[Title\|words]]` and Markdown links to `floret://note/<id>`, read from the syntax tree so that code is left alone. `LinkGraph` has both kinds for all notes, in both directions and without the notes that are gone. It reads only texts that have changed, and says what a title means: a note with the same category wins if several have it, and otherwise the link leads nowhere. |
+| `groups` | `TileGroups`: which notes share the window of their tiles, in which order and layout (`Stack` or `Tabs`), and what that window is like (place, layer, rolled up). A group has 2 to 16 notes, and a note is in one group at most. The last note of a group that dissolves takes over its window. |
 | `url` | Percent-encoding and decoding, for links to notes and for the paths of images. |
 | `markdown` | `parse_options()` (GFM plus front matter), `derive_title`, `excerpt`, `word_count` (CJK-aware), `list_tasks`, `task_progress`, `toggle_task_checkbox` (a byte-exact edit), `extract_local_images`, and the `format` submodule behind the editor toolbar (`apply_format`, `FormatAction`). |
 | `i18n` | `Locale` (`en`, `zh-TW`, `zh-CN`) and `TextKey`, a compile-time translation table in which every key must name all three translations or the crate does not build. Tags match `gpui-component`'s own locale keys. |
@@ -130,6 +131,7 @@ compiled only once.
 ├── images/<uuid>.<ext>   pasted or imported images (png, jpg, jpeg, webp, gif, svg)
 ├── history/<uuid>.jsonl  earlier texts of a note, one JSON object per line
 ├── categories.json       category names, so empty categories persist
+├── tile_groups.json      which tiles share a window; the place, the layer and the state of it
 └── .seeded               first-run marker: the welcome note was handled
 ```
 
@@ -273,6 +275,9 @@ one data folder at the same time. There is no server: each process opens its own
 8. **Tile flags are edge-triggered.** A reload opens or closes tiles only
    for notes whose `tile_open` changed since the previous snapshot, so tiles
    hidden with "hide notes" stay hidden.
+9. **Groups follow the tile flags.** Whatever closes a tile or deletes a note takes
+   it out of its group under the same lock. A group that names a note without an open
+   tile, or a note that another group has, is put right when it is read.
 
 ### Known limitations
 
@@ -286,8 +291,8 @@ one data folder at the same time. There is no server: each process opens its own
   invariant 3 keeps concurrent metadata edits from clobbering each other.
 - **Deleting a note elsewhere discards unsaved text in its open editor.**
 - **Best-effort file watching.** `floret-platform::watcher::DataDirWatcher`
-  watches `notes/*.md`, `meta/*.json` and `categories.json` (debounced at 250
-  ms, but never held back for more than 2 s by continuing writes, and
+  watches `notes/*.md`, `meta/*.json`, `categories.json` and `tile_groups.json`
+  (debounced at 250 ms, but never held back for more than 2 s by continuing writes, and
   re-established if the data folder is removed or replaced) so edits made by
   external editors, Git, Syncthing, or `floret-cli --no-notify` appear
   automatically without disrupting dirty editors (`NoteLibrary::reload` skips
@@ -318,12 +323,12 @@ implementation.
 | `environment` | `PATH` of the process, for the app also with what the registry has added since; finds and runs programs without a window | `PATH` of the login shell; finds and runs programs without a terminal | Same as macOS |
 | `hotkey` | `global-hotkey` (`RegisterHotKey`) | `global-hotkey` (Carbon hotkeys) | `global-hotkey` with X11 key grabs. Under Wayland it works only for XWayland-focused windows. |
 | `locale` | `GetUserPreferredUILanguages`, then `GetUserDefaultLocaleName`, then POSIX variables | POSIX variables if a terminal set them, else `NSLocale.preferredLanguages` | The `LANGUAGE` list, then the first set of `LC_ALL`, `LC_MESSAGES` and `LANG`; nothing if that one is `C`, `POSIX` or unset |
-| `placement` | Where windows are (`DWMWA_EXTENDED_FRAME_BOUNDS`, without the invisible borders; physical pixels) and moving them (`SetWindowPos`), which GPUI does not do. The geometry itself is in pure functions: `beside` for gathering, `snapped` for lining up | `NSWindow.frame` and `setFrameTopLeftPoint`, turned around to count from the top; points | Unsupported: Wayland tells no program where its windows are |
+| `placement` | Where windows are (`DWMWA_EXTENDED_FRAME_BOUNDS`, without the invisible borders; physical pixels) and moving them (`SetWindowPos`), which GPUI does not do. The geometry itself is in pure functions: `beside` for gathering, `snapped` for lining up. Also which of our windows the one that is dragged hides at the pointer: the next one in the z-order that can be seen there | `NSWindow.frame` and `setFrameTopLeftPoint`, turned around to count from the top; points. `windowNumberAtPoint:belowWindowWithWindowNumber:` for the window behind another one | Unsupported: Wayland tells no program where its windows are |
 | `registry` | The few registry calls behind `autostart` and `command_line`; private to the crate | Not compiled | Not compiled |
 | `reopen` | No-op: a second start goes through `single_instance` | Makes GPUI's `on_reopen` (Dock icon clicked, app opened again from Finder) also fire while a tile is visible, by wrapping `applicationShouldHandleReopen:hasVisibleWindows:` of its app delegate | No-op, as on Windows |
 | `single_instance` | Session-local named mutex (`Local\<key>`) elects the primary; messages travel over a named pipe whose name carries the session id | `flock` on `<dir>/<key>.lock` elects the primary; messages travel over a Unix socket `<dir>/<key>.sock` | Same as macOS, with `<dir>` = `$XDG_RUNTIME_DIR` or the temp dir |
 | `tray` | Notification-area icon | Menu-bar status item | StatusNotifierItem over D-Bus through tray-icon's `ksni` backend (pure Rust, no GTK main loop needed); `zbus` asks whether a host shows it |
-| `watcher` | `notify` (`ReadDirectoryChangesW`), 250 ms debounce over `notes/*.md`, `meta/*.json` and `categories.json` | `notify` (`macos_fsevent` via pure-Rust `objc2`), same filter & debounce | `notify` (`inotify`, `EventKindMask::CORE`), same filter & debounce |
+| `watcher` | `notify` (`ReadDirectoryChangesW`), 250 ms debounce over `notes/*.md`, `meta/*.json`, `categories.json` and `tile_groups.json` | `notify` (`macos_fsevent` via pure-Rust `objc2`), same filter & debounce | `notify` (`inotify`, `EventKindMask::CORE`), same filter & debounce |
 | `window_ext` | `SetWindowPos` with `HWND_TOPMOST` / `HWND_NOTOPMOST` / `HWND_BOTTOM`, `WS_EX_TOOLWINDOW` to skip the taskbar, `WS_EX_TRANSPARENT \| WS_EX_LAYERED` for click-through | Window level (normal, floating, or just above Finder's desktop icons so tiles stay clickable), `ignoresMouseEvents`, and collection behavior (desktop tiles join all Spaces and stay put in Mission Control) | Only the default hints are accepted. Every other hint returns `PlatformError::Unsupported`. |
 
 Notes on the less obvious parts:
@@ -557,7 +562,10 @@ matrix.
 | `MainWindow` | `views/main_window.rs` | `Main` | Sidebar (search, categories, tag filter, pinned-first list with task progress), editor and preview workspace, status bar with word count and save state. Hosts the command palette (`views/command_palette.rs`) as an overlay. |
 | `NoteEditorPane` | `views/editor.rs` | — | Shared by the main window, tiles and quick notes: debounced auto-save, image paste and, in the main window, the formatting toolbar. |
 | `MarkdownPreviewPane` | `views/preview.rs` | — | Renders whatever source its host pushes, so Split mode updates while you type. |
-| `TileView` | `views/tile.rs` | `Tile(NoteId)` | Desktop tile: color, layer toggles, opacity, task progress badge, roll-up to the header bar, inline editing on double-click, and geometry saved shortly after each move or resize. Titles and categories are changed in the main window. |
+| `TileView` | `views/tile.rs` | `Tile(NoteId)` | Desktop tile: color, layer toggles, opacity, task progress badge, roll-up to the header bar, inline editing on double-click, and geometry saved shortly after each move or resize. Titles and categories are changed in the main window. The slot has the first note of the window; `WindowRegistry::tile_windows` knows the window of every note. |
+| — | `views/tile/group.rs` | — | A window with several tiles: tabs or cards, the menu of a tile, and what turns to another one. `AppState::arrange_windows` decides which window goes on when tiles join or leave (`WindowPlan`, a pure function). |
+| `dock_after_drag` | `views/tile/docking.rs` | — | Experimental. While a tile is dragged, looks every 30 ms which one is behind it at the pointer. That window makes an `Offer`, shows it, and takes the tile if it is let go. All windows share one `TileDocking`. |
+| — | `views/tile/tab_drag.rs` | — | Dragging a tab or the header of a card: to another place, out of the window, or to a window that offers to take it. |
 | `NoteText` | `views/note_text.rs` | — | The rendered text of one note, wherever it is shown. It is parsed again only if the text, the data folder or what its links mean has changed. |
 | `go_to_note`, `linked_rows`, `toggle_link` | `views/note_links.rs` | — | What links do in every window: a click stays in the kind of window that the link is in, with Ctrl/⌘ it goes to the other one. |
 | `PaletteOverlay` | `views/command_palette.rs` | — | The command palette, or with `PaletteContent::LinksOf` the list of notes to link to, over the main window or a tile. |

@@ -33,6 +33,11 @@ The section of a version is also the text of its release on GitHub.
   either direction, and leads to them.
 - The search finds linked notes: `has:links`, and `links:<id>` for those linked with
   one note.
+- Tiles that share a window, below each other or behind tabs. Right-click the title of
+  a tile, or press `Ctrl/Cmd+Shift+A`, to add another note to its window. Tabs and
+  headers can be dragged to another place, or out of the window to give a tile its own
+  again. In a stack, each note collapses to its header. The window moves, rolls up and
+  stays on top as a whole, and comes back like that after a restart.
 
 **Experiments**, which are off until you switch them on under *Settings → Desktop
 Tiles*:
@@ -43,11 +48,16 @@ Tiles*:
   macOS). A tile that is rolled up shows how many links it has.
 - Snapping tiles: a tile that you let go near another one, or near the edge of the
   screen, lines up with it (Windows and macOS).
+- Dragging tiles together: hold a tile over another one for a moment and let go, and
+  both share a window (Windows and macOS). The other one shows how: behind tabs in the
+  middle, below each other at the top or the bottom.
 
 **For scripts and AI tools**
 
 - `floret-cli link` and the MCP tools `list_links`, `link_notes` and `unlink_notes`
   work with links between notes. They list the links in the text of notes as well.
+- `floret-cli tile group`, `ungroup` and `groups`, and the MCP tools `group_tiles`,
+  `ungroup_tile` and `list_tile_groups`, put tiles into one window and apart again.
 
 ### Changed
 
@@ -60,6 +70,7 @@ Tiles*:
 - A tile on a second monitor comes back to its place after a restart. It opened in the
   middle of the main screen before, and far too big.
 - Windows that open on a second monitor with another scale have the right size.
+- The shortcuts of a tile still work after it was rolled up while its text had the focus.
 
 ## [1.0.0] - 2026-12-25
 
