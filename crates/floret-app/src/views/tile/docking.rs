@@ -231,6 +231,9 @@ pub(super) fn dock_after_drag(id: NoteId, window: &mut Window, cx: &mut App) {
                 ignored: began_over.map(|(tile, _)| tile),
                 over: None,
             };
+            if !begins_to_move(before, cx).await {
+                return;
+            }
             let dragged = cx.update(|_, cx| {
                 let docking = TileDocking::shared(cx);
                 let state = FloretAppGlobal::state(cx).read(cx);
@@ -256,6 +259,21 @@ pub(super) fn dock_after_drag(id: NoteId, window: &mut Window, cx: &mut App) {
             }
         })
         .detach();
+}
+
+/// Waits until the window of `cx`, which was at `before`, is moved. Returns `false` if the
+/// button is released before that.
+///
+/// What was pressed may be something in the window, such as a tab. If that is dragged,
+/// other windows make offers for it, and only [`super::tab_drag`] may touch those.
+async fn begins_to_move(before: Bounds<Pixels>, cx: &mut AsyncWindowContext) -> bool {
+    loop {
+        cx.background_executor().timer(CHECK_INTERVAL).await;
+        match cx.update(|window, _| is_moved(before, window)) {
+            Ok(false) if placement::user_input().button => {}
+            is_moved => return is_moved.unwrap_or(false),
+        }
+    }
 }
 
 /// Lets the windows that the pointer rests on offer to take the `guests`, for as long as
@@ -765,6 +783,27 @@ mod tests {
         assert_eq!(offered, place(1, GroupLayout::Stack));
         assert_eq!(bounds(tiles[0], "drop-line", cx), None);
         assert!(bounds(tiles[0], "drop-area", cx).is_some());
+    }
+
+    #[gpui_kit::test]
+    fn a_window_that_stays_leaves_the_offers_for_its_tabs_alone(cx: &mut TestAppContext) {
+        let (app, tiles) = start(&["host", "first", "second"], cx);
+        app.state.update(cx, |state, cx| {
+            assert!(state.change_config(|config| config.tile_docking = true, cx));
+        });
+        // The press that begins to drag a tab is one on its window as well.
+        cx.update_window(tiles[1], |_, window, cx| {
+            dock_after_drag(app.notes[1], window, cx);
+        })
+        .expect("the window is open");
+        offer_to_take(&app, &[2], 0, point(px(150.), px(200.)), cx);
+        app.wait(CHECK_INTERVAL * 5, cx);
+        assert!(cx.update(|cx| has_offer(cx)));
+        assert_eq!(
+            windows(&app, cx),
+            [[0], [1], [2]],
+            "nobody has let go of it"
+        );
     }
 
     #[gpui_kit::test]
