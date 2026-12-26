@@ -16,6 +16,10 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    ignore:
+      # The version that GPUI uses; any other would be a second copy of the crate.
+      - dependency-name: parking_lot
+        versions: [">=0.13"]
     groups:
       cargo:
         patterns: ["*"]
