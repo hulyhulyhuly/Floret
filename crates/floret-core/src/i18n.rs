@@ -225,6 +225,7 @@ text_catalog! {
     FormatCodeBlock => "Code Block", "程式碼區塊", "代码块";
     FormatLink => "Link", "連結", "链接";
     FormatTable => "Table", "表格", "表格";
+    FormatSection => "Collapsible Section", "可折疊的段落", "可折叠的段落";
 
     // --- Categories ---
     Categories => "Categories", "分類", "分类";

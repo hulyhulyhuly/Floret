@@ -44,6 +44,7 @@ gpui_kit::assets::icon_assets!(
         Lightbulb,
         Link,
         List,
+        ListCollapse,
         ListOrdered,
         ListPlus,
         ListTodo,

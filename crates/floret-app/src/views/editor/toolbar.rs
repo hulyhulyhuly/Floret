@@ -135,6 +135,13 @@ const GROUPS: [&[Tool]; 3] = [
             action: FormatAction::Table,
             keys: None,
         },
+        Tool::Format {
+            id: "fmt-section",
+            icon: Lucide::ListCollapse,
+            label: TextKey::FormatSection,
+            action: FormatAction::Section,
+            keys: None,
+        },
         Tool::InsertImage,
         Tool::PasteImage,
     ],

@@ -31,6 +31,8 @@ pub enum FormatAction {
     CodeBlock,
     Link,
     Table,
+    /// A part that can be folded, with a title.
+    Section,
 }
 
 /// Applies `action` to `selection` (byte offsets into `text`, in either
@@ -56,6 +58,8 @@ pub enum FormatAction {
 ///   unbalanced brackets cannot be a label and is left unchanged.
 /// - [`FormatAction::Table`] inserts an empty two-column table as its own
 ///   block after the selection, never overwriting text.
+/// - [`FormatAction::Section`] puts the touched lines into `<details>`, and the
+///   cursor where the title of that goes.
 ///
 /// Inserted line breaks follow the text's existing style (`\r\n` if the text
 /// contains any, else `\n`).
@@ -78,6 +82,7 @@ pub fn apply_format(
         FormatAction::CodeBlock => toggle_code_block(text, selection),
         FormatAction::Link => toggle_link(text, selection),
         FormatAction::Table => insert_table(text, selection),
+        FormatAction::Section => wrap_in_section(text, selection),
     }
 }
 
@@ -1047,6 +1052,36 @@ fn insert_table(text: &str, selection: Range<usize>) -> (String, Range<usize>) {
     (splice(text, range, &insert), cursor..cursor)
 }
 
+/// Puts the touched lines into a section with a title that is still to be
+/// written.
+fn wrap_in_section(text: &str, selection: Range<usize>) -> (String, Range<usize>) {
+    let lines = covered_lines(text, &selection);
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+        return (text.to_owned(), selection);
+    };
+    let eol = line_ending(text);
+    // What keeps it in the same quote or list item.
+    let prefix = &text[first.range.start..first.range.start + first.head];
+    let empty = prefix.trim_end();
+    let title = format!("{prefix}<details>{eol}{prefix}<summary>");
+    let open = format!("{title}</summary>{eol}{empty}{eol}");
+    // Markdown only starts again after an empty line.
+    let behind = last.range.end + break_len_after(text, last.range.end);
+    let next_line = text[behind..].lines().next().unwrap_or_default();
+    let gap = if next_line.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{eol}{empty}")
+    };
+    let close = format!("{eol}{empty}{eol}{prefix}</details>{gap}");
+    let edits = [
+        Edit::new(first.range.start..first.range.start, open),
+        Edit::new(last.range.end..last.range.end, close),
+    ];
+    let cursor = first.range.start + title.len();
+    (apply_edits(text, &edits), cursor..cursor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1405,6 +1440,31 @@ mod tests {
 
     fn mark_first_cell(table: &str) -> String {
         format!("| |{}", &table[2..])
+    }
+
+    #[test]
+    fn a_section_goes_around_the_lines() {
+        for (marked, expected) in [
+            ("|", "<details>\n<summary>|</summary>\n\n\n\n</details>"),
+            (
+                "a\n\nb [b\n\n- c] c\nd",
+                "a\n\n<details>\n<summary>|</summary>\n\nb b\n\n- c c\n\n</details>\n\nd",
+            ),
+            (
+                "a|\r\n\r\nb",
+                "<details>\r\n<summary>|</summary>\r\n\r\na\r\n\r\n</details>\r\n\r\nb",
+            ),
+            (
+                "> a\n> b|\n> c",
+                "> a\n> <details>\n> <summary>|</summary>\n>\n> b\n>\n> </details>\n>\n> c",
+            ),
+            (
+                "- a\n  - b|\n- c",
+                "- a\n  <details>\n  <summary>|</summary>\n\n  - b\n\n  </details>\n\n- c",
+            ),
+        ] {
+            assert_eq!(run(marked, FormatAction::Section), expected, "{marked}");
+        }
     }
 
     #[test]
