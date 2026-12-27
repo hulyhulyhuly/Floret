@@ -98,6 +98,8 @@ impl Setup {
             }
             ("codex", false) => include_str!("../../floret-platform/tests/fake_clients/codex.sh"),
             ("codex", true) => include_str!("../../floret-platform/tests/fake_clients/codex.cmd"),
+            ("agy", false) => include_str!("../../floret-platform/tests/fake_clients/agy.sh"),
+            ("agy", true) => include_str!("../../floret-platform/tests/fake_clients/agy.cmd"),
             ("gemini", false) => {
                 include_str!("../../floret-platform/tests/fake_clients/gemini.sh")
             }
@@ -340,8 +342,11 @@ fn without_any_client_adding_succeeds_and_says_so() {
         let output = setup.run(&["mcp", action]);
         assert!(output.status.success(), "{action}");
         let printed = String::from_utf8_lossy(&output.stdout);
-        assert!(printed.contains("Claude Code, Codex CLI, Gemini CLI"));
+        // Not Gemini CLI, which has been replaced, unless it is asked for.
+        assert!(printed.contains(": Claude Code, Codex CLI, Antigravity CLI."));
     }
+    let named = setup.run(&["mcp", "status", "--client", "gemini"]);
+    assert!(String::from_utf8_lossy(&named.stdout).contains(": Gemini CLI."));
     let added = setup.json(&["mcp", "add"]);
     for client in added["clients"].as_array().expect("clients") {
         assert_eq!(client["status"], "not_installed");
@@ -358,7 +363,7 @@ fn without_any_client_adding_succeeds_and_says_so() {
 #[test]
 fn clients_are_registered_and_removed() {
     let setup = Setup::new();
-    for name in ["claude", "codex", "gemini"] {
+    for name in ["claude", "codex", "agy", "gemini"] {
         setup.add_tool(name);
     }
     let statuses = |args: &[&str]| -> Vec<(String, String, bool)> {
@@ -376,7 +381,7 @@ fn clients_are_registered_and_removed() {
             .collect()
     };
     let all = |status: &str, changed| {
-        ["claude-code", "codex", "gemini"]
+        ["claude-code", "codex", "antigravity", "gemini"]
             .map(|id| (id.to_owned(), status.to_owned(), changed))
             .to_vec()
     };
@@ -391,6 +396,7 @@ fn clients_are_registered_and_removed() {
     for (log, call) in [
         ("claude-calls.log", "claude mcp add --scope user floret -- "),
         ("codex-calls.log", "codex mcp add floret -- "),
+        ("agy-calls.log", "agy mcp add floret -- "),
         ("gemini-calls.log", "gemini mcp add --scope user floret "),
     ] {
         let calls = std::fs::read_to_string(setup.at("tools").join(log)).expect(log);

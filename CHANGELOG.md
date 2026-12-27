@@ -69,6 +69,8 @@ Tiles*:
   `ungroup_tile` and `list_tile_groups`, put tiles into one window and apart again.
 - `floret-cli board list`, `board export` and `board import` take boards to JSON Canvas
   files and back.
+- *Settings → Integrations* and `floret-cli setup mcp` know Antigravity CLI (`agy`), which
+  has replaced Gemini CLI for most people. Gemini CLI is shown where it is installed.
 
 ### Changed
 

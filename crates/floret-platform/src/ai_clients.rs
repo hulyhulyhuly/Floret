@@ -33,17 +33,25 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub enum AiClient {
     ClaudeCode,
     Codex,
+    Antigravity,
+    /// See [`Self::is_superseded`].
     Gemini,
 }
 
 impl AiClient {
-    pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::Gemini];
+    pub const ALL: [Self; 4] = [
+        Self::ClaudeCode,
+        Self::Codex,
+        Self::Antigravity,
+        Self::Gemini,
+    ];
 
     /// Stable name for command lines and JSON.
     pub const fn id(self) -> &'static str {
         match self {
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
             Self::Gemini => "gemini",
         }
     }
@@ -52,39 +60,50 @@ impl AiClient {
         match self {
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex CLI",
+            Self::Antigravity => "Antigravity CLI",
             Self::Gemini => "Gemini CLI",
         }
+    }
+
+    /// Another tool has taken its place, so it only matters to those who still have it.
+    ///
+    /// Google moved everybody from Gemini CLI to Antigravity CLI in June 2026, except
+    /// companies and people who pay for the API.
+    pub const fn is_superseded(self) -> bool {
+        matches!(self, Self::Gemini)
     }
 
     const fn command(self) -> &'static str {
         match self {
             Self::ClaudeCode => "claude",
             Self::Codex => "codex",
+            Self::Antigravity => "agy",
             Self::Gemini => "gemini",
         }
     }
 
-    /// Codex has only entries of the user, the others also some of projects.
+    /// Codex and Antigravity have only entries of the user, the others also some of
+    /// projects.
     const fn query_args(self) -> &'static [&'static str] {
         match self {
             Self::ClaudeCode => &["mcp", "get", SERVER],
             Self::Codex => &["mcp", "get", SERVER, "--json"],
-            // It has no `get`.
-            Self::Gemini => &["mcp", "list"],
+            // They have no `get`.
+            Self::Antigravity | Self::Gemini => &["mcp", "list"],
         }
     }
 
     const fn add_args(self) -> &'static [&'static str] {
         match self {
             Self::ClaudeCode => &["mcp", "add", "--scope", "user", SERVER, "--"],
-            Self::Codex => &["mcp", "add", SERVER, "--"],
+            Self::Codex | Self::Antigravity => &["mcp", "add", SERVER, "--"],
             Self::Gemini => &["mcp", "add", "--scope", "user", SERVER],
         }
     }
 
     const fn remove_args(self) -> &'static [&'static str] {
         match self {
-            Self::Codex => &["mcp", "remove", SERVER],
+            Self::Codex | Self::Antigravity => &["mcp", "remove", SERVER],
             Self::ClaudeCode | Self::Gemini => &["mcp", "remove", "--scope", "user", SERVER],
         }
     }
@@ -106,7 +125,8 @@ impl AiClient {
             }
             Self::ClaudeCode => parse_claude(&answer.stdout),
             Self::Codex => parse_codex(&answer.stdout).map(Some).ok_or(()),
-            Self::Gemini if !succeeded => Err(()),
+            Self::Antigravity | Self::Gemini if !succeeded => Err(()),
+            Self::Antigravity => parse_antigravity(&answer.stdout),
             // Which of the two it prints to has changed before.
             Self::Gemini => parse_gemini(&format!("{}\n{}", answer.stdout, answer.stderr)),
         }
@@ -407,6 +427,34 @@ fn parse_codex(text: &str) -> Option<Entry> {
     })
 }
 
+/// `agy mcp list`: a table with one server in each line. It does not tell about
+/// environment variables.
+fn parse_antigravity(text: &str) -> Result<Option<Entry>, ()> {
+    if text.contains("No MCP servers configured") {
+        return Ok(None);
+    }
+    let mut lines = text.lines().skip_while(|line| !line.starts_with("NAME"));
+    let header = lines.next().ok_or(())?;
+    // Names may have spaces, so only the place tells where a column begins.
+    let type_column = header.find("TYPE").ok_or(())?;
+    let command_column = header.find("COMMAND").ok_or(())?;
+    let entry = lines
+        .find(|line| {
+            let name: String = line.chars().take(type_column).collect();
+            name.trim_end() == SERVER
+        })
+        .map(|line| {
+            let server: String = line.chars().skip(command_column).collect();
+            let (command, args) = split_command_line(server.trim());
+            Entry {
+                command: command.to_owned(),
+                args: args.trim().to_owned(),
+                has_env: false,
+            }
+        });
+    Ok(entry)
+}
+
 /// `gemini mcp list`: `✓ name: command args (stdio) - Connected` for each server.
 /// It does not tell about environment variables.
 fn parse_gemini(text: &str) -> Result<Option<Entry>, ()> {
@@ -508,6 +556,11 @@ To remove this server, run: claude mcp remove floret -s user
         assert_eq!(parse_codex(&codex), Some(entry(url, "")));
         let gemini = format!("Configured MCP servers:\n\n✓ floret: {url} (http) - Connected\n");
         assert_eq!(parse_gemini(&gemini), Ok(Some(entry(url, ""))));
+        let antigravity = format!(
+            "NAME    TYPE  STATUS   COMMAND/URL\n\
+             floret  http  enabled  {url}\n"
+        );
+        assert_eq!(parse_antigravity(&antigravity), Ok(Some(entry(url, ""))));
     }
 
     /// Captured from Codex CLI 0.163.0.
@@ -528,6 +581,34 @@ To remove this server, run: claude mcp remove floret -s user
         let plain = parse_codex(&text.replace(r#"{"A": "b"}"#, "null")).expect("entry");
         assert!(!plain.has_env);
         assert_eq!(parse_codex("not JSON"), None);
+    }
+
+    /// After what Antigravity CLI 1.6.4 prints.
+    #[test]
+    fn antigravity_entries_are_read() {
+        let text = r"NAME          TYPE   STATUS    COMMAND/URL
+floret notes  stdio  enabled   npx -y floret-cli mcp
+筆記            stdio  enabled   node server.js
+floret        stdio  disabled  D:\some folder\floret-cli.exe mcp
+web           http   enabled   https://example.invalid/mcp
+";
+        let floret = entry(r"D:\some folder\floret-cli.exe", "mcp");
+        assert_eq!(parse_antigravity(text), Ok(Some(floret)));
+
+        let foreign = text.replace(r"D:\some folder\floret-cli.exe mcp", "node server.js --x");
+        assert_eq!(
+            parse_antigravity(&foreign),
+            Ok(Some(entry("node", "server.js --x")))
+        );
+
+        let without: String = text
+            .lines()
+            .filter(|line| !line.starts_with("floret  "))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        assert_eq!(parse_antigravity(&without), Ok(None));
+        assert_eq!(parse_antigravity("No MCP servers configured.\n"), Ok(None));
+        assert_eq!(parse_antigravity("Please sign in"), Err(()));
     }
 
     /// After the source of Gemini CLI (`packages/cli/src/commands/mcp/list.ts`).
@@ -616,6 +697,10 @@ To remove this server, run: claude mcp remove floret -s user
                     AiClient::Codex => (
                         include_str!("../tests/fake_clients/codex.sh"),
                         include_str!("../tests/fake_clients/codex.cmd"),
+                    ),
+                    AiClient::Antigravity => (
+                        include_str!("../tests/fake_clients/agy.sh"),
+                        include_str!("../tests/fake_clients/agy.cmd"),
                     ),
                     AiClient::Gemini => (
                         include_str!("../tests/fake_clients/gemini.sh"),
