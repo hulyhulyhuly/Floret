@@ -46,7 +46,7 @@ impl MainWindow {
         self.show_board(window, cx);
     }
 
-    /// Shows the board that was open last. Does nothing without the experiment.
+    /// Shows the board that was open last. Does nothing if boards are switched off.
     pub(super) fn show_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.app.read(cx).config().board_view {
             return;
@@ -93,7 +93,7 @@ impl MainWindow {
         }
     }
 
-    /// Leaves the board if the experiment has been switched off, or if none could be
+    /// Leaves the board if boards have been switched off, or if none could be
     /// opened after the last one was deleted.
     pub(super) fn check_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.app.read(cx);

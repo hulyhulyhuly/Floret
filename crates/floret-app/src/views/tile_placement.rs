@@ -190,8 +190,8 @@ unsafe fn arrange_beside(
 // ----- Snapping ------------------------------------------------------------
 
 /// Lines up the tile of `id`, the one of `window`, with what is near when the user lets
-/// go of it. An experiment, off by default
-/// ([`AppConfig::tile_snapping`](floret_core::config::AppConfig::tile_snapping)).
+/// go of it, unless
+/// [`AppConfig::tile_snapping`](floret_core::config::AppConfig::tile_snapping) is off.
 ///
 /// To be called when they press the mouse button on the tile, which is how a drag begins.
 /// Its moves would not tell: Windows can be set to move a window only once, at the end,

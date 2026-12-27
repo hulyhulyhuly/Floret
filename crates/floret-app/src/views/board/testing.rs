@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use floret_core::boards::{Area, Board, CARD_SIZE, Card};
-use floret_core::config::AppConfig;
 use gpui_kit::{
     Action, AnyWindowHandle, AppContext as _, Context, Entity, InputEvent, Modifiers, MouseButton,
     MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
@@ -28,13 +27,6 @@ impl Shown {
     /// corner is at the place with the same index.
     pub fn start(bodies: &[&str], places: &[Place], cx: &mut TestAppContext) -> Self {
         let app = TestApp::start(bodies, cx);
-        app.state.update(cx, |state, cx| {
-            let config = AppConfig {
-                board_view: true,
-                ..state.config().clone()
-            };
-            assert!(state.save_config(&config, cx));
-        });
         let window = app.open_main(cx);
         resize(window, size(px(1200.), px(800.)), cx);
         let shown = Self { app, window };
