@@ -37,12 +37,12 @@ use crate::theme::{note_palette_for, ui_rems};
 use crate::views::color_orb::{PaletteSide, color_orb};
 use crate::views::color_palette::ColorTarget;
 use crate::views::editor::NoteEditorPane;
-use crate::views::note_actions;
 use crate::views::widgets::{
     show_window_toast, title_bar, title_bar_controls, title_bar_row, title_bar_separator,
 };
 use crate::views::{
-    TITLE_BAR_START_PADDING, centered_window_options, open_in_slot, rescaled_window_size,
+    TITLE_BAR_START_PADDING, centered_window_options, note_actions, open_in_slot,
+    rescaled_window_size,
 };
 
 /// The smallest window at 100 % UI scale.

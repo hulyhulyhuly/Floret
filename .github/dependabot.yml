@@ -1,25 +1,29 @@
 version: 2
 updates:
+  # The newest nightly of Rust.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
-    ignore:
-      # The tag in the MSRV job is a version of Rust: `rust-version` in Cargo.toml.
-      - dependency-name: dtolnay/rust-toolchain
     commit-message:
       prefix: ci
 
-  # One pull request for everything, because each one builds GPUI on three
-  # systems. Security updates do not wait for the month; they come on their own.
+  # One pull request for everything, because each one builds GPUI on every
+  # system. Security updates do not wait for the month; they come on their own.
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: monthly
-    ignore:
-      # The version that GPUI uses; any other would be a second copy of the crate.
-      - dependency-name: parking_lot
-        versions: [">=0.13"]
+    # As `global-min-publish-age` in .cargo/config.toml.
+    cooldown:
+      default-days: 3
     groups:
       cargo:
         patterns: ["*"]

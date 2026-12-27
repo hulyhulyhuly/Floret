@@ -1,0 +1,35 @@
+# Settings of the lints that Cargo.toml switches on.
+
+# A test that cannot go on should stop with a panic.
+allow-dbg-in-tests = false
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true
+
+# In bytes. A single element of GPUI takes several thousand.
+array-size-threshold = 65536
+
+# Names in the documentation that look like code.
+doc-valid-idents = [
+    "..",
+    "AppImage",
+    "AppImages",
+    "AppKit",
+    "DejaVu",
+    "DevTools",
+    "DirectWrite",
+    "FSEvents",
+    "JetBrains",
+    "KWin",
+    "PowerShell",
+    "StatusNotifierItem",
+    "UUIDv7",
+    "WebView",
+]
+
+# What the standard library has something better for by now.
+disallowed-types = [
+    { path = "std::sync::Mutex", replacement = "std::sync::nonpoison::Mutex", reason = "nothing here is left half done by a panic, so nobody needs a poisoned lock" },
+    { path = "std::sync::RwLock", replacement = "std::sync::nonpoison::RwLock", reason = "nothing here is left half done by a panic, so nobody needs a poisoned lock" },
+    { path = "std::sync::Condvar", replacement = "std::sync::nonpoison::Condvar", reason = "it goes with the Mutex from there" },
+]

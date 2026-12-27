@@ -9,8 +9,7 @@ mod format;
 use markdown::ParseOptions;
 use markdown::mdast::{ListItem, Node};
 
-pub use format::{FormatAction, apply_format};
-
+pub use self::format::{FormatAction, apply_format};
 use crate::links;
 
 /// Maximum characters of a derived note title, excluding the ellipsis.
@@ -349,9 +348,8 @@ fn is_standalone_word_char(c: char) -> bool {
 fn is_word_separator(c: char) -> bool {
     match c {
         '\u{2018}' | '\u{2019}' => false,
-        // ゠ and ・ sit inside the Katakana block.
-        '\u{30A0}' | '\u{30FB}' => true,
-        '\u{2000}'..='\u{206F}' | '\u{3000}'..='\u{303F}' => true,
+        // The last two, ゠ and ・, sit inside the Katakana block.
+        '\u{2000}'..='\u{206F}' | '\u{3000}'..='\u{303F}' | '\u{30A0}' | '\u{30FB}' => true,
         '\u{FF00}'..='\u{FFEF}' => !c.is_alphanumeric(),
         _ => false,
     }

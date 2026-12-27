@@ -53,6 +53,7 @@ use crate::actions::{
 use crate::open_board::HistoryStep;
 use crate::state::{AppState, FloretAppGlobal};
 use crate::theme::current_ui_scale;
+use crate::views::step_around;
 
 /// How long the board has to be at rest until it is stored what is in sight, and where the
 /// arrow keys have moved things.
@@ -306,7 +307,8 @@ impl BoardView {
         let position = selected
             .filter(|place| viewport.in_sight().contains(*place))
             .map(|place| self.bounds.origin + viewport.place(place));
-        self.zoom_to(zoom, position.unwrap_or(self.bounds.center()), cx);
+        let position = position.unwrap_or_else(|| self.bounds.center());
+        self.zoom_to(zoom, position, cx);
     }
 
     fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
@@ -369,11 +371,11 @@ impl BoardView {
     /// to the lower right, and from the last one to the first.
     fn select_next(&mut self, step: isize, cx: &mut Context<Self>) {
         let mut cards = self.scene.cards.clone();
-        cards.sort_by(|(_, a), (_, b)| (a.y, a.x).partial_cmp(&(b.y, b.x)).expect("finite"));
+        cards.sort_by(|(_, a), (_, b)| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
         let current = self.single_card();
         let at = current.and_then(|note| cards.iter().position(|(id, _)| *id == note));
         let next = match at {
-            Some(at) => (at as isize + step).rem_euclid(cards.len() as isize) as usize,
+            Some(at) => step_around(at, step, cards.len()),
             None if step > 0 => 0,
             None => cards.len().saturating_sub(1),
         };

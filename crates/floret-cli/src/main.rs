@@ -1,6 +1,8 @@
 //! `floret-cli`: command-line access to a Floret library for scripts and AI
 //! agents.
 
+#![warn(dead_code_pub_in_binary)]
+
 mod args;
 mod commands;
 mod context;
@@ -181,13 +183,13 @@ fn command_reads_stdin(command: &Command) -> bool {
     matches!(
         command,
         Command::Note(
-            NoteCommand::Create(crate::args::CreateArgs {
-                body: crate::args::BodySource { stdin: true, .. },
+            NoteCommand::Create(args::CreateArgs {
+                body: args::BodySource { stdin: true, .. },
                 ..
-            }) | NoteCommand::Update(crate::args::UpdateArgs {
-                body: crate::args::BodySource { stdin: true, .. },
+            }) | NoteCommand::Update(args::UpdateArgs {
+                body: args::BodySource { stdin: true, .. },
                 ..
-            }) | NoteCommand::Append(crate::args::AppendArgs { stdin: true, .. })
+            }) | NoteCommand::Append(args::AppendArgs { stdin: true, .. })
         )
     )
 }

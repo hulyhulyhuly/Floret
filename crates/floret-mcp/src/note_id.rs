@@ -4,7 +4,6 @@
 //! and `floret-cli` share one implementation and identical error messages.
 
 use floret_core::model::NoteId;
-
 pub use floret_core::model::{
     NOTE_ID_PREFIX_MIN_LEN, NoteIdLookupError, resolve_note_id, unique_prefix_len,
 };

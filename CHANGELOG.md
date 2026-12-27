@@ -75,6 +75,8 @@ Tiles*:
 - The menu of a note shows each color next to its name.
 - The main window stays quick with hundreds of notes. Typing no longer takes longer with
   every note in the list.
+- Building Floret from source needs [rustup](https://rustup.rs), which downloads the
+  nightly version of Rust that Floret is now written for.
 
 ### Fixed
 

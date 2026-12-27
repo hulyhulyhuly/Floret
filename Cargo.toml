@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/floret-core",
     "crates/floret-platform",
@@ -14,7 +14,6 @@ default-members = ["crates/floret-app"]
 [workspace.package]
 version = "1.0.0"
 edition = "2024"
-rust-version = "1.100"
 license = "MIT"
 authors = ["Huly"]
 repository = "https://github.com/hulyhulyhuly/floret"
@@ -74,29 +73,110 @@ global-hotkey = "0.11.0"
 arboard = "3.7.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 rfd = "0.18.0"
-# 0.12 matches GPUI's own parking_lot, avoiding a second copy of the crate (0.13 exists).
-parking_lot = "0.12.5"
 # Matches gpui-component's notify 9.0.0 so the crate is compiled only once.
 # Pure Rust on all targets; `macos_fsevent` selects FSEvents via objc2 on macOS
 # and has no effect on Windows or Linux.
 notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
 
+# What a tool can check, a tool checks: every warning fails CI. Where a lint is wrong in a
+# single place, that place says so with `#[expect(…, reason = "…")]`.
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
+# Off unless asked for.
+ambiguous_negative_literals = "warn"
+explicit_outlives_requirements = "warn"
+macro_use_extern_crate = "warn"
+meta_variable_misuse = "warn"
+non_ascii_idents = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+single_use_lifetimes = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+unused_qualifications = "warn"
 
 [workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+# From `pedantic`, but not here:
+# - No crate of Floret has users who only see its documentation.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+# - Pixels are floats and pixel counts are integers. Between those two, `as` is the only way,
+#   and it stops at the limits of the target.
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# - Values are compared to see whether they changed, not whether they are close.
+float_cmp = "allow"
+# - GPUI and serde give the signatures.
+trivially_copy_pass_by_ref = "allow"
+unused_self = "allow"
+# - Colors are written as in every other program: `0x7c3aed`.
+unreadable_literal = "allow"
+# - The way out, `assert_eq!(list, [] as [String; 0])`, is harder to read.
+assert_is_empty = "allow"
+# - In a view, `|this| this.flex_1()` says more than the path of that method.
+redundant_closure_for_method_calls = "allow"
+# - `a = b.clone()` and a mask are plainer than what these ask for.
+assigning_clones = "allow"
+verbose_bit_mask = "allow"
+# - Whether that is good is for a reader to say.
+many_single_char_names = "allow"
+similar_names = "allow"
+single_match_else = "allow"
+struct_excessive_bools = "allow"
+too_many_lines = "allow"
+type_complexity = "allow"
+
+# Panics and leftovers
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
-redundant_clone = "deny"
-print_stdout = "warn"
+expect_used = "warn"
+get_unwrap = "warn"
+unwrap_used = "warn"
 print_stderr = "warn"
-large_enum_variant = "warn"
-needless_pass_by_value = "warn"
-manual_let_else = "warn"
-semicolon_if_nothing_returned = "warn"
-type_complexity = "allow"
+print_stdout = "warn"
+
+# Unsafe code
+mem_forget = "warn"
+undocumented_unsafe_blocks = "deny"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+
+# Exceptions from lints
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+
+# Say it the short way, and say what is meant
+as_underscore = "warn"
+assertions_on_result_states = "warn"
+clone_on_ref_ptr = "warn"
+duration_suboptimal_units = "warn"
+empty_enum_variants_with_brackets = "warn"
+empty_structs_with_brackets = "warn"
+equatable_if_let = "warn"
+format_push_string = "warn"
+if_then_some_else_none = "warn"
+needless_collect = "warn"
+needless_raw_strings = "warn"
+or_fun_call = "warn"
+pathbuf_init_then_push = "warn"
+redundant_clone = "deny"
+redundant_type_annotations = "warn"
+unused_trait_names = "warn"
+use_self = "warn"
+verbose_file_reads = "warn"
+
+# `foo.rs` next to `foo/`, not `foo/mod.rs`
+mod_module_files = "warn"
 
 [profile.dev]
 debug = "limited"
@@ -122,4 +202,6 @@ opt-level = 3
 
 [profile.release]
 strip = "symbols"
+# No folder of the machine that built it, and with that no user name, ends up in a program.
+trim-paths = "object"
 lto = "thin"

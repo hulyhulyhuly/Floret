@@ -527,16 +527,13 @@ impl ColorEditor {
 /// A bar that shows `colors` from its start to its end.
 fn slider_track(colors: &[Hsla]) -> Div {
     let last = colors.len().saturating_sub(2);
-    let sections = colors.windows(2).enumerate().map(|(index, ends)| {
-        let gradient = linear_gradient(
-            90.,
-            linear_color_stop(ends[0], 0.),
-            linear_color_stop(ends[1], 1.),
-        );
+    let pairs = colors.array_windows().enumerate();
+    let sections = pairs.map(|(index, [from, to])| {
+        let (from, to) = (linear_color_stop(*from, 0.), linear_color_stop(*to, 1.));
         div()
             .flex_1()
             .h_full()
-            .bg(gradient)
+            .bg(linear_gradient(90., from, to))
             .when(index == 0, |this| this.rounded_l_full())
             .when(index == last, |this| this.rounded_r_full())
     });
@@ -754,7 +751,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(color(&app, 0, cx).to_string(), "#00b8d9", "left as it was");
         assert_eq!(color(&app, 1, cx), NoteColor::Yellow);
-        assert_eq!(own_colors(&app, cx), [Rgb::from_u32(0x00B8D9)]);
+        assert_eq!(own_colors(&app, cx), [Rgb::from_u32(0x00b8d9)]);
     }
 
     #[gpui_kit::test]

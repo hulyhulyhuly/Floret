@@ -5,6 +5,7 @@
 //! `\[[Title]]`.
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::ops::Range;
 
 use markdown::mdast::Node;
@@ -134,7 +135,7 @@ pub fn with_plain_links(body: &str, is_link: impl Fn(&LinkTarget) -> bool) -> Co
         let target = LinkTarget::Title(link.title);
         if is_link(&target) {
             out.push_str(&body[copied..link.range.start]);
-            out.push_str(&format!("[{}]({})", escaped(&text), target.to_url()));
+            let _ = write!(out, "[{}]({})", escaped(&text), target.to_url());
             copied = link.range.end;
         }
     }
@@ -260,6 +261,8 @@ fn escaped(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     fn titles(body: &str) -> Vec<String> {
@@ -401,10 +404,7 @@ mod tests {
             "a[[0]] is [Plan](floret://title/Plan), and \
              [so](floret://title/Plan) is [[this]]."
         );
-        assert!(matches!(
-            with_plain_links(body, |_| false),
-            Cow::Borrowed(same) if same == body
-        ));
+        assert_matches!(with_plain_links(body, |_| false), Cow::Borrowed(same) if same == body);
     }
 
     #[test]

@@ -283,9 +283,10 @@ impl LinkGraph {
                         Some(_) => LinkDirection::Both,
                         None => LinkDirection::Outgoing,
                     },
-                    origin: match is_stored {
-                        true => LinkOrigin::Stored,
-                        false => LinkOrigin::Text,
+                    origin: if is_stored {
+                        LinkOrigin::Stored
+                    } else {
+                        LinkOrigin::Text
                     },
                     label: link
                         .label

@@ -399,11 +399,11 @@ the details, also on how to give a tool read-only access.
 
 ### Prerequisites
 
-- **Rust 1.100 or newer**, because `gpui-macros` (part of GPUI) uses a library
-  feature, `str::trim_prefix`, that is stable only from that release.
-  `rust-toolchain.toml` tracks the `stable` channel, with `rustfmt` and
-  `clippy`, and `rustup` picks it up automatically. Floret uses the 2024
-  edition.
+- **[rustup](https://rustup.rs)**. Floret is written for the newest nightly version of
+  Rust. `rust-toolchain.toml` names the exact one, and `rustup` downloads it the first
+  time you run `cargo` in this folder; your default toolchain stays as it is. A `cargo`
+  that did not come from `rustup`, such as the package of a Linux distribution, does
+  not work.
 - **Windows**: the MSVC toolchain (Visual Studio 2022 or its Build Tools, with
   the *Desktop development with C++* workload) and a Windows SDK. GPUI compiles
   its HLSL shaders with the SDK's `fxc.exe`. If the build cannot find it, set
@@ -729,15 +729,16 @@ mechanisms and extension points.
 
 ```sh
 cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets
 cargo test --workspace
 ```
 
 [GitHub Actions](.github/workflows/ci.yml) runs `rustfmt`, then Clippy (with
 warnings denied), the full test suite and release builds of `floret` and
-`floret-cli` on Windows, macOS and Linux for every push and pull request to
-`main` that changes more than documentation. No test needs a display, so Linux CI
-runs headless without `xvfb`.
+`floret-cli` on Windows and Linux for every pull request that changes more than
+documentation, and on macOS, too, once it is in `main`. No test needs a display, so
+Linux CI runs headless without `xvfb`. How Rust is written here is in
+[.claude/rules/rust-modern.md](.claude/rules/rust-modern.md).
 
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version.
 - [docs/RELEASING.md](docs/RELEASING.md): how a release is made.

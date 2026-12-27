@@ -25,6 +25,8 @@ env:
   # shrinks the cache and speeds up cold builds.
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
+  # Every warning, also one of Clippy, fails the job.
+  CARGO_BUILD_WARNINGS: deny
   RUST_BACKTRACE: short
   # Exactly the native libraries the Linux dependency graph links at build
   # time; see "Linux build dependencies" in docs/ARCHITECTURE.md. Wayland,
@@ -56,48 +58,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
+      # The version and the components are in rust-toolchain.toml.
+      - name: Install Rust
+        run: rustup toolchain install
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-  msrv:
-    name: MSRV check
-    runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.workflow }}-msrv-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    timeout-minutes: 45
-    env:
-      # Must match `rust-version` in Cargo.toml. rust-toolchain.toml pins
-      # `stable`, which only an explicit override like this one outranks.
-      RUSTUP_TOOLCHAIN: "1.100.0"
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          # shellcheck disable=SC2086 # Unquoted, to get one argument per package.
-          sudo apt-get install -y --no-install-recommends $LINUX_BUILD_DEPS
-
-      - uses: dtolnay/rust-toolchain@1.100.0
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # The compiler requirement comes from a crate that every platform builds,
-      # so checking one platform is enough.
-      - name: Check
-        run: cargo check --workspace --all-targets --locked
-
   check-and-test:
     name: check & test (${{ matrix.os }})
     # MACOS_RUNNER: see "When GitHub has no Mac free" in docs/RELEASING.md.
-    runs-on: ${{ matrix.os == 'macOS' && vars.MACOS_RUNNER || matrix.runner }}
+    runs-on: >-
+      ${{ matrix.os == 'macOS' && (vars.MACOS_RUNNER || 'macos-latest')
+      || matrix.os == 'Windows' && 'windows-latest'
+      || 'ubuntu-latest' }}
     concurrency:
       group: ${{ github.workflow }}-test-${{ matrix.os }}-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -106,13 +80,11 @@ jobs:
       # Report every platform's result instead of stopping at the first failure.
       fail-fast: false
       matrix:
-        include:
-          - os: Windows
-            runner: windows-latest
-          - os: macOS
-            runner: macos-latest
-          - os: Linux
-            runner: ubuntu-latest
+        os: [Windows, macOS, Linux]
+        exclude:
+          # GitHub often has no Mac free for an hour. A pull request is checked on a
+          # Mac of our own instead; see "Checking on a Mac" in docs/ARCHITECTURE.md.
+          - os: ${{ github.event_name == 'pull_request' && 'macOS' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -123,9 +95,9 @@ jobs:
           # shellcheck disable=SC2086 # Unquoted, to get one argument per package.
           sudo apt-get install -y --no-install-recommends $LINUX_BUILD_DEPS
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      # The version and the components are in rust-toolchain.toml.
+      - name: Install Rust
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -134,7 +106,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked --keep-going
 
       # No test needs a display: windows are opened on GPUI's headless test
       # platform only, so the Linux job runs without xvfb.

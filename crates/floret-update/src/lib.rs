@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 
 pub use semver::Version;
 
-pub use install::{Installation, NotReplaceable, PreparedUpdate, work_folders};
-pub use source::{Release, Source, Transfer};
+pub use self::install::{Installation, NotReplaceable, PreparedUpdate, work_folders};
+pub use self::source::{Release, Source, Transfer};
 
 /// Where Floret is developed and released.
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -71,7 +71,7 @@ pub enum UpdateError {
     /// The installation is incomplete. Only this error needs the user to act.
     #[error("{cause}; the old files could not be put back and are in {}", old_files.display())]
     HalfInstalled {
-        cause: Box<UpdateError>,
+        cause: Box<Self>,
         old_files: PathBuf,
     },
 
@@ -98,6 +98,7 @@ impl UpdateError {
 }
 
 /// The version of this copy.
+#[expect(clippy::expect_used, reason = "Cargo has checked it")]
 pub fn current_version() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo only accepts semantic versions")
 }

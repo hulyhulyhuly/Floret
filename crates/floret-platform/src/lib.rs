@@ -9,6 +9,13 @@
 //! inside `Application::run`). macOS enforces this; Windows requires the
 //! creating thread to pump messages, which GPUI's main thread does.
 
+// Settings with their defaults next to them.
+#![feature(default_field_values)]
+// Locks without poisoning.
+#![feature(sync_nonpoison, nonpoison_mutex, nonpoison_rwlock)]
+// Cleaning up after a failure without a function for what can fail.
+#![feature(try_blocks)]
+
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 compile_error!("floret-platform supports only Windows, macOS and Linux");
 

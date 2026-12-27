@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::nonpoison::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
@@ -19,8 +19,8 @@ use super::{
     CATEGORIES_FILE_NAME, DeleteMode, HISTORY_DIR_NAME, IMAGE_EXTENSIONS, IMAGES_DIR_NAME,
     LOCK_FILE_NAME, MAX_IMAGE_BYTES, MAX_IMPORT_BYTES, META_DIR_NAME, MOVED_MARKER_FILE_NAME,
     NOTES_DIR_NAME, NoteStore, NoteVersion, SEEDED_MARKER_FILE_NAME, TILE_GROUPS_FILE_NAME,
-    deserialize_leniently, history, is_temp_file_name, json_keeping_unknown_fields, read_lock,
-    remove_file, set_aside_corrupt, strip_bom, tile_groups, write_atomic, write_lock,
+    deserialize_leniently, history, is_temp_file_name, json_keeping_unknown_fields, remove_file,
+    set_aside_corrupt, strip_bom, tile_groups, write_atomic,
 };
 use crate::error::{CoreError, Result};
 use crate::groups::{GroupLayout, LastMember, Side, TileGroups, place_outside};
@@ -32,7 +32,7 @@ use crate::model::{CategoryName, MIN_EDIT_STEP, Note, NoteColor, NoteGeometry, N
 const META_SCHEMA_VERSION: u32 = 1;
 /// Temp files older than this are leftovers of a crashed write, never an
 /// in-flight one, and are removed when the store is opened.
-const STALE_TEMP_FILE_AGE: Duration = Duration::from_secs(60 * 60);
+const STALE_TEMP_FILE_AGE: Duration = Duration::from_hours(1);
 /// File extensions accepted by [`FsNoteStore::import_markdown_file`].
 const IMPORT_EXTENSIONS: [&str; 3] = ["md", "markdown", "txt"];
 /// How long an operation waits for another process to release the data
@@ -382,7 +382,7 @@ impl FsNoteStore {
     /// Guards a read: the in-process read lock, then the shared
     /// cross-process lock.
     pub(super) fn read_guard(&self) -> Result<StoreGuard<RwLockReadGuard<'_, ()>>> {
-        let local = read_lock(&self.lock);
+        let local = self.lock.read();
         let dir = self.dir_lock.acquire(LockMode::Shared)?;
         self.ensure_not_moved()?;
         Ok(StoreGuard {
@@ -394,7 +394,7 @@ impl FsNoteStore {
     /// Guards a mutation: the in-process write lock, then the exclusive
     /// cross-process lock.
     pub(super) fn write_guard(&self) -> Result<StoreGuard<RwLockWriteGuard<'_, ()>>> {
-        let local = write_lock(&self.lock);
+        let local = self.lock.write();
         let dir = self.dir_lock.acquire(LockMode::Exclusive)?;
         self.ensure_not_moved()?;
         Ok(StoreGuard {
@@ -517,7 +517,7 @@ impl FsNoteStore {
         if note.body == version.body {
             return Ok((note, false));
         }
-        lock_mutex(&self.own_edits).remove(&id);
+        self.own_edits.lock().remove(&id);
         note.set_body(version.body);
         let category = normalize_category(&note.category)?;
         self.write_note_unlocked(&note, category.as_ref())?;
@@ -777,8 +777,7 @@ impl FsNoteStore {
         let mut note = note_from_file(path)?;
         note.category = category
             .as_ref()
-            .map(|name| name.as_str().to_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.as_str().to_owned());
 
         let _guard = self.write_guard()?;
         self.write_note_unlocked(&note, category.as_ref())?;
@@ -813,7 +812,7 @@ impl FsNoteStore {
         // before this image exists, or starts after it is protected. Pastes
         // still run concurrently with each other and with readers.
         let _guard = self.read_guard()?;
-        lock_mutex(&self.session_images).insert(file_name.to_lowercase());
+        self.session_images.lock().insert(file_name.to_lowercase());
         write_atomic(&self.images_dir().join(&file_name), bytes)?;
         Ok(format!("{IMAGES_DIR_NAME}/{file_name}"))
     }
@@ -823,7 +822,7 @@ impl FsNoteStore {
     pub(super) fn keep_image(&self, name: &str, bytes: &[u8]) -> Result<()> {
         // As for `save_image_bytes`.
         let _guard = self.read_guard()?;
-        lock_mutex(&self.session_images).insert(name.to_lowercase());
+        self.session_images.lock().insert(name.to_lowercase());
         write_atomic(&self.images_dir().join(name), bytes)
     }
 
@@ -893,7 +892,7 @@ impl FsNoteStore {
     pub fn clean_unused_images_with(&self, mode: DeleteMode) -> Result<usize> {
         let _guard = self.write_guard()?;
         let referenced = self.referenced_images_unlocked()?;
-        let protected = lock_mutex(&self.session_images).clone();
+        let protected = self.session_images.lock().clone();
 
         let dir = self.images_dir();
         let entries = match std::fs::read_dir(&dir) {
@@ -1028,7 +1027,7 @@ impl FsNoteStore {
             color: meta.color,
             geometry: meta.geometry.sanitized(),
             always_on_top: meta.always_on_top,
-            category: category.map(CategoryName::into_string).unwrap_or_default(),
+            category: category.map_or_default(CategoryName::into_string),
             pinned: meta.pinned,
             tile_open: meta.tile_open,
             shaded: meta.shaded,
@@ -1081,7 +1080,7 @@ impl FsNoteStore {
     /// or just a step in a run of this store's own saves. Best effort: a note
     /// must not become uneditable because its history cannot be written.
     fn keep_version_unlocked(&self, id: NoteId, previous: &str, next: &str) {
-        let mut own_edits = lock_mutex(&self.own_edits);
+        let mut own_edits = self.own_edits.lock();
         let run = own_edits
             .remove(&id)
             .filter(|edit| edit.body_hash == body_hash(previous));
@@ -1254,7 +1253,7 @@ impl FsNoteStore {
                 tracing::warn!(path = %path.display(), %error, "note deleted but a file belonging to it could not be removed");
             }
         }
-        lock_mutex(&self.own_edits).remove(&id);
+        self.own_edits.lock().remove(&id);
         // A file that still names the note does no harm; see `tile_groups_unlocked`.
         let left = groups.and_then(|stored| {
             let mut groups = stored.clone();
@@ -1545,10 +1544,6 @@ impl FileTimes {
     }
 }
 
-fn lock_mutex<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// `None` for uncategorized (empty or blank), else the validated name.
 fn normalize_category(raw: &str) -> Result<Option<CategoryName>> {
     if raw.trim().is_empty() {
@@ -1686,7 +1681,7 @@ pub(super) fn note_from_file(path: &Path) -> Result<Note> {
 /// read, not just the reported size, so files that grow while being read and
 /// endless devices (`/dev/zero`, which reports size 0) are bounded too.
 pub fn read_bounded(path: &Path, what: &'static str, limit: u64) -> Result<Vec<u8>> {
-    let file = std::fs::File::open(path).map_err(|e| CoreError::io(path, e))?;
+    let file = File::open(path).map_err(|e| CoreError::io(path, e))?;
     let reported = file.metadata().map_err(|e| CoreError::io(path, e))?.len();
     check_size(what, reported, limit)?;
     let mut bytes = Vec::new();
@@ -1756,14 +1751,13 @@ fn percent_decode(input: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::sync::Arc;
-    use std::time::Instant;
 
-    use chrono::TimeZone;
+    use chrono::TimeZone as _;
     use tempfile::TempDir;
 
     use super::*;
-    use crate::groups::{GroupLayout, Side};
 
     fn store() -> (TempDir, FsNoteStore) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1778,7 +1772,7 @@ mod tests {
     }
 
     fn set_mtime(path: &Path, time: SystemTime) {
-        std::fs::File::options()
+        File::options()
             .write(true)
             .open(path)
             .expect("open for mtime")
@@ -2104,7 +2098,7 @@ mod tests {
             groups.leave(tiles[0].id);
             Err::<(), _>(CoreError::InvalidGroup("changed my mind"))
         });
-        assert!(failed.is_err());
+        failed.unwrap_err();
         assert_eq!(store.tile_groups().expect("groups"), more);
     }
 
@@ -2297,7 +2291,7 @@ mod tests {
         // An editor: new content, new file time.
         let path = store.note_path(note.id);
         std::fs::write(&path, "edited outside").expect("edit");
-        let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let mtime = SystemTime::UNIX_EPOCH + Duration::from_hours(500000);
         set_mtime(&path, mtime);
         let edited = store.load(note.id).expect("load");
         assert_eq!(edited.updated_at, DateTime::<Utc>::from(mtime));
@@ -2357,10 +2351,10 @@ mod tests {
         let listing = store.list_all().expect("list");
         assert_eq!(listing.ids().collect::<Vec<_>>(), vec![good.id, bad.id]);
         assert_eq!(listing.notes, vec![good.clone()]);
-        assert!(matches!(
+        assert_matches!(
             listing.into_notes_with(&[good.id, bad.id]),
             Err(CoreError::Io { .. })
-        ));
+        );
         let notes = store
             .list_all()
             .expect("list")
@@ -2411,14 +2405,14 @@ mod tests {
         std::fs::write(store.note_path(bad), [0xff, 0xfe, 0x00, 0xc3]).expect("write");
 
         assert_eq!(store.list().expect("list"), vec![good]);
-        assert!(matches!(store.load(bad), Err(CoreError::Io { .. })));
+        assert_matches!(store.load(bad), Err(CoreError::Io { .. }));
     }
 
     #[test]
     fn load_missing_note_is_not_found() {
         let (_dir, store) = store();
         let id = NoteId::new();
-        assert!(matches!(store.load(id), Err(CoreError::NoteNotFound(missing)) if missing == id));
+        assert_matches!(store.load(id), Err(CoreError::NoteNotFound(missing)) if missing == id);
     }
 
     #[test]
@@ -2431,10 +2425,10 @@ mod tests {
             .expect("delete");
         assert!(!store.note_path(note.id).exists());
         assert!(!store.meta_path(note.id).exists());
-        assert!(matches!(
+        assert_matches!(
             store.delete(note.id, DeleteMode::Permanent),
             Err(CoreError::NoteNotFound(_))
-        ));
+        );
     }
 
     #[test]
@@ -2442,10 +2436,10 @@ mod tests {
         let (_dir, store) = store();
         let id = NoteId::new();
         std::fs::write(store.meta_path(id), "{}").expect("orphan");
-        assert!(matches!(
+        assert_matches!(
             store.delete(id, DeleteMode::Permanent),
             Err(CoreError::NoteNotFound(_))
-        ));
+        );
         assert!(!store.meta_path(id).exists());
     }
 
@@ -2453,10 +2447,7 @@ mod tests {
     fn save_validates_and_normalizes_categories() {
         let (_dir, store) = store();
         let bad = note_in("x", "a/b");
-        assert!(matches!(
-            store.save(&bad),
-            Err(CoreError::InvalidCategory(_))
-        ));
+        assert_matches!(store.save(&bad), Err(CoreError::InvalidCategory(_)));
         assert!(
             !store.note_path(bad.id).exists(),
             "nothing written on error"
@@ -2497,20 +2488,19 @@ mod tests {
             store.create_category("Work").expect("create").as_str(),
             "Work"
         );
-        assert!(
-            matches!(store.create_category(" Work "), Err(CoreError::CategoryExists(n)) if n == "Work")
+        assert_matches!(
+            store.create_category(" Work "),
+            Err(CoreError::CategoryExists(n)) if n == "Work"
         );
         store.save(&note_in("x", "Home")).expect("save");
-        assert!(matches!(
+        assert_matches!(
             store.create_category("Home"),
             Err(CoreError::CategoryExists(_))
-        ));
+        );
         for bad in ["", "  ", "a/b", "x..y", "tab\there"] {
-            assert!(
-                matches!(
-                    store.create_category(bad),
-                    Err(CoreError::InvalidCategory(_))
-                ),
+            assert_matches!(
+                store.create_category(bad),
+                Err(CoreError::InvalidCategory(_)),
                 "{bad:?}"
             );
         }
@@ -2541,20 +2531,22 @@ mod tests {
         let (_dir, store) = store();
         store.create_category("A").expect("create");
         store.create_category("B").expect("create");
-        assert!(
-            matches!(store.rename_category("Missing", "X"), Err(CoreError::CategoryNotFound(n)) if n == "Missing")
+        assert_matches!(
+            store.rename_category("Missing", "X"),
+            Err(CoreError::CategoryNotFound(n)) if n == "Missing"
         );
-        assert!(
-            matches!(store.rename_category("A", "B"), Err(CoreError::CategoryExists(n)) if n == "B")
+        assert_matches!(
+            store.rename_category("A", "B"),
+            Err(CoreError::CategoryExists(n)) if n == "B"
         );
-        assert!(matches!(
+        assert_matches!(
             store.rename_category("A", "../x"),
             Err(CoreError::InvalidCategory(_))
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             store.rename_category("", "X"),
             Err(CoreError::CategoryNotFound(_))
-        ));
+        );
         assert_eq!(store.rename_category("A", "A").expect("no-op"), 0);
         assert_eq!(category_names(&store), vec!["A", "B"]);
     }
@@ -2589,14 +2581,14 @@ mod tests {
         assert_eq!(store.load(a.id).expect("load").category, "");
         assert_eq!(store.load(b.id).expect("load").category, "");
         assert_eq!(store.load(keep.id).expect("load").category, "Keep");
-        assert!(matches!(
+        assert_matches!(
             store.delete_category("Trash me"),
             Err(CoreError::CategoryNotFound(_))
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             store.delete_category(""),
             Err(CoreError::CategoryNotFound(_))
-        ));
+        );
     }
 
     #[test]
@@ -2671,21 +2663,22 @@ mod tests {
         let (dir, store) = store();
         let png = dir.path().join("x.png");
         std::fs::write(&png, "x").expect("write");
-        assert!(
-            matches!(store.import_markdown_file(&png, ""), Err(CoreError::UnsupportedImportFile(p)) if p == png)
+        assert_matches!(
+            store.import_markdown_file(&png, ""),
+            Err(CoreError::UnsupportedImportFile(p)) if p == png
         );
         let no_ext = dir.path().join("README");
-        assert!(matches!(
+        assert_matches!(
             store.import_markdown_file(&no_ext, ""),
             Err(CoreError::UnsupportedImportFile(_))
-        ));
+        );
 
         let binary = dir.path().join("bad.md");
         std::fs::write(&binary, [0xff, 0xfe, 0xfd]).expect("write");
-        assert!(matches!(
+        assert_matches!(
             store.import_markdown_file(&binary, ""),
             Err(CoreError::Io { .. })
-        ));
+        );
         let missing = dir.path().join("missing.md");
         assert!(
             store
@@ -2695,10 +2688,10 @@ mod tests {
         );
         let src = dir.path().join("ok.md");
         std::fs::write(&src, "ok").expect("write");
-        assert!(matches!(
+        assert_matches!(
             store.import_markdown_file(&src, "a\\b"),
             Err(CoreError::InvalidCategory(_))
-        ));
+        );
         assert!(
             store.list().expect("list").is_empty(),
             "failed imports leave no notes"
@@ -2709,14 +2702,14 @@ mod tests {
     fn import_rejects_oversized_files() {
         let (dir, store) = store();
         let huge = dir.path().join("huge.md");
-        std::fs::File::create(&huge)
+        File::create(&huge)
             .and_then(|file| file.set_len(MAX_IMPORT_BYTES + 1))
             .expect("sparse file");
-        assert!(matches!(
+        assert_matches!(
             store.import_markdown_file(&huge, ""),
             Err(CoreError::TooLarge { size, limit, .. })
                 if size == MAX_IMPORT_BYTES + 1 && limit == MAX_IMPORT_BYTES
-        ));
+        );
         assert!(store.list().expect("list").is_empty());
     }
 
@@ -2729,14 +2722,14 @@ mod tests {
             read_bounded(&path, "file", 10).expect("fits"),
             b"0123456789"
         );
-        assert!(matches!(
+        assert_matches!(
             read_bounded(&path, "file", 4),
             Err(CoreError::TooLarge {
                 size: 10,
                 limit: 4,
                 ..
             })
-        ));
+        );
         assert!(
             read_bounded(&dir.path().join("missing"), "file", 4)
                 .expect_err("missing")
@@ -2748,10 +2741,10 @@ mod tests {
     #[test]
     fn bounded_reads_stop_on_endless_devices() {
         // `/dev/zero` reports size 0 and never ends.
-        assert!(matches!(
+        assert_matches!(
             read_bounded(Path::new("/dev/zero"), "file", 1024),
             Err(CoreError::TooLarge { limit: 1024, .. })
-        ));
+        );
     }
 
     #[test]
@@ -2765,10 +2758,10 @@ mod tests {
         store.export_markdown_file(note.id, &dest).expect("export");
         assert_eq!(std::fs::read_to_string(&dest).expect("read"), note.body);
 
-        assert!(matches!(
+        assert_matches!(
             store.export_markdown_file(NoteId::new(), &dest),
             Err(CoreError::NoteNotFound(_))
-        ));
+        );
     }
 
     #[test]
@@ -2787,7 +2780,8 @@ mod tests {
     fn save_image_validates_and_returns_relative_path() {
         let (_dir, store) = store();
         let rel = store.save_image_bytes(b"\x89PNG", ".PNG").expect("save");
-        assert!(rel.starts_with("images/") && rel.ends_with(".png"), "{rel}");
+        assert!(rel.starts_with("images/"), "{rel}");
+        assert_eq!(Path::new(&rel).extension(), Some("png".as_ref()));
         let path = store.resolve_image_path(&rel).expect("resolve");
         assert_eq!(std::fs::read(&path).expect("read"), b"\x89PNG");
         assert!(path.starts_with(store.images_dir()));
@@ -2796,15 +2790,16 @@ mod tests {
             assert!(store.save_image_bytes(b"x", ext).is_ok(), "{ext}");
         }
         for ext in ["exe", "", ".", "png/..", "bmp"] {
-            assert!(
-                matches!(store.save_image_bytes(b"x", ext), Err(CoreError::InvalidImageExtension(e)) if e == ext),
+            assert_matches!(
+                store.save_image_bytes(b"x", ext),
+                Err(CoreError::InvalidImageExtension(e)) if e == ext,
                 "{ext:?}"
             );
         }
-        assert!(matches!(
+        assert_matches!(
             store.save_image_bytes(b"", "png"),
             Err(CoreError::EmptyImage)
-        ));
+        );
     }
 
     #[test]
@@ -2812,10 +2807,10 @@ mod tests {
         let (_dir, store) = store();
         // `vec!` of zeros is a lazily zeroed allocation, so this stays cheap.
         let too_big = vec![0u8; usize::try_from(MAX_IMAGE_BYTES + 1).expect("fits usize")];
-        assert!(matches!(
+        assert_matches!(
             store.save_image_bytes(&too_big, "png"),
             Err(CoreError::TooLarge { limit, .. }) if limit == MAX_IMAGE_BYTES
-        ));
+        );
         assert_eq!(
             std::fs::read_dir(store.images_dir())
                 .expect("read_dir")
@@ -2903,15 +2898,16 @@ mod tests {
             "https://example.com/images/a.png",
         ] {
             let result = store.resolve_image_path(bad);
-            assert!(
-                matches!(result, Err(CoreError::PathTraversal(_))),
+            assert_matches!(
+                result,
+                Err(CoreError::PathTraversal(_)),
                 "{bad:?} resolved to {result:?}"
             );
         }
-        assert!(matches!(
+        assert_matches!(
             store.resolve_image_path("images/script.js"),
             Err(CoreError::InvalidImageExtension(_))
-        ));
+        );
         assert!(
             store.resolve_image_path("images/console.png").is_ok(),
             "only exact device names are reserved"
@@ -2925,10 +2921,10 @@ mod tests {
         let outside = dir.path().join("secret.png");
         std::fs::write(&outside, "secret").expect("write");
         std::os::unix::fs::symlink(&outside, store.images_dir().join("link.png")).expect("symlink");
-        assert!(matches!(
+        assert_matches!(
             store.resolve_image_path("images/link.png"),
             Err(CoreError::PathTraversal(_))
-        ));
+        );
     }
 
     #[test]
@@ -3048,10 +3044,10 @@ mod tests {
             })
             .expect("pin");
         assert_eq!(version_bodies(&store, note.id), ["two", "one"]);
-        assert!(matches!(
+        assert_matches!(
             store.versions(NoteId::new()),
             Err(CoreError::NoteNotFound(_))
-        ));
+        );
     }
 
     #[test]
@@ -3069,7 +3065,7 @@ mod tests {
     fn a_run_of_own_saves_keeps_one_version_per_interval() {
         let dir = tempfile::tempdir().expect("tempdir");
         let open = || FsNoteStore::open(dir.path().join("data")).expect("open");
-        let editor = open().with_history_interval(Duration::from_secs(3600));
+        let editor = open().with_history_interval(Duration::from_hours(1));
         let note = Note::new("before");
         editor.save(&note).expect("save");
         // The first edit of a run always keeps what was there.
@@ -3089,7 +3085,7 @@ mod tests {
         );
 
         // A new run starts with the next launch.
-        let relaunched = open().with_history_interval(Duration::from_secs(3600));
+        let relaunched = open().with_history_interval(Duration::from_hours(1));
         edit(&relaunched, note.id, "best");
         assert_eq!(version_bodies(&relaunched, note.id)[0], "better!");
     }
@@ -3099,7 +3095,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = FsNoteStore::open(dir.path().join("data"))
             .expect("open")
-            .with_history_interval(Duration::from_secs(3600));
+            .with_history_interval(Duration::from_hours(1));
         let mut note = Note::new("one");
         note.category = "Work".to_owned();
         store.save(&note).expect("save");
@@ -3135,12 +3131,12 @@ mod tests {
             assert_eq!(stored.body, "two");
             Err::<(), _>(UpdateError::Precondition)
         });
-        assert!(matches!(refused, Err(UpdateError::Precondition)));
+        assert_matches!(refused, Err(UpdateError::Precondition));
         let unknown = version.saved_at + chrono::TimeDelta::seconds(1);
-        assert!(matches!(
+        assert_matches!(
             restore(&store, note.id, unknown),
             Err(CoreError::VersionNotFound { id, .. }) if id == note.id
-        ));
+        );
         assert_eq!(store.load(note.id).expect("load").body, "two");
     }
 
@@ -3198,11 +3194,9 @@ mod tests {
             .collect();
         std::fs::write(store.note_path(NoteId::new()), utf16).expect("note");
 
-        assert!(
-            store
-                .clean_unused_images_with(DeleteMode::Permanent)
-                .is_err()
-        );
+        store
+            .clean_unused_images_with(DeleteMode::Permanent)
+            .unwrap_err();
         assert!(image.exists());
     }
 
@@ -3256,13 +3250,13 @@ mod tests {
         for i in 0..40 {
             std::fs::write(store.images_dir().join(format!("old-{i}.png")), "x").expect("write");
         }
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         let cleaner = {
             let store = Arc::clone(&store);
             let stop = Arc::clone(&stop);
             std::thread::spawn(move || {
                 let mut runs = 0;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) || runs == 0 {
+                while !stop.load(Ordering::Relaxed) || runs == 0 {
                     store
                         .clean_unused_images_with(DeleteMode::Permanent)
                         .expect("clean");
@@ -3271,6 +3265,7 @@ mod tests {
                 runs
             })
         };
+        #[expect(clippy::needless_collect, reason = "all of them run at the same time")]
         let pasters: Vec<_> = (0..4)
             .map(|_| {
                 let store = Arc::clone(&store);
@@ -3285,7 +3280,7 @@ mod tests {
             .into_iter()
             .flat_map(|paster| paster.join().expect("join paster"))
             .collect();
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        stop.store(true, Ordering::Relaxed);
         assert!(cleaner.join().expect("join cleaner") > 0);
 
         for rel in &pasted {
@@ -3359,7 +3354,7 @@ mod tests {
         for path in [&stale, &fresh, &user_file] {
             std::fs::write(path, "x").expect("write");
         }
-        let two_hours_ago = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        let two_hours_ago = SystemTime::now() - Duration::from_hours(2);
         set_mtime(&stale, two_hours_ago);
         set_mtime(&user_file, two_hours_ago);
         drop(store);
@@ -3507,18 +3502,18 @@ mod tests {
         assert_eq!(store.load(note.id).expect("readers share"), note);
         let mut edited = note.clone();
         edited.set_body("after");
-        assert!(matches!(
+        assert_matches!(
             store.save(&edited),
             Err(CoreError::DataDirLocked(dir)) if dir == store.data_dir()
-        ));
+        );
         other.unlock().expect("unlock");
 
         other.lock().expect("exclusive lock elsewhere");
-        assert!(matches!(store.list(), Err(CoreError::DataDirLocked(_))));
-        assert!(matches!(
+        assert_matches!(store.list(), Err(CoreError::DataDirLocked(_)));
+        assert_matches!(
             store.create_category("Blocked"),
             Err(CoreError::DataDirLocked(_))
-        ));
+        );
         other.unlock().expect("unlock");
 
         assert_eq!(store.load(note.id).expect("load").body, "before");
@@ -3575,7 +3570,7 @@ mod tests {
             note.set_body("refused");
             Err::<bool, _>(UpdateError::Precondition)
         });
-        assert!(matches!(refused, Err(UpdateError::Precondition)));
+        assert_matches!(refused, Err(UpdateError::Precondition));
         let (unchanged, written) = store
             .update_note(note.id, |note| {
                 note.set_body("discarded");
@@ -3597,7 +3592,7 @@ mod tests {
             note.category = "a/b".into();
             Ok::<_, CoreError>(true)
         });
-        assert!(matches!(invalid, Err(CoreError::InvalidCategory(_))));
+        assert_matches!(invalid, Err(CoreError::InvalidCategory(_)));
 
         let (updated, written) = store
             .update_note(note.id, |note| {
@@ -3612,10 +3607,10 @@ mod tests {
         assert_eq!(category_names(&store), vec!["Work", "Home"]);
 
         let missing = NoteId::new();
-        assert!(matches!(
+        assert_matches!(
             store.update_note(missing, |_| Ok::<_, UpdateError>(true)),
             Err(UpdateError::Core(CoreError::NoteNotFound(id))) if id == missing
-        ));
+        );
     }
 
     #[test]
@@ -3665,22 +3660,20 @@ mod tests {
         assert!(!store_b.accepts_writes());
         // Readers continue while writers are blocked.
         assert_eq!(store_b.load(note.id).expect("read").body, "# Original");
-        assert!(matches!(
+        assert_matches!(
             store_b.save(&Note::new("# Blocked")),
             Err(CoreError::DataDirLocked(_))
-        ));
+        );
 
         hold.mark_moved(&target).expect("mark moved");
-        assert!(matches!(
+        assert_matches!(
             store_b.load(note.id),
-            Err(CoreError::DataDirMoved { ref from, ref to })
-                if from == &source && to == &target
-        ));
-        assert!(matches!(
+            Err(CoreError::DataDirMoved { ref from, ref to }) if from == &source && to == &target
+        );
+        assert_matches!(
             store_b.save(&Note::new("# After move")),
-            Err(CoreError::DataDirMoved { ref from, ref to })
-                if from == &source && to == &target
-        ));
+            Err(CoreError::DataDirMoved { ref from, ref to }) if from == &source && to == &target
+        );
     }
 
     #[test]
@@ -3692,7 +3685,7 @@ mod tests {
         let refused = store.delete_if(note.id, DeleteMode::Permanent, |_| {
             Err::<(), _>(UpdateError::Precondition)
         });
-        assert!(matches!(refused, Err(UpdateError::Precondition)));
+        assert_matches!(refused, Err(UpdateError::Precondition));
         assert_eq!(store.load(note.id).expect("still exists").body, "# Keep me");
 
         store
@@ -3701,9 +3694,6 @@ mod tests {
                 Ok(())
             })
             .expect("delete");
-        assert!(matches!(
-            store.load(note.id),
-            Err(CoreError::NoteNotFound(id)) if id == note.id
-        ));
+        assert_matches!(store.load(note.id), Err(CoreError::NoteNotFound(id)) if id == note.id);
     }
 }

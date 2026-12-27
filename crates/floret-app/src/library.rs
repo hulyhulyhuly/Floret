@@ -522,8 +522,9 @@ impl NoteLibrary {
     /// one with the name `first_name` is made.
     pub fn open_board(&mut self, id: Option<BoardId>, first_name: &str) -> Result<()> {
         let mut boards = self.store.boards()?;
+        let last = (!boards.is_empty()).then_some(0);
         let place = id.and_then(|id| boards.iter().position(|board| board.id == id));
-        let board = match place.or((!boards.is_empty()).then_some(0)) {
+        let board = match place.or(last) {
             Some(place) => self.with_show_date(boards.swap_remove(place)),
             None => self.new_board(first_name)?,
         };
@@ -1006,6 +1007,8 @@ fn replace<T: PartialEq>(slot: &mut T, value: T) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use floret_core::boards::{Area, Card};
 
     use super::*;
@@ -1053,35 +1056,29 @@ mod tests {
         std::fs::write(&src, "imported").expect("write");
 
         library.set_read_only(true);
-        let busy = |result: Result<()>| matches!(result, Err(CoreError::DataDirBusy));
-        assert!(busy(
-            library.create_note("x", "", NoteColor::Blue).map(drop)
-        ));
-        assert!(busy(library.update_body(note.id, "changed").map(drop)));
-        assert!(busy(library.update_title(note.id, Some("T")).map(drop)));
-        assert!(busy(library.set_color(note.id, NoteColor::Pink).map(drop)));
-        assert!(busy(library.set_category(note.id, "Home").map(drop)));
-        assert!(busy(library.toggle_pinned(note.id).map(drop)));
-        assert!(busy(library.open_tile(note.id).map(drop)));
-        assert!(busy(
+        let busy = |result: Result<()>| assert_matches!(result, Err(CoreError::DataDirBusy));
+        busy(library.create_note("x", "", NoteColor::Blue).map(drop));
+        busy(library.update_body(note.id, "changed").map(drop));
+        busy(library.update_title(note.id, Some("T")).map(drop));
+        busy(library.set_color(note.id, NoteColor::Pink).map(drop));
+        busy(library.set_category(note.id, "Home").map(drop));
+        busy(library.toggle_pinned(note.id).map(drop));
+        busy(library.open_tile(note.id).map(drop));
+        busy(
             library
                 .join_tiles(note.id, &[], None, Side::After)
-                .map(drop)
-        ));
-        assert!(busy(library.detach_tile(note.id, None).map(drop)));
-        assert!(busy(library.set_shaded(note.id, true).map(drop)));
-        assert!(busy(
-            library.set_layer(note.id, NoteKind::Tile, false).map(drop)
-        ));
-        assert!(busy(
-            library.toggle_task(note.id, 0, "- [ ] task").map(drop)
-        ));
-        assert!(busy(library.delete_note(note.id, DeleteMode::Permanent)));
-        assert!(busy(library.create_category("New").map(drop)));
-        assert!(busy(library.rename_category("Work", "Job").map(drop)));
-        assert!(busy(library.delete_category("Work").map(drop)));
-        assert!(busy(library.import_markdown_file(&src, "").map(drop)));
-        assert!(busy(library.save_image_bytes(b"png", "png").map(drop)));
+                .map(drop),
+        );
+        busy(library.detach_tile(note.id, None).map(drop));
+        busy(library.set_shaded(note.id, true).map(drop));
+        busy(library.set_layer(note.id, NoteKind::Tile, false).map(drop));
+        busy(library.toggle_task(note.id, 0, "- [ ] task").map(drop));
+        busy(library.delete_note(note.id, DeleteMode::Permanent));
+        busy(library.create_category("New").map(drop));
+        busy(library.rename_category("Work", "Job").map(drop));
+        busy(library.delete_category("Work").map(drop));
+        busy(library.import_markdown_file(&src, "").map(drop));
+        busy(library.save_image_bytes(b"png", "png").map(drop));
         // No-op changes and reads keep working.
         assert!(!library.update_body(note.id, "- [ ] task").expect("no-op"));
         let dest = dir.path().join("export.md");
@@ -1171,10 +1168,11 @@ mod tests {
         assert_eq!(library.board().expect("open").camera, Some(camera));
 
         library.set_read_only(true);
-        assert!(library.change_board(|_| Ok(())).is_err());
-        assert!(library.step_board(HistoryStep::Undo).is_err());
-        assert!(library.create_board("Another").is_err());
-        assert!(library.delete_board(DeleteMode::Permanent).is_err());
+        let busy = |result: Result<()>| assert_matches!(result, Err(CoreError::DataDirBusy));
+        busy(library.change_board(|_| Ok(())).map(drop));
+        busy(library.step_board(HistoryStep::Undo).map(drop));
+        busy(library.create_board("Another").map(drop));
+        busy(library.delete_board(DeleteMode::Permanent).map(drop));
         library.open_board(None, "Board").expect("only to look at");
     }
 
@@ -1220,7 +1218,8 @@ mod tests {
         assert!(library.label_link(a, b, " next ").expect("label"));
         assert_eq!(label(&library).as_deref(), Some("next"));
         assert!(!library.label_link(a, b, "next").expect("the same"));
-        assert!(library.label_link(a, b, &"x".repeat(33)).is_err());
+        let too_long = library.label_link(a, b, &"x".repeat(33));
+        assert_matches!(too_long, Err(CoreError::InvalidLink(_)));
         assert!(library.label_link(a, b, "").expect("no label"));
         assert_eq!(label(&library), None);
     }
@@ -1370,10 +1369,10 @@ mod tests {
             .delete(note.id, DeleteMode::Permanent)
             .expect("cli delete");
 
-        assert!(matches!(
+        assert_matches!(
             library.set_color(note.id, NoteColor::Blue),
             Err(CoreError::NoteNotFound(id)) if id == note.id
-        ));
+        );
         assert!(
             !other_store.note_path(note.id).exists(),
             "never resurrected on disk"
@@ -1395,7 +1394,8 @@ mod tests {
             .expect("create");
 
         library.set_read_only(true);
-        assert!(library.update_body(note.id, "typed").is_err());
+        let refused = library.update_body(note.id, "typed");
+        assert_matches!(refused, Err(CoreError::DataDirBusy));
         assert!(library.keep_unsaved_body(note.id, "typed".to_owned()));
         assert!(!library.save_pending(), "still read-only");
         assert!(library.has_pending(), "a failed attempt keeps the text");
@@ -1465,10 +1465,7 @@ mod tests {
         library.set_read_only(true);
         assert!(library.keep_unsaved_body(note.id, "typed".to_owned()));
         assert!(library.keep_unsaved_body(added_after_the_copy.id, "lost".to_owned()));
-        assert!(matches!(
-            library.close_tiles(&[note.id]),
-            Err(CoreError::DataDirBusy)
-        ));
+        assert_matches!(library.close_tiles(&[note.id]), Err(CoreError::DataDirBusy));
 
         let store = FsNoteStore::open(&target).expect("open target");
         let mut moved = NoteLibrary::load(store).expect("load target");
@@ -1488,7 +1485,7 @@ mod tests {
             .create_note("x", "", NoteColor::Yellow)
             .expect("create");
         library.set_read_only(true);
-        assert!(library.open_tile(note.id).is_err());
+        assert_matches!(library.open_tile(note.id), Err(CoreError::DataDirBusy));
         assert!(library.has_pending());
         // Closed again before the store became writable: nothing to write.
         assert!(!library.close_tiles(&[note.id]).expect("no-op"));
@@ -1588,7 +1585,7 @@ mod tests {
     fn a_tile_closed_while_the_store_is_busy_leaves_its_window() {
         let (_dir, mut library, [a, b, c]) = library_with_a_group();
         library.set_read_only(true);
-        assert!(library.close_tiles(&[b]).is_err());
+        assert_matches!(library.close_tiles(&[b]), Err(CoreError::DataDirBusy));
         assert_eq!(library.tile_members(a), [a, c]);
         assert_eq!(reloaded(&library).tile_members(a), [a, b, c]);
 
@@ -1628,7 +1625,7 @@ mod tests {
         assert!(library.note(blank).is_none());
         for kept in [written, titled, edited_elsewhere, unsaved] {
             assert!(!library.delete_note_if_blank(kept).expect("kept"));
-            assert!(other_store.load(kept).is_ok());
+            other_store.load(kept).expect("still there");
         }
     }
 
@@ -1666,12 +1663,15 @@ mod tests {
         let note = library
             .create_note("x", "", NoteColor::Yellow)
             .expect("create");
-        assert!(matches!(
+        assert_matches!(
             library.set_category(note.id, "a/b"),
             Err(CoreError::InvalidCategory(_))
-        ));
+        );
         assert!(library.note(note.id).expect("note").is_uncategorized());
-        assert!(library.create_note("y", "../x", NoteColor::Yellow).is_err());
+        assert_matches!(
+            library.create_note("y", "../x", NoteColor::Yellow),
+            Err(CoreError::InvalidCategory(_))
+        );
     }
 
     #[test]
@@ -1809,10 +1809,10 @@ mod tests {
             .delete_note(note.id, DeleteMode::Permanent)
             .expect("delete");
         assert!(library.note(note.id).is_none());
-        assert!(matches!(
+        assert_matches!(
             library.update_body(note.id, "x"),
             Err(CoreError::NoteNotFound(_))
-        ));
+        );
     }
 
     #[test]

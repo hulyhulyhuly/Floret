@@ -238,7 +238,7 @@ pub fn run_process_stdio(service: &McpService) -> io::Result<()> {
     run_stdio(service, stdin.lock(), stdout.lock())
 }
 
-fn encode_result(value: impl serde::Serialize) -> Result<Value, JsonRpcError> {
+fn encode_result(value: impl Serialize) -> Result<Value, JsonRpcError> {
     serde_json::to_value(value).map_err(|error| {
         JsonRpcError::internal_error(format!("failed to encode response result: {error}"))
     })
@@ -332,10 +332,10 @@ fn read_line_bounded(
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
+    use std::sync::nonpoison::Mutex;
 
     use floret_core::storage::DeleteMode;
-    use serde_json::{Value, json};
     use tempfile::TempDir;
 
     use super::*;
@@ -356,7 +356,7 @@ mod tests {
         .expect("open")
         .with_delete_mode(DeleteMode::Permanent)
         .with_notifier(move |event: &ChangeEvent| {
-            sink.lock().expect("events").push(event.clone());
+            sink.lock().push(event.clone());
             delivered
         });
         (home, service, events)
@@ -682,7 +682,7 @@ mod tests {
         assert_eq!(phase2[13]["error"]["code"], error_code::INVALID_PARAMS);
 
         // Notifier received Reload for create, update, append, delete.
-        assert_eq!(events.lock().expect("events").len(), 4);
+        assert_eq!(events.lock().len(), 4);
     }
 
     #[test]
@@ -695,7 +695,7 @@ mod tests {
             })
             .expect("create")
             .note;
-        events.lock().expect("events").clear();
+        events.lock().clear();
 
         let responses = send_batch(
             &service,
@@ -736,7 +736,7 @@ mod tests {
 
         let id = created.summary.id.parse().expect("uuid");
         assert_eq!(
-            *events.lock().expect("events"),
+            *events.lock(),
             vec![
                 ChangeEvent::OpenTile(id),
                 ChangeEvent::CloseTile(id),
@@ -781,7 +781,7 @@ mod tests {
         });
         // Read back once both exist, which may make the short ids longer.
         let [idea, plan] = [idea, plan].map(|id| service.get_note(&id).expect("get").summary);
-        events.lock().expect("events").clear();
+        events.lock().clear();
 
         let ends = json!({ "id": idea.id, "target_id": plan.id });
         let labelled = json!({ "id": idea.id, "target_id": plan.id, "label": "next" });
@@ -834,10 +834,7 @@ mod tests {
                 changed(false),
             ]
         );
-        assert_eq!(
-            *events.lock().expect("events"),
-            [ChangeEvent::Reload, ChangeEvent::Reload]
-        );
+        assert_eq!(*events.lock(), [ChangeEvent::Reload, ChangeEvent::Reload]);
     }
 
     #[test]

@@ -314,8 +314,7 @@ fn snapshot_notes(content: PaletteContent, state: &AppState) -> Vec<NoteEntry> {
     let on_board: HashSet<NoteId> = state
         .board()
         .filter(|_| content == PaletteContent::BoardNotes)
-        .map(|board| board.cards().iter().map(|card| card.note).collect())
-        .unwrap_or_default();
+        .map_or_default(|board| board.cards().iter().map(|card| card.note).collect());
     let is_checked = |id: NoteId| match content {
         PaletteContent::LinksOf(source) => state.links_to(source, id),
         PaletteContent::BoardNotes => on_board.contains(&id),

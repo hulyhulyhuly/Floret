@@ -5,6 +5,7 @@
 //! just ends the output. Any other failure to write stdout is reported, so a
 //! full disk never passes off a truncated file as a successful run.
 
+use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use chrono::{DateTime, Utc};
@@ -288,15 +289,16 @@ pub fn note_table(notes: &[NoteSummary]) -> String {
         "ID", "PIN", "TILE", "COLOR", "CATEGORY"
     );
     for note in notes {
-        text.push_str(&format!(
-            "{:id_width$}  {:3}  {:4}  {:7}  {:category_width$}  {}\n",
+        let _ = writeln!(
+            text,
+            "{:id_width$}  {:3}  {:4}  {:7}  {:category_width$}  {}",
             note.short_id,
             if note.pinned { "*" } else { "" },
             if note.tile_open { "*" } else { "" },
             note.color,
             note.category.as_deref().unwrap_or("-"),
             note.display_title(),
-        ));
+        );
     }
     text
 }
@@ -368,10 +370,11 @@ pub fn version_table(versions: &[VersionSummary]) -> String {
     );
     let mut text = format!("{:time_width$}  {:>7}  TEXT\n", "VERSION", "CHARS");
     for version in versions {
-        text.push_str(&format!(
-            "{:time_width$}  {:>7}  {}\n",
+        let _ = writeln!(
+            text,
+            "{:time_width$}  {:>7}  {}",
             version.saved_at, version.chars, version.excerpt
-        ));
+        );
     }
     text
 }
@@ -380,17 +383,12 @@ pub fn task_table(tasks: &[TaskView]) -> String {
     if tasks.is_empty() {
         return "No tasks.\n".to_owned();
     }
-    tasks
-        .iter()
-        .map(|task| {
-            format!(
-                "{:>3}  [{}] {}\n",
-                task.index,
-                if task.checked { "x" } else { " " },
-                task.text
-            )
-        })
-        .collect()
+    let mut text = String::new();
+    for task in tasks {
+        let mark = if task.checked { 'x' } else { ' ' };
+        let _ = writeln!(text, "{:>3}  [{mark}] {}", task.index, task.text);
+    }
+    text
 }
 
 /// One line per linked note, in columns.
@@ -405,13 +403,14 @@ pub fn link_table(links: &[LinkView]) -> String {
         "ID", "DIRECTION", "LABEL"
     );
     for link in links {
-        text.push_str(&format!(
-            "{:id_width$}  {:9}  {:label_width$}  {}\n",
+        let _ = writeln!(
+            text,
+            "{:id_width$}  {:9}  {:label_width$}  {}",
             link.note.short_id,
             direction_name(link.direction),
             link.label_text(),
             link.note.display_title(),
-        ));
+        );
     }
     text
 }
@@ -450,7 +449,7 @@ pub fn group_text(group: &GroupView) -> String {
     for note in &group.notes {
         let mark = if note.id == group.front { '*' } else { ' ' };
         let (id, title) = (&note.short_id, note.display_title());
-        text.push_str(&format!("{mark} {id}  {title}\n"));
+        let _ = writeln!(text, "{mark} {id}  {title}");
     }
     text
 }
@@ -508,7 +507,7 @@ mod tests {
     #[test]
     fn only_a_closed_pipe_is_ignored() {
         let mut closed = Failing(io::ErrorKind::BrokenPipe);
-        assert!(write_ignoring_closed_pipe(&mut closed, "text").is_ok());
+        write_ignoring_closed_pipe(&mut closed, "text").unwrap();
         let mut full = Failing(io::ErrorKind::StorageFull);
         let error = write_ignoring_closed_pipe(&mut full, "text").expect_err("reported");
         assert_eq!(error.kind(), io::ErrorKind::StorageFull);

@@ -247,10 +247,7 @@ impl FsNoteStore {
             ..
         } = import;
         for note in &mut new {
-            note.category = category
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default();
+            note.category = category.as_ref().map_or_default(ToString::to_string);
         }
         self.store_imported(&board, &new, category.as_ref(), new_links)?;
         Ok(ImportedBoard {
@@ -483,10 +480,12 @@ fn vault_of(folder: &Path) -> Option<&Path> {
 fn path_in_vault(folder: &Path) -> String {
     let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned());
     let inside = vault_of(&folder).and_then(|vault| folder.strip_prefix(vault).ok());
-    let parts = inside.into_iter().flat_map(Path::components);
-    parts
-        .map(|part| format!("{}/", part.as_os_str().to_string_lossy()))
-        .collect()
+    let mut path = String::new();
+    for part in inside.into_iter().flat_map(Path::components) {
+        path.push_str(&part.as_os_str().to_string_lossy());
+        path.push('/');
+    }
+    path
 }
 
 /// Makes a folder in `into` that is named `name`, or `name 2` if there is one already.
@@ -561,6 +560,8 @@ fn write(path: &Path, board: &Board) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use chrono::TimeDelta;
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -644,7 +645,7 @@ mod tests {
             board.remove_cards(&[note.id]);
             board.rename("")
         });
-        assert!(refused.is_err());
+        refused.unwrap_err();
         assert_eq!(store.board(first.id).expect("there"), changed);
 
         store
@@ -652,15 +653,12 @@ mod tests {
             .expect("delete");
         assert_eq!(names(&store), ["Second"]);
         store.load(note.id).expect("the note stays");
-        assert!(matches!(
-            store.board(first.id),
-            Err(CoreError::BoardNotFound(id)) if id == first.id
-        ));
+        assert_matches!(store.board(first.id), Err(CoreError::BoardNotFound(id)) if id == first.id);
         for mode in [DeleteMode::Permanent, DeleteMode::Trash] {
-            assert!(matches!(
+            assert_matches!(
                 store.delete_board(first.id, mode),
                 Err(CoreError::BoardNotFound(_))
-            ));
+            );
         }
     }
 
@@ -672,11 +670,9 @@ mod tests {
         std::fs::write(store.boards_dir().join("notes.json"), "{}").expect("write");
         assert_eq!(store.boards().expect("list"), std::slice::from_ref(&good));
         // It stays the way it is, so that somebody can put it right.
-        assert!(
-            store
-                .update_board(broken.id, |board| board.rename("New"))
-                .is_err()
-        );
+        store
+            .update_board(broken.id, |board| board.rename("New"))
+            .unwrap_err();
         let left = std::fs::read_to_string(store.board_path(broken.id)).expect("read");
         assert_eq!(left, "{ \"name\": ");
 
@@ -945,17 +941,15 @@ mod tests {
         let (dir, store) = store();
         let canvas = dir.path().join("bad.canvas");
         std::fs::write(&canvas, "[]").expect("write");
-        assert!(matches!(
+        assert_matches!(
             store.import_canvas(&canvas, ""),
             Err(CoreError::Json { .. })
-        ));
-        std::fs::write(&canvas, r#"{"nodes": []}"#).expect("write");
-        assert!(store.import_canvas(&canvas, "a/b").is_err());
-        assert!(
-            store
-                .import_canvas(&dir.path().join("gone.canvas"), "")
-                .is_err()
         );
+        std::fs::write(&canvas, r#"{"nodes": []}"#).expect("write");
+        store.import_canvas(&canvas, "a/b").unwrap_err();
+        store
+            .import_canvas(&dir.path().join("gone.canvas"), "")
+            .unwrap_err();
         assert_eq!(store.boards().expect("list"), []);
 
         // The notes are written before the board, which cannot be stored here.
@@ -964,7 +958,7 @@ mod tests {
         });
         std::fs::write(&canvas, text.to_string()).expect("write");
         std::fs::write(store.boards_dir(), "a file in the way").expect("write");
-        assert!(store.import_canvas(&canvas, "").is_err());
+        store.import_canvas(&canvas, "").unwrap_err();
         assert_eq!(store.list().expect("list"), []);
         std::fs::remove_file(store.boards_dir()).expect("remove");
 
@@ -972,7 +966,7 @@ mod tests {
         let board = board_of(&store, "Board", &[&note]);
         std::fs::write(store.note_path(note.id), [0xff, 0xfe, 0x00]).expect("write");
         let into = dir.path().join("out");
-        assert!(store.export_board(board.id, &into).is_err());
+        store.export_board(board.id, &into).unwrap_err();
         assert!(!into.exists());
     }
 }

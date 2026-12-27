@@ -1,10 +1,13 @@
 //! Note and category commands that need a window (file dialogs, confirmation
 //! dialogs, menus). Shared by the main window, tiles and quick notes.
 
+use std::rc::Rc;
+
 use floret_core::config::MAX_OWN_COLORS;
 use floret_core::i18n::TextKey;
 use floret_core::links::markdown_link;
 use floret_core::model::{Note, NoteColor, NoteId};
+use floret_platform::window_ext::WindowCapabilities;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputState};
@@ -15,8 +18,6 @@ use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Div, InteractiveElement as _, ParentElement as _,
     Pixels, SharedString, Styled as _, Window, div, px,
 };
-
-use floret_platform::window_ext::WindowCapabilities;
 
 use crate::assets::Lucide;
 use crate::state::{AppEvent, FloretAppGlobal, TileLayer};
@@ -339,12 +340,7 @@ fn category_items(
     cx: &App,
 ) -> PopupMenu {
     let state = FloretAppGlobal::state(cx);
-    let names: Vec<String> = state
-        .read(cx)
-        .categories()
-        .iter()
-        .map(|name| name.as_str().to_owned())
-        .collect();
+    let categories = state.read(cx).categories();
     let menu = menu
         .scrollable(true)
         .max_h(max_menu_height(window))
@@ -357,8 +353,9 @@ fn category_items(
                 }),
         )
         .separator();
-    names
-        .into_iter()
+    categories
+        .iter()
+        .map(|name| name.as_str().to_owned())
         .fold(menu, |menu, name| {
             let checked = name == current;
             let item = PopupMenuItem::new(name.clone()).checked(checked);
@@ -485,12 +482,12 @@ fn open_text_dialog(
             .placeholder(placeholder)
             .default_value(initial)
     });
-    let submit = std::rc::Rc::new(submit);
+    let submit = Rc::new(submit);
     window.open_alert_dialog(cx, {
         let input = input.clone();
         move |alert, _, cx| {
             let input_for_ok = input.clone();
-            let submit = submit.clone();
+            let submit = Rc::clone(&submit);
             alert
                 .title(title)
                 .child(Input::new(&input))

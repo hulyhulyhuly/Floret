@@ -128,13 +128,10 @@ pub fn unique_prefix_len(ids: &[NoteId], min_len: usize) -> usize {
     hex.sort_unstable();
     hex.dedup();
     let longest_shared = hex
-        .windows(2)
-        .map(|pair| {
-            pair[0]
-                .bytes()
-                .zip(pair[1].bytes())
-                .take_while(|(a, b)| a == b)
-                .count()
+        .array_windows()
+        .map(|[one, next]| {
+            let pairs = one.bytes().zip(next.bytes());
+            pairs.take_while(|(a, b)| a == b).count()
         })
         .max()
         .unwrap_or(0);
@@ -189,24 +186,13 @@ impl ViewMode {
 
 /// Window geometry in logical pixels, persisted so notes reopen in place.
 /// Missing fields fall back to the defaults.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NoteGeometry {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-impl Default for NoteGeometry {
-    fn default() -> Self {
-        Self {
-            x: 120.0,
-            y: 120.0,
-            width: 320.0,
-            height: 280.0,
-        }
-    }
+    pub x: f32 = 120.,
+    pub y: f32 = 120.,
+    pub width: f32 = 320.,
+    pub height: f32 = 280.,
 }
 
 impl NoteGeometry {
@@ -467,6 +453,8 @@ pub fn search_notes(mut notes: Vec<Note>, query: &str, category: Option<&str>) -
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use chrono::Duration;
 
     use super::*;
@@ -476,7 +464,7 @@ mod tests {
         let id = NoteId::new();
         let parsed: NoteId = id.to_string().parse().expect("valid uuid");
         assert_eq!(id, parsed);
-        assert!("not-a-uuid".parse::<NoteId>().is_err());
+        "not-a-uuid".parse::<NoteId>().unwrap_err();
     }
 
     fn id(text: &str) -> NoteId {
@@ -531,10 +519,10 @@ mod tests {
             Err(NoteIdLookupError::NotFound("abcd".to_owned()))
         );
         // A hyphen where the canonical form has none matches nothing.
-        assert!(matches!(
+        assert_matches!(
             resolve_note_id("0193-a4b2", ids),
             Err(NoteIdLookupError::NotFound(_))
-        ));
+        );
         // Listing an id twice does not make it ambiguous.
         assert_eq!(resolve_note_id("0193ff", [c, c]), Ok(c));
     }
@@ -712,8 +700,9 @@ mod tests {
             "bell\u{7}",
             too_long.as_str(),
         ] {
-            assert!(
-                matches!(CategoryName::new(bad), Err(CoreError::InvalidCategory(raw)) if raw == bad),
+            assert_matches!(
+                CategoryName::new(bad),
+                Err(CoreError::InvalidCategory(raw)) if raw == bad,
                 "{bad:?} should be rejected"
             );
         }
@@ -727,7 +716,7 @@ mod tests {
             serde_json::to_string(&name).expect("serialize"),
             r#""Ideas""#
         );
-        assert!(serde_json::from_str::<CategoryName>(r#""a/b""#).is_err());
+        serde_json::from_str::<CategoryName>(r#""a/b""#).unwrap_err();
         assert_eq!(
             "x".parse::<CategoryName>().expect("parse").into_string(),
             "x"

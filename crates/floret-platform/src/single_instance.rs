@@ -20,7 +20,7 @@
 //! never touches the election, so it can neither become nor block the
 //! primary, and it returns at once when nothing listens.
 //!
-//! Wire format: one compact JSON [`InstanceMessage`] per line (serde_json
+//! Wire format: one compact JSON [`InstanceMessage`] per line (`serde_json`
 //! never emits raw newlines); a connection may carry several lines. A path
 //! that is not valid Unicode cannot be a JSON string, so it travels as its
 //! raw OS units under a separate name (`open_file_bytes` on Unix,
@@ -327,7 +327,7 @@ impl fmt::Debug for NativeInstanceGuard {
         f.debug_struct("NativeInstanceGuard")
             .field("role", &self.role)
             .field("endpoint", &format_args!("{}", self.endpoint))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -483,7 +483,7 @@ fn timed_out(
     timeout: Duration,
     last_error: Option<std::io::Error>,
 ) -> std::io::Error {
-    let detail = last_error.map(|err| format!(": {err}")).unwrap_or_default();
+    let detail = last_error.map_or_default(|err| format!(": {err}"));
     std::io::Error::new(
         std::io::ErrorKind::TimedOut,
         format!("{context} within {timeout:?}{detail}"),
@@ -495,8 +495,8 @@ fn timed_out(
 /// read, write or enter. In a shared `/tmp` anything else may have been
 /// planted by another user to hijack or block the election.
 ///
-/// Platform-neutral so the rule is unit-tested on every CI runner.
-#[cfg_attr(not(unix), allow(dead_code))]
+/// Platform-neutral so the rule is tested everywhere.
+#[cfg(any(unix, test))]
 fn is_private_dir(is_dir: bool, owner: u32, mode: u32, our_uid: u32) -> bool {
     is_dir && owner == our_uid && mode & 0o077 == 0
 }
@@ -516,8 +516,10 @@ pub fn unix_socket_path(key: &str) -> Result<std::path::PathBuf> {
 mod sys {
     use std::fmt;
     use std::fs::{self, File, OpenOptions, TryLockError};
-    use std::io::{self, Read, Write};
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::io::{self, Read as _, Write as _};
+    use std::os::unix::fs::{
+        DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+    };
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -640,7 +642,7 @@ mod sys {
                     }
                     return Ok(uid?);
                 }
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(err) => return Err(err.into()),
             }
         }
@@ -904,14 +906,12 @@ mod sys {
 
 #[cfg(target_os = "windows")]
 mod sys {
-    use std::fmt;
-    use std::io;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::ptr;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle as _, OwnedHandle};
     use std::sync::Arc;
     use std::sync::mpsc::Sender;
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
+    use std::{fmt, io, ptr};
 
     use windows_sys::Win32::Foundation::{
         ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING,
@@ -976,15 +976,14 @@ mod sys {
     fn current_session_id() -> io::Result<u32> {
         let mut session = 0;
         // SAFETY: `session` is a valid out-pointer for the duration of the call.
-        if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0 {
+        if unsafe { ProcessIdToSessionId(std::process::id(), &raw mut session) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(session)
     }
 
     fn raw_os_error_is(err: &io::Error, code: u32) -> bool {
-        // WIN32_ERROR codes are small positive values, so the cast is lossless.
-        err.raw_os_error() == Some(code as i32)
+        err.raw_os_error() == Some(code.cast_signed())
     }
 
     fn millis(timeout: Duration) -> u32 {
@@ -1125,7 +1124,8 @@ mod sys {
         let mut transferred = 0;
         // SAFETY: `overlapped` belongs to the operation on `handle`; bWait=TRUE
         // blocks until the kernel is done with it, completed or cancelled.
-        let finished = unsafe { GetOverlappedResult(handle, overlapped, &mut transferred, TRUE) };
+        let finished =
+            unsafe { GetOverlappedResult(handle, overlapped, &raw mut transferred, TRUE) };
         match stop? {
             // Whatever raced the cancellation is discarded: we are stopping.
             Some(outcome) => Ok(outcome),
@@ -1193,15 +1193,11 @@ mod sys {
     ) {
         let handle = pipe.as_raw_handle();
         loop {
-            // SAFETY (closure): valid pipe handle; `run_overlapped` keeps the
-            // OVERLAPPED alive until the operation finishes.
-            let connected = run_overlapped(
-                handle,
-                io_event,
-                Some(shutdown),
-                None,
-                |overlapped| unsafe { ConnectNamedPipe(handle, overlapped) },
-            );
+            let connected = run_overlapped(handle, io_event, Some(shutdown), None, |overlapped| {
+                // SAFETY: a valid pipe handle; `run_overlapped` keeps the OVERLAPPED alive
+                // until the operation finishes.
+                unsafe { ConnectNamedPipe(handle, overlapped) }
+            });
             match connected {
                 Ok(Outcome::Completed(_)) => {}
                 // A client connected between creation/disconnect and this call.
@@ -1260,14 +1256,10 @@ mod sys {
                 break;
             }
             let buffer = chunk.as_mut_ptr();
-            // SAFETY (closure): `chunk` outlives `run_overlapped`, which only
-            // returns once the kernel stopped writing into it.
-            let read = run_overlapped(
-                pipe,
-                io_event,
-                Some(shutdown),
-                Some(remaining),
-                |overlapped| unsafe {
+            let start = |overlapped| {
+                // SAFETY: `chunk` outlives `run_overlapped`, which only returns once the kernel
+                // stopped writing into it.
+                unsafe {
                     ReadFile(
                         pipe,
                         buffer,
@@ -1275,8 +1267,9 @@ mod sys {
                         ptr::null_mut(),
                         overlapped,
                     )
-                },
-            );
+                }
+            };
+            let read = run_overlapped(pipe, io_event, Some(shutdown), Some(remaining), start);
             match read {
                 Ok(Outcome::Completed(read)) => {
                     let take = (read as usize).min(MAX_CONNECTION_BYTES - bytes.len());
@@ -1370,10 +1363,10 @@ mod sys {
         while written < frame.len() {
             let rest = &frame[written..];
             let remaining = deadline.saturating_duration_since(Instant::now());
-            // SAFETY (closure): `frame` outlives `run_overlapped`, which only
-            // returns once the kernel stopped reading from it.
-            let outcome =
-                run_overlapped(handle, &event, None, Some(remaining), |overlapped| unsafe {
+            let start = |overlapped| {
+                // SAFETY: `frame` outlives `run_overlapped`, which only returns once the kernel
+                // stopped reading from it.
+                unsafe {
                     WriteFile(
                         handle,
                         rest.as_ptr(),
@@ -1381,7 +1374,9 @@ mod sys {
                         ptr::null_mut(),
                         overlapped,
                     )
-                })?;
+                }
+            };
+            let outcome = run_overlapped(handle, &event, None, Some(remaining), start)?;
             match outcome {
                 Outcome::Completed(0) => {
                     return Err(io::Error::from(io::ErrorKind::WriteZero).into());
@@ -1403,6 +1398,7 @@ mod sys {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::path::PathBuf;
 
     use super::*;
@@ -1479,14 +1475,12 @@ mod tests {
         }
         let too_long = "k".repeat(MAX_KEY_LEN + 1);
         for invalid in ["", ".x", "a/b", r"a\b", "a b", "a:b", too_long.as_str()] {
-            assert!(
-                matches!(
-                    validate_key(invalid),
-                    Err(PlatformError::InvalidArgument { .. })
-                ),
+            assert_matches!(
+                validate_key(invalid),
+                Err(PlatformError::InvalidArgument { .. }),
                 "{invalid:?} should be rejected"
             );
-            assert!(NativeInstanceGuard::acquire_with_key(invalid).is_err());
+            NativeInstanceGuard::acquire_with_key(invalid).unwrap_err();
         }
     }
 
@@ -1525,7 +1519,8 @@ mod tests {
     fn frames_survive_newlines_inside_paths() {
         let message = InstanceMessage::OpenFile(PathBuf::from("odd\nname.md"));
         let frame = encode_frame(&message).expect("encode");
-        assert_eq!(frame.iter().filter(|&&byte| byte == b'\n').count(), 1);
+        let end = frame.iter().position(|byte| *byte == b'\n');
+        assert_eq!(end, Some(frame.len() - 1), "only at the end");
         assert_eq!(decode_frames(&frame), [message]);
     }
 
@@ -1574,27 +1569,27 @@ mod tests {
     #[test]
     fn oversized_messages_are_rejected_before_sending() {
         let huge = InstanceMessage::OpenFile(PathBuf::from("x".repeat(MAX_FRAME_BYTES)));
-        assert!(matches!(
+        assert_matches!(
             encode_frame(&huge),
             Err(PlatformError::InvalidArgument { .. })
-        ));
+        );
     }
 
     #[test]
     fn non_electing_notify_validates_its_arguments() {
-        assert!(matches!(
+        assert_matches!(
             notify_running_primary_with_key(
                 "a/b",
                 &InstanceMessage::Reload,
                 DEFAULT_NOTIFY_TIMEOUT
             ),
             Err(PlatformError::InvalidArgument { .. })
-        ));
+        );
         let huge = InstanceMessage::FocusNote("x".repeat(MAX_FRAME_BYTES));
-        assert!(matches!(
+        assert_matches!(
             notify_running_primary_with_key("floret-test", &huge, DEFAULT_NOTIFY_TIMEOUT),
             Err(PlatformError::InvalidArgument { .. })
-        ));
+        );
     }
 
     #[test]

@@ -726,7 +726,7 @@ impl SettingsView {
     }
 
     fn storage_page(&self, cx: &mut Context<Self>) -> SettingPage {
-        let data_dir: PathBuf = self.app.read(cx).store().data_dir().to_path_buf();
+        let data_dir = self.app.read(cx).store().data_dir().to_path_buf();
         let shown_dir: SharedString = data_dir.display().to_string().into();
         let cleaning = self.cleaning_images;
         let migration = self.app.read(cx).migration_target().map(Path::to_path_buf);

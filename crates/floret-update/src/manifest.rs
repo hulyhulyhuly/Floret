@@ -167,7 +167,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes
         .iter()
         .fold(String::with_capacity(bytes.len() * 2), |mut text, byte| {
-            write!(text, "{byte:02x}").expect("writing to a string never fails");
+            let _ = write!(text, "{byte:02x}");
             text
         })
 }
@@ -205,6 +205,8 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::testing::TestKey;
     use super::*;
 
@@ -266,22 +268,19 @@ mod tests {
         let read = |text: &str| {
             Manifest::verified(text.as_bytes(), &key.sign(text.as_bytes()), &[key.public()])
         };
-        assert!(matches!(
+        assert_matches!(
             read(r#"{"schema": 2, "releases": []}"#),
             Err(UpdateError::TooOld)
-        ));
+        );
         for broken in ["", "{}", r#"{"schema": 1}"#, "[1]"] {
-            assert!(
-                matches!(read(broken), Err(UpdateError::BadManifest(_))),
-                "{broken}"
-            );
+            assert_matches!(read(broken), Err(UpdateError::BadManifest(_)), "{broken}");
         }
     }
 
     #[test]
     fn only_sensible_packages_are_accepted() {
         let good = Package::of("floret-1.0.0-linux-x64.tar.gz", b"contents");
-        assert!(good.check().is_ok());
+        good.check().unwrap();
         let with = |change: fn(&mut Package)| {
             let mut package = good.clone();
             change(&mut package);
@@ -315,8 +314,8 @@ mod tests {
             package.sha256,
             "d1b2a59fbea7e20077af9f91b27e95e865061b270be03ff539ab3b73587882e8"
         );
-        assert!(package.check().is_ok());
-        assert!(Package::describe(&folder.path().join("missing")).is_err());
+        package.check().unwrap();
+        Package::describe(&folder.path().join("missing")).unwrap_err();
     }
 
     #[test]
@@ -334,8 +333,8 @@ mod tests {
             ]
             .into(),
         };
-        assert!(matches!(manifest.package("linux-x64"), Ok(Some(_))));
-        assert!(manifest.package("amiga-68k").is_err());
+        assert_matches!(manifest.package("linux-x64"), Ok(Some(_)));
+        manifest.package("amiga-68k").unwrap_err();
     }
 
     #[test]

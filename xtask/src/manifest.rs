@@ -150,7 +150,7 @@ mod tests {
         let dir = release("1.2.3");
         let (right, wrong) = (parse_key(&pem(1)), parse_key(&pem(2)));
         let (right, wrong) = (right.expect("key"), wrong.expect("key"));
-        assert!(write(dir.path(), "1.2.3", &wrong, &[public(&right)]).is_err());
+        write(dir.path(), "1.2.3", &wrong, &[public(&right)]).unwrap_err();
 
         // A package of this version is missing.
         let error = write(dir.path(), "1.2.4", &right, &[public(&right)]).expect_err("missing");

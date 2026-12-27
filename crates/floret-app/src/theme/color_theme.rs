@@ -40,7 +40,7 @@ pub(super) fn register(color_theme: ColorTheme, cx: &mut App) {
             let mut dark = ThemeConfig::clone(registry.default_dark_theme());
             // Its own color for them is almost as dark as what they are on.
             dark.colors.table_head_foreground = dark.colors.muted_foreground.clone();
-            [registry.default_light_theme().clone(), Rc::new(dark)]
+            [Rc::clone(registry.default_light_theme()), Rc::new(dark)]
         }
         ColorTheme::KohakuGems => sides(KOHAKU_GEMS),
     };
@@ -50,13 +50,14 @@ pub(super) fn register(color_theme: ColorTheme, cx: &mut App) {
 }
 
 /// The light and the dark side in a theme file of Floret.
+#[expect(clippy::expect_used, reason = "the tests read every theme file")]
 fn sides(file: &str) -> [Rc<ThemeConfig>; 2] {
     // Not the global one: after a change to that, the theme on screen is loaded
     // once more, without the user's scale and fonts.
     let mut registry = ThemeRegistry::default();
     registry
         .load_themes_from_str(file)
-        .expect("the tests read this file");
+        .expect("the file has themes");
     // Light comes first.
     let sides: Vec<_> = registry.sorted_themes().into_iter().cloned().collect();
     sides.try_into().expect("the file has two sides")
@@ -111,7 +112,7 @@ mod tests {
 
             show(&app, ColorTheme::KohakuGems, mode, cx);
             let gems = look(cx);
-            assert!(gems.0 != before.0);
+            assert_ne!(gems.0, before.0);
             assert_eq!(gems.1, [px(12.), px(18.)], "scaled");
             assert_eq!(gems.2, ["Inter", "JetBrains Mono"]);
             assert_ne!(gems.4, before.4);

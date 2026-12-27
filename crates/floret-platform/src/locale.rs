@@ -125,9 +125,9 @@ mod windows {
         let sized = unsafe {
             GetUserPreferredUILanguages(
                 MUI_LANGUAGE_NAME,
-                &mut count,
+                &raw mut count,
                 std::ptr::null_mut(),
-                &mut len,
+                &raw mut len,
             )
         };
         if sized == 0 || len == 0 {
@@ -138,9 +138,9 @@ mod windows {
         let filled = unsafe {
             GetUserPreferredUILanguages(
                 MUI_LANGUAGE_NAME,
-                &mut count,
+                &raw mut count,
                 buffer.as_mut_ptr(),
-                &mut len,
+                &raw mut len,
             )
         };
         if filled == 0 {
@@ -154,8 +154,9 @@ mod windows {
     /// The regional-format locale, e.g. `zh-TW`.
     pub(super) fn user_default_locale_name() -> Option<String> {
         let mut buffer = [0u16; LOCALE_NAME_MAX_LENGTH];
-        // SAFETY: the buffer is writable for the length passed (85 fits i32).
-        let written = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+        let len = i32::try_from(buffer.len()).ok()?;
+        // SAFETY: the buffer is writable for the length passed.
+        let written = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), len) };
         // The count includes the terminator; 0 means failure.
         let len = usize::try_from(written).ok()?.checked_sub(1)?;
         let name = String::from_utf16(buffer.get(..len)?).ok()?;
@@ -167,7 +168,7 @@ mod windows {
 mod macos {
     use objc2_foundation::NSLocale;
 
-    /// The system language list, e.g. `["zh-Hant-TW", "en-US"]`. NSLocale is
+    /// The system language list, e.g. `["zh-Hant-TW", "en-US"]`. `NSLocale` is
     /// thread-safe, so this may run on any thread.
     pub(super) fn preferred_languages() -> Vec<String> {
         NSLocale::preferredLanguages()

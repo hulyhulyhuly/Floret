@@ -141,10 +141,10 @@ impl HotkeyConfig {
 
 /// `#[serde(default)]` makes every field optional on disk, so adding a field
 /// never breaks older config files.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
-    pub schema_version: u32,
+    pub schema_version: u32 = CONFIG_SCHEMA_VERSION,
     /// `None` follows the OS locale.
     pub locale: Option<Locale>,
     pub theme: ThemePreference,
@@ -155,33 +155,33 @@ pub struct AppConfig {
     /// Notes hold their own copy, so forgetting one here changes none.
     pub own_colors: Vec<Rgb>,
     /// See [`PAPER_TINT_RANGE`].
-    pub paper_tint: f32,
+    pub paper_tint: f32 = 1.0,
     pub hotkeys: HotkeyConfig,
     /// Closing the main window hides it to the tray instead of quitting.
-    pub close_to_tray: bool,
+    pub close_to_tray: bool = true,
     /// Asks once a day whether there is a new version. Nothing is downloaded
     /// unless the user says so.
-    pub check_for_updates: bool,
-    pub default_view_mode: ViewMode,
+    pub check_for_updates: bool = true,
+    pub default_view_mode: ViewMode = ViewMode::Split,
     /// See [`FONT_SIZE_RANGE`].
-    pub font_size: u16,
+    pub font_size: u16 = 14,
     /// See [`TAB_INDENT_SIZE_RANGE`].
-    pub tab_indent_size: u8,
-    pub auto_save: bool,
+    pub tab_indent_size: u8 = 2,
+    pub auto_save: bool = true,
     /// See [`AUTO_SAVE_DELAY_MS_RANGE`].
-    pub auto_save_delay_ms: u64,
+    pub auto_save_delay_ms: u64 = 500,
     /// Tiles show rendered Markdown instead of the raw source.
-    pub tile_render_markdown: bool,
+    pub tile_render_markdown: bool = true,
     /// Double-clicking a tile edits the note in place.
-    pub tile_double_click_to_edit: bool,
+    pub tile_double_click_to_edit: bool = true,
     /// See [`TILE_OPACITY_RANGE`].
-    pub tile_opacity: f32,
+    pub tile_opacity: f32 = 0.96,
     /// Tiles can be linked with each other (see [`crate::links`]). Off by default
     /// while it is an experiment; links that exist are kept either way.
     pub tile_links: bool,
     /// While [`Self::tile_links`] is on, the tiles linked with the one in front, or with
     /// the one that the pointer rests on, have a frame.
-    pub tile_link_resonance: bool,
+    pub tile_link_resonance: bool = true,
     /// A tile that is let go near another one or the edge of the screen lines up
     /// with it. Off by default while it is an experiment.
     pub tile_snapping: bool,
@@ -192,55 +192,19 @@ pub struct AppConfig {
     /// while it is an experiment; boards that exist are kept either way.
     pub board_view: bool,
     /// Raw HTML embedded in notes is rendered rather than shown as text.
-    pub render_raw_html: bool,
+    pub render_raw_html: bool = true,
     /// Custom data directory; `None` uses the platform default. Must be
     /// absolute, see [`AppConfig::sanitized`].
     pub data_dir_override: Option<PathBuf>,
     /// Zoom factor for the whole interface, note text included. See
     /// [`UI_SCALE_RANGE`] and [`sanitize_ui_scale`].
-    pub ui_scale: f32,
+    pub ui_scale: f32 = DEFAULT_UI_SCALE,
     /// Font family of the interface and of rendered Markdown prose; `None`
     /// uses the operating system's UI font.
     pub ui_font_family: Option<String>,
     /// Font family of the note editor and of Markdown code; `None` uses the
     /// operating system's default monospace font.
     pub editor_font_family: Option<String>,
-}
-
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            schema_version: CONFIG_SCHEMA_VERSION,
-            locale: None,
-            theme: ThemePreference::default(),
-            color_theme: ColorTheme::default(),
-            launch_at_login: false,
-            default_note_color: NoteColor::default(),
-            own_colors: Vec::new(),
-            paper_tint: 1.0,
-            hotkeys: HotkeyConfig::default(),
-            close_to_tray: true,
-            check_for_updates: true,
-            default_view_mode: ViewMode::Split,
-            font_size: 14,
-            tab_indent_size: 2,
-            auto_save: true,
-            auto_save_delay_ms: 500,
-            tile_render_markdown: true,
-            tile_double_click_to_edit: true,
-            tile_opacity: 0.96,
-            tile_links: false,
-            tile_link_resonance: true,
-            tile_snapping: false,
-            tile_docking: false,
-            board_view: false,
-            render_raw_html: true,
-            data_dir_override: None,
-            ui_scale: DEFAULT_UI_SCALE,
-            ui_font_family: None,
-            editor_font_family: None,
-        }
-    }
 }
 
 /// The field naming the data folder, as listed in [`LoadedConfig::ignored`].
@@ -521,6 +485,8 @@ pub fn sanitize_font_family(family: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     fn absolute_dir() -> PathBuf {
@@ -611,7 +577,7 @@ mod tests {
         let path = dir.path().join("config.json");
         let config = AppConfig {
             default_note_color: "#7c3aed".parse().expect("a color"),
-            own_colors: vec![Rgb::from_u32(0x7C_3A_ED), Rgb::from_u32(0x00_B8_D9)],
+            own_colors: vec![Rgb::from_u32(0x7c_3a_ed), Rgb::from_u32(0x00_b8_d9)],
             paper_tint: 1.5,
             ..AppConfig::default()
         };
@@ -736,10 +702,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("config.json");
         std::fs::write(&path, "{ not json").expect("write");
-        assert!(matches!(
-            AppConfig::load(&path),
-            Err(CoreError::Json { .. })
-        ));
+        assert_matches!(AppConfig::load(&path), Err(CoreError::Json { .. }));
     }
 
     fn load_text(contents: &str) -> Result<LoadedConfig> {
@@ -759,7 +722,7 @@ mod tests {
             color_theme: ColorTheme::KohakuGems,
             launch_at_login: true,
             default_note_color: NoteColor::Blue,
-            own_colors: vec![Rgb::from_u32(0x7C_3A_ED)],
+            own_colors: vec![Rgb::from_u32(0x7c_3a_ed)],
             paper_tint: 1.5,
             hotkeys: HotkeyConfig {
                 new_note: Some("Alt+N".into()),
@@ -932,7 +895,7 @@ mod tests {
     fn a_data_dir_override_of_the_wrong_type_is_an_error() {
         for bad in ["5", "true", r#"["/notes"]"#, r#"{"path": "/notes"}"#] {
             let result = load_text(&format!(r#"{{"data_dir_override": {bad}}}"#));
-            assert!(matches!(result, Err(CoreError::Json { .. })), "{bad}");
+            assert_matches!(result, Err(CoreError::Json { .. }), "{bad}");
         }
         let loaded = load_text(r#"{"data_dir_override": null}"#).expect("load");
         assert_eq!(loaded.config.data_dir_override, None);
@@ -947,10 +910,7 @@ mod tests {
     #[test]
     fn a_top_level_that_is_not_an_object_is_an_error() {
         for bad in ["", "[]", "null", "5", r#""text""#, "{} trailing"] {
-            assert!(
-                matches!(load_text(bad), Err(CoreError::Json { .. })),
-                "{bad}"
-            );
+            assert_matches!(load_text(bad), Err(CoreError::Json { .. }), "{bad}");
         }
     }
 
@@ -1086,7 +1046,7 @@ mod tests {
             seen.push(ui_scale_percent(scale));
         }
         assert_eq!(*seen.last().expect("steps"), 200);
-        assert!(seen.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert!(seen.is_sorted());
         assert_eq!(&seen[..4], &[75, 85, 95, 105]);
         for _ in 0..20 {
             scale = ZoomStep::Out.apply(scale);

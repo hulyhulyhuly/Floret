@@ -295,7 +295,7 @@ mod tests {
     use gpui_kit::{Modifiers, TestAppContext, size};
 
     use super::*;
-    use crate::actions::{SetEditMode, ShowBoard};
+    use crate::actions::SetEditMode;
     use crate::test_app::{bounds, click, close, resize, view};
     use crate::views::board::testing::Shown;
 

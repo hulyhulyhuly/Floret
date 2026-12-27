@@ -362,9 +362,8 @@ fn find_inno_setup() -> anyhow::Result<Option<PathBuf>> {
         }
         return Ok(Some(path));
     }
-    let on_path = var("PATH")
-        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .unwrap_or_default();
+    let on_path =
+        var("PATH").map_or_default(|path| std::env::split_paths(&path).collect::<Vec<_>>());
     let installed = [
         ("ProgramFiles(x86)", "Inno Setup 6"),
         ("ProgramFiles", "Inno Setup 6"),
@@ -395,7 +394,7 @@ fn set_mode(path: &Path, executable: bool) -> anyhow::Result<()> {
 }
 
 #[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps, reason = "same signature as on Unix")]
+#[expect(clippy::unnecessary_wraps, reason = "same signature as on Unix")]
 fn set_mode(_path: &Path, _executable: bool) -> anyhow::Result<()> {
     Ok(())
 }

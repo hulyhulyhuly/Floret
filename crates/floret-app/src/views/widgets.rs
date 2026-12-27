@@ -213,7 +213,7 @@ pub(crate) fn relative_time(timestamp: DateTime<Utc>, cx: &App) -> String {
 }
 
 /// A muted, centered message for empty states.
-pub(crate) fn empty_state(message: impl Into<gpui_kit::SharedString>, cx: &App) -> Div {
+pub(crate) fn empty_state(message: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .size_full()
         .flex()

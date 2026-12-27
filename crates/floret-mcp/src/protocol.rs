@@ -51,7 +51,7 @@ impl Serialize for RequestId {
 }
 
 /// A parsed JSON-RPC 2.0 request (expects a response).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonRpcRequest {
     pub id: RequestId,
     pub method: String,
@@ -59,14 +59,14 @@ pub struct JsonRpcRequest {
 }
 
 /// A parsed JSON-RPC 2.0 notification (must never produce a response).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonRpcNotification {
     pub method: String,
     pub params: Value,
 }
 
 /// A valid message decoded from one stdin line.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IncomingMessage {
     Request(JsonRpcRequest),
     Notification(JsonRpcNotification),
@@ -76,14 +76,14 @@ pub enum IncomingMessage {
 }
 
 /// A framing or JSON-RPC validation error that requires an error response.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseFailure {
     pub id: RequestId,
     pub error: JsonRpcError,
 }
 
 /// A JSON-RPC 2.0 error payload.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct JsonRpcError {
     pub code: i64,
     pub message: String,
@@ -135,7 +135,7 @@ impl JsonRpcError {
 }
 
 /// A JSON-RPC 2.0 response envelope.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct JsonRpcResponse {
     pub jsonrpc: &'static str,
     pub id: RequestId,
@@ -430,6 +430,8 @@ pub struct ReadResourceResult {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use serde_json::json;
 
     use super::*;
@@ -449,13 +451,11 @@ mod tests {
         let str_id =
             parse_message(r#"{"jsonrpc":"2.0","id":"abc","method":"tools/list","params":null}"#)
                 .expect("string id");
-        assert!(matches!(
+        assert_matches!(
             str_id,
-            IncomingMessage::Request(JsonRpcRequest {
-                id: RequestId::String(ref id),
-                ..
-            }) if id == "abc"
-        ));
+            IncomingMessage::Request(JsonRpcRequest { id: RequestId::String(ref id), .. })
+                if id == "abc"
+        );
 
         let notif =
             parse_message(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).expect("n");

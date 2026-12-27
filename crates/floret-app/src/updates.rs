@@ -22,10 +22,10 @@ use crate::{cli, commands, platform_runtime};
 
 /// The first look for a new version waits until the start is long over.
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
-const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const CHECK_INTERVAL: Duration = Duration::from_hours(24);
 /// How often to see whether a check is due. Timers stand still while a computer
 /// sleeps, so one that runs for a whole day could take a week.
-const CHECK_TICK: Duration = Duration::from_secs(60 * 60);
+const CHECK_TICK: Duration = Duration::from_hours(1);
 /// How often to look how far a download is.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -220,7 +220,7 @@ impl Updates {
         };
         let release = release.clone();
         let transfer = Arc::new(Transfer::default());
-        self.status = UpdateStatus::Downloading(release.clone(), transfer.clone());
+        self.status = UpdateStatus::Downloading(release.clone(), Arc::clone(&transfer));
         cx.notify();
         let work = cx
             .background_executor()
@@ -395,6 +395,8 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use gpui_kit::TestAppContext;
 
     use super::testing::{release, set_status};
@@ -431,26 +433,23 @@ mod tests {
             let answer = Ok(release(version));
             status_after(answer, Asked::ByTheClock, UpdateStatus::Unknown, cx)
         };
-        assert!(matches!(status("99.0.0"), UpdateStatus::Available(_)));
-        assert!(matches!(status("0.0.1"), UpdateStatus::UpToDate));
-        assert!(matches!(
-            status(floret_core::VERSION),
-            UpdateStatus::UpToDate
-        ));
+        assert_matches!(status("99.0.0"), UpdateStatus::Available(_));
+        assert_matches!(status("0.0.1"), UpdateStatus::UpToDate);
+        assert_matches!(status(floret_core::VERSION), UpdateStatus::UpToDate);
     }
 
     #[gpui_kit::test]
     fn only_the_user_hears_that_asking_failed(cx: &mut TestAppContext) {
         let _app = TestApp::start(&[], cx);
         let found = || UpdateStatus::Available(release("99.0.0"));
-        assert!(matches!(
+        assert_matches!(
             status_after(Err(unreachable()), Asked::ByTheUser, found(), cx),
             UpdateStatus::Failed(None, _)
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             status_after(Err(unreachable()), Asked::ByTheClock, found(), cx),
             UpdateStatus::Available(_)
-        ));
+        );
     }
 
     #[gpui_kit::test]
@@ -494,20 +493,20 @@ mod tests {
                 })
             })
         };
-        assert!(matches!(
+        assert_matches!(
             status_after(UpdateError::Cancelled),
             UpdateStatus::Available(_)
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             status_after(unreachable()),
             UpdateStatus::Failed(Some(_), _)
-        ));
+        );
 
         let read_only = NotReplaceable::ReadOnly("Program Files".into());
-        assert!(matches!(
+        assert_matches!(
             status_after(read_only.clone().into()),
             UpdateStatus::Available(_)
-        ));
+        );
         cx.update(|cx| {
             let updates = Updates::global(cx).read(cx);
             assert_eq!(updates.obstacle(), Some(&read_only), "update by hand");

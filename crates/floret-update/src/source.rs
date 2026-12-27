@@ -334,7 +334,7 @@ pub(crate) mod testing {
             let folder = "/releases/latest/download";
             self.answers
                 .entry(format!("{folder}/{SIGNATURE_FILE}"))
-                .or_insert(Answer::File(self.key.sign(&text).into_bytes()));
+                .or_insert_with(|| Answer::File(self.key.sign(&text).into_bytes()));
             self.answers
                 .entry(format!("{folder}/{MANIFEST_FILE}"))
                 .or_insert(Answer::File(text));
@@ -345,6 +345,8 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::testing::{Answer, Published, serve};
     use super::*;
 
@@ -413,16 +415,16 @@ mod tests {
     #[test]
     fn a_missing_or_unreachable_release_is_an_error_of_its_own() {
         let empty = Source::at(&serve([].into()), &[], false);
-        assert!(matches!(empty.latest(), Err(UpdateError::NoRelease)));
+        assert_matches!(empty.latest(), Err(UpdateError::NoRelease));
 
         let mut published = Published::new("9.0.0", b"x");
         published
             .answers
             .insert(MANIFEST_PATH.to_owned(), Answer::Status(503));
-        assert!(matches!(
+        assert_matches!(
             published.serve().latest(),
             Err(UpdateError::Download { .. })
-        ));
+        );
 
         // Nobody listens on a port that was just given back.
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -430,7 +432,7 @@ mod tests {
             .expect("address")
             .port();
         let gone = Source::at(&format!("http://127.0.0.1:{port}"), &[], false);
-        assert!(matches!(gone.latest(), Err(UpdateError::Download { .. })));
+        assert_matches!(gone.latest(), Err(UpdateError::Download { .. }));
     }
 
     #[test]
@@ -440,10 +442,7 @@ mod tests {
             MANIFEST_PATH.to_owned(),
             Answer::File(br#"{"schema": 1, "version": "9.0.1", "packages": {}}"#.to_vec()),
         );
-        assert!(matches!(
-            published.serve().latest(),
-            Err(UpdateError::NotSigned)
-        ));
+        assert_matches!(published.serve().latest(), Err(UpdateError::NotSigned));
     }
 
     #[test]
@@ -453,10 +452,10 @@ mod tests {
             MANIFEST_PATH.to_owned(),
             Answer::FileOfUnknownLength(vec![b' '; 70_000]),
         );
-        assert!(matches!(
+        assert_matches!(
             published.serve().latest(),
             Err(UpdateError::Download { .. })
-        ));
+        );
     }
 
     #[test]
@@ -470,10 +469,10 @@ mod tests {
         ] {
             let mut published = Published::new("9.0.0", b"good bytes");
             published.answers.insert(PACKAGE_PATH.to_owned(), answer);
-            assert!(matches!(
+            assert_matches!(
                 downloaded(&published.serve(), &Transfer::default()),
                 Err(UpdateError::Damaged)
-            ));
+            );
         }
     }
 
@@ -484,10 +483,10 @@ mod tests {
             PACKAGE_PATH.to_owned(),
             Answer::CutOff(b"good bytes".to_vec()),
         );
-        assert!(matches!(
+        assert_matches!(
             downloaded(&published.serve(), &Transfer::default()),
             Err(UpdateError::Download { .. })
-        ));
+        );
     }
 
     #[test]
@@ -495,10 +494,7 @@ mod tests {
         let source = Published::new("9.0.0", b"good bytes").serve();
         let transfer = Transfer::default();
         transfer.cancel();
-        assert!(matches!(
-            downloaded(&source, &transfer),
-            Err(UpdateError::Cancelled)
-        ));
+        assert_matches!(downloaded(&source, &transfer), Err(UpdateError::Cancelled));
     }
 
     #[test]
@@ -509,10 +505,10 @@ mod tests {
         let release = source.latest().expect("release");
         assert!(release.is_newer_than_this_copy());
         assert_eq!(release.package, None);
-        assert!(matches!(
+        assert_matches!(
             downloaded(&source, &Transfer::default()),
             Err(UpdateError::NoPackage(_))
-        ));
+        );
     }
 
     #[test]

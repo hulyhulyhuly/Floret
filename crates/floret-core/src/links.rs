@@ -16,10 +16,9 @@ mod text;
 
 use serde::{Deserialize, Serialize};
 
-pub use graph::{FoundNote, LinkDirection, LinkGraph, LinkOrigin, LinkedNote, LinkedPair};
-pub(crate) use text::without_brackets;
-pub use text::{LinkTarget, markdown_link, with_plain_links};
-
+pub use self::graph::{FoundNote, LinkDirection, LinkGraph, LinkOrigin, LinkedNote, LinkedPair};
+pub(crate) use self::text::without_brackets;
+pub use self::text::{LinkTarget, markdown_link, with_plain_links};
 use crate::error::{CoreError, Result};
 use crate::model::{Note, NoteId};
 
@@ -153,9 +152,9 @@ mod tests {
     fn senseless_links_are_refused() {
         let mut note = Note::new("");
         let itself = note.id;
-        assert!(note.link_to(itself, None).is_err());
+        note.link_to(itself, None).unwrap_err();
         for label in ["a\nb".to_owned(), "x".repeat(MAX_LABEL_CHARS + 1)] {
-            assert!(note.link_to(NoteId::new(), Some(&label)).is_err());
+            note.link_to(NoteId::new(), Some(&label)).unwrap_err();
         }
         assert!(note.links.is_empty());
 
@@ -164,7 +163,7 @@ mod tests {
         for _ in 1..MAX_LINKS {
             note.link_to(NoteId::new(), None).expect("room left");
         }
-        assert!(note.link_to(NoteId::new(), None).is_err());
+        note.link_to(NoteId::new(), None).unwrap_err();
         let known = note.links[0].target;
         assert!(note.link_to(known, Some("still")).expect("no new link"));
     }
@@ -176,7 +175,7 @@ mod tests {
             note.link_to(NoteId::new(), None).expect("room left");
         }
         let kept = note.links[3].target;
-        assert!(note.link_to(NoteId::new(), None).is_err());
+        note.link_to(NoteId::new(), None).unwrap_err();
         note.forget_links(|id| id != kept);
         assert_eq!(note.links.len(), 1);
         assert!(note.link_to(NoteId::new(), None).expect("room again"));

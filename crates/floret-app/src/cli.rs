@@ -209,18 +209,20 @@ pub fn help_text() -> String {
     )
 }
 
-#[allow(clippy::print_stdout, reason = "explicitly requested CLI output")]
+#[expect(clippy::print_stdout, reason = "explicitly requested CLI output")]
 pub fn print_stdout(text: &str) {
     println!("{text}");
 }
 
-#[allow(clippy::print_stderr, reason = "CLI usage errors go to stderr")]
+#[expect(clippy::print_stderr, reason = "CLI usage errors go to stderr")]
 pub fn print_stderr(text: &str) {
     eprintln!("{text}");
 }
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     fn parse_strs(args: &[&str]) -> Result<CliAction, CliError> {
@@ -341,10 +343,7 @@ mod tests {
                 ..GuiStart::default()
             }))
         );
-        assert!(matches!(
-            reply_to(parse_strs(&["--quit"])),
-            Ok(Invocation::Quit)
-        ));
+        assert_matches!(reply_to(parse_strs(&["--quit"])), Ok(Invocation::Quit));
     }
 
     #[test]

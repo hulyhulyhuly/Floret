@@ -192,15 +192,14 @@ impl SearchQuery {
                     let note_tags = tags.get_or_insert_with(|| {
                         let root = ast.get_or_insert_with(|| crate::markdown::parse(&note.body));
                         root.as_ref()
-                            .map(|root| extract_tags_from_ast(root, &note.body))
-                            .unwrap_or_default()
+                            .map_or_default(|root| extract_tags_from_ast(root, &note.body))
                     });
                     note_tags.iter().any(|t| t == target)
                 }
                 Predicate::HasTodo | Predicate::HasOpen | Predicate::HasDone => {
                     let summary = *tasks.get_or_insert_with(|| {
                         let root = ast.get_or_insert_with(|| crate::markdown::parse(&note.body));
-                        root.as_ref().map(TaskSummary::from_ast).unwrap_or_default()
+                        root.as_ref().map_or_default(TaskSummary::from_ast)
                     });
                     match clause.predicate {
                         Predicate::HasTodo => summary.has_todo(),
@@ -277,12 +276,7 @@ pub fn toggle_tag_in_query(query: &str, tag: &str) -> String {
 }
 
 fn normalize_tag_lookup(tag: &str) -> String {
-    let trimmed = tag.trim();
-    trimmed
-        .strip_prefix('#')
-        .unwrap_or(trimmed)
-        .trim()
-        .to_lowercase()
+    tag.trim().trim_prefix('#').trim().to_lowercase()
 }
 
 fn format_tag_token(tag: &str) -> String {
@@ -354,8 +348,7 @@ fn walk_inline_for_tags(
             let raw = text
                 .position
                 .as_ref()
-                .map(|p| text_source(source, p.start.offset, p.end.offset))
-                .unwrap_or_default();
+                .map_or_default(|p| text_source(source, p.start.offset, p.end.offset));
             scan_text_for_tags(&text.value, &escaped_hashes(raw), prev_char, seen, out);
         }
         Node::Break(_) => *prev_char = Some('\n'),
@@ -701,8 +694,7 @@ fn block_list_follows(lines: &[&str]) -> bool {
 
 fn push_frontmatter_tag(raw: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
     let unquoted = strip_matching_quotes(raw.trim());
-    let cleaned = unquoted.trim();
-    let cleaned = cleaned.strip_prefix('#').unwrap_or(cleaned).trim();
+    let cleaned = unquoted.trim().trim_prefix('#').trim();
     if !cleaned.is_empty() {
         push_unique_tag(cleaned, seen, out);
     }
@@ -1082,8 +1074,7 @@ fn parse_key_value_predicate(key: &str, val_raw: &str) -> Option<Predicate> {
 
     match key.to_ascii_lowercase().as_str() {
         "tag" => {
-            let trimmed = val.trim();
-            let cleaned = trimmed.strip_prefix('#').unwrap_or(trimmed).trim();
+            let cleaned = val.trim().trim_prefix('#').trim();
             if cleaned.is_empty() {
                 None
             } else {
@@ -1145,7 +1136,7 @@ fn unquote_inline(s: &str) -> String {
             chars.next();
             out.push('"');
         } else if ch == '"' {
-            in_quotes = !in_quotes;
+            in_quotes.toggle();
         } else {
             out.push(ch);
         }

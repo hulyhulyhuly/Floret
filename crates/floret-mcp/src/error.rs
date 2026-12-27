@@ -59,7 +59,7 @@ impl ErrorKind {
 /// A failed operation: a message for people and models, plus details for
 /// programs (the candidates of an ambiguous id, the stored time of a
 /// conflict).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceError {
     pub kind: ErrorKind,
     pub message: String,

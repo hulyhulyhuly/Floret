@@ -22,7 +22,7 @@ pub(crate) fn pointer_listeners<V: 'static>(
     let this = cx.weak_entity();
     canvas(
         |_, _, _| {},
-        move |_, _, window, _| {
+        move |_, (), window, _| {
             window.on_mouse_event({
                 let this = this.clone();
                 move |event: &MouseMoveEvent, phase, window, cx| {

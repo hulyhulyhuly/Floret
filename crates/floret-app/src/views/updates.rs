@@ -263,7 +263,7 @@ mod tests {
             ),
             (UpdateStatus::Ready(release("99.0.0")), "99.0.0"),
             (UpdateStatus::Installing(release("99.0.0")), "99.0.0"),
-            (UpdateStatus::Failed(None, error.clone()), "released"),
+            (UpdateStatus::Failed(None, Arc::clone(&error)), "released"),
             (
                 UpdateStatus::Failed(Some(release("99.0.0")), error),
                 "released",

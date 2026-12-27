@@ -25,14 +25,12 @@ const MACOS_HIG_CONTENT_RATIO: f64 = 824.0 / 1024.0;
 /// `png_bytes` is a full-bleed square icon PNG (e.g. `floret-dark.png` or
 /// `floret-light.png`).
 pub fn set_app_icon(png_bytes: &[u8]) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::set(png_bytes)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = png_bytes;
-        Ok(())
+    cfg_select! {
+        target_os = "macos" => macos::set(png_bytes),
+        _ => {
+            let _ = png_bytes;
+            Ok(())
+        }
     }
 }
 

@@ -1,8 +1,7 @@
 //! The few registry calls Floret needs, behind a key handle that closes itself.
 
 use std::ffi::OsStr;
-use std::io;
-use std::ptr;
+use std::{io, ptr};
 
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, ERROR_UNSUPPORTED_TYPE, WIN32_ERROR,
@@ -21,8 +20,8 @@ fn check(status: WIN32_ERROR) -> io::Result<()> {
         Ok(())
     } else {
         // Registry functions return the error instead of setting the
-        // thread's last error; WIN32_ERROR codes fit in an i32.
-        Err(io::Error::from_raw_os_error(status as i32))
+        // thread's last error.
+        Err(io::Error::from_raw_os_error(status.cast_signed()))
     }
 }
 
@@ -76,7 +75,7 @@ impl RegKey {
         let mut key: HKEY = ptr::null_mut();
         // SAFETY: `root` is a predefined handle; `subkey` is NUL-terminated and
         // outlives the call; `key` is a valid out-pointer.
-        let status = unsafe { RegOpenKeyExW(root, subkey.as_ptr(), 0, access, &mut key) };
+        let status = unsafe { RegOpenKeyExW(root, subkey.as_ptr(), 0, access, &raw mut key) };
         match status {
             ERROR_FILE_NOT_FOUND => Ok(None),
             status => check(status).map(|()| Some(Self(key))),
@@ -99,7 +98,7 @@ impl RegKey {
                 REG_OPTION_NON_VOLATILE,
                 access,
                 ptr::null(),
-                &mut key,
+                &raw mut key,
                 ptr::null_mut(),
             )
         };
@@ -138,7 +137,7 @@ impl RegKey {
     /// `data` includes the terminating NUL, as string values do.
     fn set_wide(&self, name: &str, kind: REG_VALUE_TYPE, data: &[u16]) -> io::Result<()> {
         let name = to_wide(name);
-        let byte_len = u32::try_from(std::mem::size_of_val(data))
+        let byte_len = u32::try_from(size_of_val(data))
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "registry value too large"))?;
         // SAFETY: valid key and NUL-terminated name; `data` is valid for
         // `byte_len` bytes for the duration of the call.
@@ -172,9 +171,9 @@ impl RegKey {
                     self.0,
                     wide_name.as_ptr(),
                     ptr::null(),
-                    &mut kind,
+                    &raw mut kind,
                     data.as_mut_ptr().cast(),
-                    &mut byte_len,
+                    &raw mut byte_len,
                 )
             };
             match status {
@@ -213,7 +212,7 @@ impl RegKey {
                 RRF_RT_REG_BINARY,
                 ptr::null_mut(),
                 buffer.as_mut_ptr().cast(),
-                &mut byte_len,
+                &raw mut byte_len,
             )
         };
         match status {
@@ -289,7 +288,7 @@ mod tests {
         assert_eq!(decode_text(REG_SZ, &[]), text("", false));
 
         assert_eq!(decode_text(REG_SZ, &wide("a\0b\0")), None);
-        assert_eq!(decode_text(REG_SZ, &[0xD800, 0]), None);
+        assert_eq!(decode_text(REG_SZ, &[0xd800, 0]), None);
         assert_eq!(decode_text(REG_BINARY, &wide("a")), None);
     }
 

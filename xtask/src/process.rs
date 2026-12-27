@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use anyhow::{Context as _, bail};
+use anyhow::Context as _;
 
 /// Runs `command` with our output and fails if it does.
 pub fn run(command: &mut Command) -> anyhow::Result<()> {
@@ -10,10 +10,7 @@ pub fn run(command: &mut Command) -> anyhow::Result<()> {
     let status = command
         .status()
         .with_context(|| format!("could not start {name}"))?;
-    if !status.success() {
-        bail!("{name} failed ({status})");
-    }
-    Ok(())
+    status.exit_ok().with_context(|| format!("{name} failed"))
 }
 
 /// Runs `command` and returns what it prints.
@@ -22,14 +19,11 @@ pub fn output(command: &mut Command) -> anyhow::Result<String> {
     let output = command
         .output()
         .with_context(|| format!("could not start {name}"))?;
-    if !output.status.success() {
-        bail!(
-            "{name} failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    output.status.exit_ok().with_context(|| {
+        let errors = String::from_utf8_lossy(&output.stderr);
+        format!("{name} failed: {}", errors.trim())
+    })?;
+    Ok(String::from_utf8_lossy_owned(output.stdout))
 }
 
 /// Whether `command` starts and succeeds; its output is dropped.

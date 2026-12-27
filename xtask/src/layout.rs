@@ -2,6 +2,8 @@
 //!
 //! The app's updater and the release workflow rely on these names.
 
+use std::path::Path;
+
 use anyhow::{Context as _, bail};
 
 /// A platform that Floret is released for.
@@ -128,7 +130,8 @@ pub struct Item {
 
 impl Item {
     pub fn is_executable(&self) -> bool {
-        matches!(self.source, Source::Program(_)) || self.path.ends_with(".sh")
+        let is_script = Path::new(self.path).extension() == Some("sh".as_ref());
+        is_script || matches!(self.source, Source::Program(_))
     }
 }
 
@@ -303,7 +306,7 @@ mod tests {
         for target in Target::ALL {
             assert_eq!(Target::from_triple(target.triple()).unwrap(), target);
         }
-        assert!(Target::from_triple("windows-x64").is_err());
+        Target::from_triple("windows-x64").unwrap_err();
     }
 
     #[test]

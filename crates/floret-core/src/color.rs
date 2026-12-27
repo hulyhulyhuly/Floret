@@ -41,8 +41,7 @@ impl FromStr for Rgb {
     /// Reads `#rrggbb` or `#rgb`. The `#` may be missing: a shell takes the
     /// rest of the line for a comment unless the code is quoted.
     fn from_str(text: &str) -> Result<Self, UnknownColor> {
-        let digits = text.trim();
-        let digits = digits.strip_prefix('#').unwrap_or(digits);
+        let digits = text.trim().trim_prefix('#');
         let unknown = || UnknownColor(text.trim().to_owned());
         if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(unknown());
@@ -52,7 +51,7 @@ impl FromStr for Rgb {
             6 => Ok(Self::from_u32(value)),
             // `#f80` is short for `#ff8800`.
             3 => {
-                let double = |shift: u32| ((value >> shift) & 0xF) as u8 * 0x11;
+                let double = |shift: u32| ((value >> shift) & 0xf) as u8 * 0x11;
                 Ok(Self {
                     red: double(8),
                     green: double(4),
@@ -203,9 +202,9 @@ mod tests {
     #[test]
     fn other_colors_go_by_their_code() {
         let violet = NoteColor::Custom(Rgb {
-            red: 0x7C,
-            green: 0x3A,
-            blue: 0xED,
+            red: 0x7c,
+            green: 0x3a,
+            blue: 0xed,
         });
         for text in ["#7c3aed", "#7C3AED", " #7c3aed ", "7c3aed"] {
             assert_eq!(text.parse(), Ok(violet), "{text}");
@@ -214,7 +213,7 @@ mod tests {
         assert_eq!(violet.name(), None);
         assert_eq!(
             "#f80".parse(),
-            Ok(NoteColor::Custom(Rgb::from_u32(0xFF_88_00)))
+            Ok(NoteColor::Custom(Rgb::from_u32(0xff_88_00)))
         );
         assert_eq!(Rgb::from_u32(0x01_02_03).to_string(), "#010203");
         assert_eq!(Rgb::from_u32(0x01_02_03).to_u32(), 0x01_02_03);
@@ -234,7 +233,7 @@ mod tests {
     #[test]
     fn colors_line_up_in_a_table() {
         assert_eq!(format!("{:<8}|", NoteColor::Teal), "teal    |");
-        let own = NoteColor::Custom(Rgb::from_u32(0x7C_3A_ED));
+        let own = NoteColor::Custom(Rgb::from_u32(0x7c_3a_ed));
         assert_eq!(format!("{own:<8}|"), "#7c3aed |");
     }
 }

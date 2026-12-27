@@ -355,7 +355,7 @@ mod tests {
                 Canvas::default()
             );
         }
-        assert!(Canvas::parse(b"[]").is_err());
+        Canvas::parse(b"[]").unwrap_err();
     }
 
     #[test]

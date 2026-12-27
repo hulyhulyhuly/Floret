@@ -79,8 +79,9 @@ gh variable set MACOS_RUNNER --body macos-15-intel
 gh variable delete MACOS_RUNNER    # back to the usual ones
 ```
 
-This applies to new runs: the checks of pull requests, and the package for macOS. An
-Intel Mac can build that package but not start it, because it is for Apple silicon;
+This applies to new runs: the checks of `main` and of a release, and the package for
+macOS. (Pull requests need no Mac of GitHub's; see
+[Checking on a Mac](ARCHITECTURE.md#checking-on-a-mac).) An Intel Mac can build that package but not start it, because it is for Apple silicon;
 the workflow says so in a warning. So rehearse such a release, and try the package of
 the rehearsal on a Mac with Apple silicon before you set the tag.
 

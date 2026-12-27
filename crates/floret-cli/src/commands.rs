@@ -1,6 +1,7 @@
 //! Command handlers for `floret-cli`.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::io::Read;
 use std::path::Path;
 
@@ -583,10 +584,10 @@ fn cmd_category(cmd: CategoryCommand, ctx: &Context) -> CliResult<Report> {
                     .unwrap_or(8);
                 let mut out = format!("{:width$}  NOTES\n", "CATEGORY");
                 for row in &rows {
-                    out.push_str(&format!("{:width$}  {}\n", row.name, row.note_count));
+                    let _ = writeln!(out, "{:width$}  {}", row.name, row.note_count);
                 }
                 if uncategorized_count > 0 {
-                    out.push_str(&format!("\n({uncategorized_count} uncategorized)\n"));
+                    let _ = writeln!(out, "\n({uncategorized_count} uncategorized)");
                 }
                 out
             };
@@ -856,14 +857,16 @@ fn cmd_link_remove(query: &str, target_query: &str, ctx: &Context) -> CliResult<
     let short_ids = ShortIds::for_notes(&ends.notes);
     let (id, target) = (short_ids.of(ends.id), short_ids.of(ends.target));
     if report.json["linked_in_text"] == true {
-        report.text.push_str(&format!(
-            "the text of {id} links to {target}; only an edit takes that link back\n"
-        ));
+        let _ = writeln!(
+            report.text,
+            "the text of {id} links to {target}; only an edit takes that link back"
+        );
     }
     if resolved(&ends.notes, ends.target)?.is_linked_to(ends.id) {
-        report.text.push_str(&format!(
-            "{target} links to {id}; `link remove {target} {id}` takes that link back\n"
-        ));
+        let _ = writeln!(
+            report.text,
+            "{target} links to {id}; `link remove {target} {id}` takes that link back"
+        );
     }
     Ok(report)
 }
@@ -939,12 +942,11 @@ pub fn unescape_separator(raw: &str) -> String {
                 Some('n') => out.push('\n'),
                 Some('r') => out.push('\r'),
                 Some('t') => out.push('\t'),
-                Some('\\') => out.push('\\'),
+                Some('\\') | None => out.push('\\'),
                 Some(other) => {
                     out.push('\\');
                     out.push(other);
                 }
-                None => out.push('\\'),
             }
         } else {
             out.push(c);

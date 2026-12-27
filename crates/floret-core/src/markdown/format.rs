@@ -86,23 +86,7 @@ fn normalize_selection(text: &str, selection: Range<usize>) -> Range<usize> {
     } else {
         (selection.end, selection.start)
     };
-    floor_char_boundary(text, start)..ceil_char_boundary(text, end)
-}
-
-fn floor_char_boundary(text: &str, index: usize) -> usize {
-    let mut index = index.min(text.len());
-    while !text.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
-}
-
-fn ceil_char_boundary(text: &str, index: usize) -> usize {
-    let mut index = index.min(text.len());
-    while !text.is_char_boundary(index) {
-        index += 1;
-    }
-    index
+    text.floor_char_boundary(start)..text.ceil_char_boundary(end)
 }
 
 /// Shrinks `range` to exclude surrounding whitespace; an all-whitespace range
@@ -1650,7 +1634,7 @@ mod tests {
             .children()
             .into_iter()
             .flatten()
-            .any(|node| matches!(node, markdown::mdast::Node::Table(_)));
+            .any(|node| matches!(node, Node::Table(_)));
         assert!(has_table, "{out:?}");
     }
 

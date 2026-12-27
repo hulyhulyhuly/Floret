@@ -64,20 +64,12 @@ pub enum WatchEvent {
 }
 
 /// Configuration for [`DataDirWatcher`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WatchConfig {
     /// Quiet period after the last relevant filesystem event before emitting
     /// [`WatchEvent::DataChanged`]. Continuing activity cannot postpone it
     /// beyond [`DEFAULT_MAX_WAIT`].
-    pub debounce: Duration,
-}
-
-impl Default for WatchConfig {
-    fn default() -> Self {
-        Self {
-            debounce: DEFAULT_DEBOUNCE,
-        }
-    }
+    pub debounce: Duration = DEFAULT_DEBOUNCE,
 }
 
 /// Internal signal sent to the debounce worker thread.
@@ -413,7 +405,7 @@ fn directory_identity(path: &Path) -> Option<DirIdentity> {
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: the handle is open for the duration of the call and `info` is a
     // valid out-pointer.
-    if unsafe { GetFileInformationByHandle(directory.as_raw_handle(), &mut info) } == 0 {
+    if unsafe { GetFileInformationByHandle(directory.as_raw_handle(), &raw mut info) } == 0 {
         return None;
     }
     (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0).then(|| DirIdentity {
@@ -558,10 +550,10 @@ fn is_tracked_dir(root: &Path, path: &Path) -> bool {
 
 fn is_relevant_event_kind(kind: EventKind) -> bool {
     match kind {
-        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Any => true,
-        EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime)) => false,
-        EventKind::Modify(_) => true,
-        EventKind::Access(_) | EventKind::Other => false,
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime))
+        | EventKind::Access(_)
+        | EventKind::Other => false,
+        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Any => true,
     }
 }
 
@@ -748,10 +740,11 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::*;
     use notify::event::{
         AccessKind, AccessMode, CreateKind, DataChange, Flag, RemoveKind, RenameMode,
     };
+
+    use super::*;
 
     fn spawn_loop(
         debounce: Duration,
@@ -819,7 +812,7 @@ mod tests {
         let candidates = [
             r"C:\Users\Alice\AppData\Roaming\floret\notes\abc.md",
             r"\\?\C:\Users\Alice\AppData\Roaming\floret\notes\abc.md",
-            r"c:/Users/Alice/AppData/Roaming/floret/meta/abc.json",
+            "c:/Users/Alice/AppData/Roaming/floret/meta/abc.json",
             r"C:\Users\Alice\AppData\Roaming\floret\categories.json",
         ];
 

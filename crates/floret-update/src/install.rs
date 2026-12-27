@@ -1,11 +1,10 @@
 //! Finds the installed copy and puts a new version in its place.
 
 use std::ffi::OsString;
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use std::{fs, io};
 
 use semver::Version;
 use tempfile::TempDir;
@@ -26,7 +25,7 @@ const WORK_FOLDER_PREFIX: &str = ".floret-update-";
 
 /// How long the new version may take to print its version. Virus scanners read
 /// a new program before they let it start.
-const TRY_OUT_TIMEOUT: Duration = Duration::from_secs(60);
+const TRY_OUT_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// How the files of Floret are arranged, in a package and where it is installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,7 +359,7 @@ impl PreparedUpdate {
 /// to be installed. `packaging/linux/install.sh` decides what an installation
 /// looks like, and this follows it.
 fn place_in_prefix(file: &Path, prefix: &Path) -> Option<PathBuf> {
-    if file == Path::new("install.sh") {
+    if file == "install.sh" {
         // Installed only as the way to uninstall, but an unpacked package that
         // is used as it is has it at the top.
         let to_uninstall = Path::new("share/doc/floret/install.sh");
@@ -594,6 +593,8 @@ mod windows {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::source::testing::Published;
 
@@ -731,7 +732,7 @@ mod tests {
     #[test]
     fn a_copy_that_cannot_be_replaced_is_noticed_without_a_trace() {
         let folder = tempfile::tempdir().expect("temp dir");
-        let (installation, _, _) = installed_and_released(folder.path());
+        let (installation, ..) = installed_and_released(folder.path());
         assert_eq!(installation.check_replaceable(), Ok(()));
         assert_eq!(leftovers(&installation), 0);
 
@@ -765,8 +766,9 @@ mod tests {
             (Layout::Bundle, "Floret/Contents/MacOS/floret"),
             (Layout::Prefix, "a/floret"),
         ] {
-            assert!(
-                matches!(refused(layout, program), NotReplaceable::UnknownLayout(_)),
+            assert_matches!(
+                refused(layout, program),
+                NotReplaceable::UnknownLayout(_),
                 "{program}"
             );
         }
@@ -816,10 +818,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("temp dir");
         let (installation, source, release) = installed_and_released(folder.path());
         let result = installation.prepare(&source, &release, &Transfer::default());
-        assert!(
-            matches!(result, Err(UpdateError::DoesNotStart(_))),
-            "{result:?}"
-        );
+        assert_matches!(result, Err(UpdateError::DoesNotStart(_)), "{result:?}");
         assert_eq!(leftovers(&installation), 0);
         for file in packaged_files() {
             assert_eq!(read(&folder.path().join(&file)), format!("{file} 1"));
@@ -832,10 +831,10 @@ mod tests {
         let (installation, source, release) = installed_and_released(folder.path());
         let transfer = Transfer::default();
         transfer.cancel();
-        assert!(matches!(
+        assert_matches!(
             installation.prepare(&source, &release, &transfer),
             Err(UpdateError::Cancelled)
-        ));
+        );
         assert_eq!(leftovers(&installation), 0);
     }
 
@@ -877,10 +876,7 @@ mod tests {
         // `c` is replaced by something that is not there.
         let error = swap_all(&swaps_in(folder, &["a", "sub/b", "c"]), &folder.join("old"))
             .expect_err("fails");
-        assert!(
-            matches!(error, UpdateError::Io { action: "move", .. }),
-            "{error}"
-        );
+        assert_matches!(error, UpdateError::Io { action: "move", .. }, "{error}");
         assert_eq!(read(&folder.join("installed/a")), "a 1");
         assert!(!folder.join("installed/sub/b").exists(), "was not there");
         assert_eq!(read(&folder.join("installed/c")), "c 1");
@@ -984,7 +980,7 @@ mod tests {
             fs::set_permissions(&program, executable).expect("permissions");
             try_out(&program, &version)
         };
-        assert!(result("good", "echo floret 9.0.0").is_ok());
+        result("good", "echo floret 9.0.0").expect("it starts");
         for (name, script) in [
             ("other", "echo floret 1.0.0"),
             ("silent", "true"),
@@ -1044,9 +1040,9 @@ mod tests {
             write_files(&folder.join("new"), "3", &["a"]);
             let _lock = lock(&swaps[0].target);
             let error = swap_all(&swaps, &folder.join("old")).expect_err("fails");
-            assert!(
-                matches!(&error, UpdateError::HalfInstalled { old_files, .. }
-                    if *old_files == folder.join("old")),
+            assert_matches!(
+                &error,
+                UpdateError::HalfInstalled { old_files, .. } if *old_files == folder.join("old"),
                 "{error}"
             );
         }

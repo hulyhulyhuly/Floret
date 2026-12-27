@@ -19,8 +19,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub use arrange::{arranged, free_place};
-
+pub use self::arrange::{arranged, free_place};
 use crate::error::{CoreError, Result};
 use crate::model::NoteId;
 use crate::storage::deserialize_leniently;
@@ -269,23 +268,13 @@ impl Frame {
 }
 
 /// Which part of a board is in sight.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Camera {
     /// The point of the board in the upper left corner.
-    pub x: f32,
-    pub y: f32,
-    pub zoom: f32,
-}
-
-impl Default for Camera {
-    fn default() -> Self {
-        Self {
-            x: -40.,
-            y: -40.,
-            zoom: 1.,
-        }
-    }
+    pub x: f32 = -40.,
+    pub y: f32 = -40.,
+    pub zoom: f32 = 1.,
 }
 
 impl Camera {
