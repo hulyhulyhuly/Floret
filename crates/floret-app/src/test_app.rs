@@ -19,8 +19,8 @@ use floret_core::model::{NoteColor, NoteId};
 use floret_core::storage::{AppDirs, DeleteMode, FsNoteStore, NoteStore as _};
 use gpui_kit::base::Root;
 use gpui_kit::{
-    Action, AnyWindowHandle, AppContext as _, Bounds, Entity, Modifiers, Pixels, Point, Render,
-    Size, TestAppContext, VisualTestContext,
+    Action, AnyWindowHandle, AppContext as _, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, Pixels, Point, Render, Size, TestAppContext, VisualTestContext,
 };
 
 use crate::state::{AppState, FloretAppGlobal, open_library};
@@ -183,6 +183,20 @@ pub fn act_and_type(
     cx.run_until_parked();
     cx.simulate_input(window, text);
     cx.run_until_parked();
+}
+
+/// Presses and releases a key. A focused button is only pressed by both, which GPUI's own
+/// `simulate_keystrokes` does not do.
+pub fn press(window: AnyWindowHandle, keystroke: &str, cx: &mut TestAppContext) {
+    let os = cx.read(|cx| cx.platform_info().os);
+    let keystroke = Keystroke::parse_with_os(keystroke, os).expect("a keystroke");
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
 }
 
 /// Gives `window` a size, as the user does by dragging its edge.

@@ -20,26 +20,20 @@ use crate::state::{AppEvent, FloretAppGlobal, TileLayer};
 use crate::text::{AppText, tr, tr_app, tr_fmt};
 use crate::theme::ui_rems;
 use crate::views::history::open_version_history;
+use crate::views::question::Question;
 use crate::views::widgets::{export_file_name, markdown_open_dialog, markdown_save_dialog};
 
 /// Asks for confirmation, then moves the note to the trash.
 pub fn confirm_delete_note(id: NoteId, window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        alert
-            .title(tr(cx, TextKey::DeleteNote))
-            .description(tr(cx, TextKey::DeleteNoteConfirm))
-            .confirm()
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(tr(cx, TextKey::Delete))
-                    .ok_variant(ButtonVariant::Danger)
-                    .cancel_text(tr(cx, TextKey::Cancel)),
-            )
-            .on_ok(move |_, _, cx| {
-                let state = FloretAppGlobal::state(cx);
-                state.update(cx, |state, cx| state.delete_note(id, cx));
-                true
-            })
+    let question = Question {
+        title: tr(cx, TextKey::DeleteNote).into(),
+        description: tr(cx, TextKey::DeleteNoteConfirm).into(),
+        yes: tr(cx, TextKey::Delete),
+        yes_variant: ButtonVariant::Danger,
+    };
+    question.ask(window, cx, move |cx| {
+        let state = FloretAppGlobal::state(cx);
+        state.update(cx, |state, cx| state.delete_note(id, cx));
     });
 }
 
@@ -349,27 +343,15 @@ pub fn prompt_rename_category(old: String, window: &mut Window, cx: &mut App) {
 /// Asks for confirmation, then deletes the category (its notes become
 /// uncategorized).
 pub fn confirm_delete_category(name: String, window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let name = name.clone();
-        alert
-            .title(tr(cx, TextKey::DeleteCategory))
-            .description(tr_fmt(
-                cx,
-                TextKey::DeleteCategoryConfirm,
-                &[("name", &name)],
-            ))
-            .confirm()
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(tr(cx, TextKey::Delete))
-                    .ok_variant(ButtonVariant::Danger)
-                    .cancel_text(tr(cx, TextKey::Cancel)),
-            )
-            .on_ok(move |_, _, cx| {
-                let state = FloretAppGlobal::state(cx);
-                state.update(cx, |state, cx| state.delete_category(&name, cx));
-                true
-            })
+    let question = Question {
+        title: tr(cx, TextKey::DeleteCategory).into(),
+        description: tr_fmt(cx, TextKey::DeleteCategoryConfirm, &[("name", &name)]).into(),
+        yes: tr(cx, TextKey::Delete),
+        yes_variant: ButtonVariant::Danger,
+    };
+    question.ask(window, cx, move |cx| {
+        let state = FloretAppGlobal::state(cx);
+        state.update(cx, |state, cx| state.delete_category(&name, cx));
     });
 }
 

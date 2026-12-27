@@ -15,6 +15,7 @@ pub mod main_window;
 pub mod note_actions;
 pub mod notepad;
 pub mod preview;
+pub(crate) mod question;
 pub mod settings;
 pub mod shortcuts;
 pub mod tile;
