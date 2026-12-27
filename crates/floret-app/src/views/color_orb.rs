@@ -28,6 +28,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, point, px,
 };
 
+use crate::actions::ShortcutId;
 use crate::text::tr;
 use crate::theme::{note_palette_for, ui_rems};
 use crate::views::color_palette::{
@@ -276,11 +277,13 @@ impl ColorOrb {
     }
 }
 
-/// The `current` color of `target` as a dot that opens into a palette on `side`;
-/// belongs inside [`title_bar_controls`](super::widgets::title_bar_controls).
+/// The `current` color of `target` as a dot that opens into a palette on `side`, where
+/// `keys` pick a color; belongs inside
+/// [`title_bar_controls`](super::widgets::title_bar_controls).
 pub(crate) fn color_orb(
     target: ColorTarget,
     current: NoteColor,
+    keys: ShortcutId,
     side: PaletteSide,
     window: &mut Window,
     cx: &mut App,
@@ -368,10 +371,11 @@ pub(crate) fn color_orb(
 
     let swatches = |diameter: f32| {
         let orb = orb.downgrade();
-        Swatches::new(target, current, diameter, move |choice, window, cx| {
+        Swatches::new(current, diameter, move |choice, window, cx| {
             target.choose(choice, window, cx);
             orb.update(cx, |orb, cx| orb.on_chosen(choice, cx)).ok();
         })
+        .with_keys(keys)
     };
     let palette = match side {
         PaletteSide::Below => {

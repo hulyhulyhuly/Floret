@@ -1,11 +1,11 @@
 //! Application actions, their key contexts and the in-app shortcut table.
 //!
-//! [`SHORTCUTS`] is the single source of truth for in-app keyboard
-//! shortcuts: [`register_keybindings`] binds every row, and the Settings
-//! cheat sheet and the toolbar tooltips read the same rows, so what Floret
-//! shows can never drift from what it binds.
+//! [`SHORTCUTS`] lists the commands that a key can run in Floret's windows, and
+//! the keys that they have by default. The user can choose others in the settings;
+//! [`crate::keymap`] binds what comes out, and whatever Floret shows about keys
+//! is read from there, so it can never drift from what is bound.
 //!
-//! Bindings use GPUI's `secondary-` modifier (⌘ on macOS, Ctrl elsewhere) so
+//! The keys use GPUI's `secondary-` modifier (⌘ on macOS, Ctrl elsewhere) so
 //! one table serves every platform. Each row is scoped by a [`Scope`], i.e. a
 //! key context:
 //!
@@ -27,17 +27,15 @@
 //! only keys `Input` passes on (`escape` with nothing to dismiss,
 //! `secondary-enter`) reach the host contexts. Bindings *without* a context
 //! count as the deepest of all, so app-wide keys must not be reused anywhere.
-//! The tests at the bottom pin these rules down for every desktop OS.
-
-use std::rc::Rc;
+//! [`Scope::overlaps`] has these rules for the keys that users choose, and the tests
+//! at the bottom hold the default keys to them on every desktop OS.
 
 use floret_core::boards::CardSide;
 use floret_core::i18n::TextKey;
 use floret_core::markdown::FormatAction;
 use floret_core::model::NoteColor;
-use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, SharedString};
+use gpui_kit::{Action, App};
 
-use crate::keycaps;
 use crate::text::{AppText, tr, tr_app};
 
 gpui_kit::actions!(
@@ -206,6 +204,31 @@ impl Scope {
         }
     }
 
+    /// Whether a key can be pressed in both at once, so that it can only do one thing in them.
+    pub const fn overlaps(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::App, _)
+                | (_, Self::App)
+                | (Self::Main, Self::Main | Self::Editor | Self::Board)
+                // A tile shows its note in one of two ways, and an editor is only in the other.
+                | (Self::Tile, Self::Tile | Self::TileView | Self::Editor)
+                | (Self::TileView, Self::TileView | Self::Tile)
+                | (Self::QuickNote, Self::QuickNote | Self::Editor)
+                | (
+                    Self::Editor,
+                    Self::Editor | Self::Main | Self::Tile | Self::QuickNote
+                )
+                // The note that is edited is beside the board, not on it.
+                | (Self::Board, Self::Board | Self::Main)
+        )
+    }
+
+    /// Whether there are text fields, which need the keys that type.
+    pub const fn has_text_fields(self) -> bool {
+        !matches!(self, Self::TileView | Self::Board)
+    }
+
     pub const fn group(self) -> ShortcutGroup {
         match self {
             Self::App => ShortcutGroup::Application,
@@ -218,7 +241,7 @@ impl Scope {
     }
 }
 
-/// A heading of the shortcut cheat sheet.
+/// A heading in the list of shortcuts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShortcutGroup {
     Application,
@@ -230,7 +253,7 @@ pub enum ShortcutGroup {
 }
 
 impl ShortcutGroup {
-    /// Cheat-sheet order.
+    /// In the order of the list.
     pub const ALL: [Self; 6] = [
         Self::Application,
         Self::MainWindow,
@@ -252,7 +275,7 @@ impl ShortcutGroup {
     }
 }
 
-/// What the cheat sheet calls a shortcut.
+/// What the list of shortcuts calls a command.
 #[derive(Clone, Copy, Debug)]
 pub enum ShortcutLabel {
     /// A string of the core catalog.
@@ -272,18 +295,18 @@ impl ShortcutLabel {
 
 /// One row of [`SHORTCUTS`].
 pub struct Shortcut {
+    /// Where the command is listed, and where its keys work.
     pub scope: Scope,
+    /// Another place where they do.
+    also_in: Option<Scope>,
     pub label: ShortcutLabel,
     /// GPUI keystrokes (single strokes). Alternatives for one action, or
     /// with [`Shortcut::series`] one per action of a numbered series. The
     /// first one is what tooltips show.
-    pub keys: &'static [&'static str],
-    /// Builds the action bound to `keys[index]`.
+    pub default_keys: &'static [&'static str],
+    /// Builds the action of the key at `index`.
     action: fn(usize) -> Box<dyn Action>,
-    /// Bound but left out of the cheat sheet, e.g. a fallback for a key the
-    /// editor already lists.
-    pub listed: bool,
-    /// Key `n` triggers item `n` of a series; the cheat sheet shows a range.
+    /// Key `n` triggers item `n` of a series, and all of them have the same modifiers.
     pub series: bool,
     /// Does nothing unless there are boards; see
     /// [`AppConfig::board_view`](floret_core::config::AppConfig::board_view).
@@ -294,22 +317,22 @@ impl Shortcut {
     const fn new(
         scope: Scope,
         label: ShortcutLabel,
-        keys: &'static [&'static str],
+        default_keys: &'static [&'static str],
         action: fn(usize) -> Box<dyn Action>,
     ) -> Self {
         Self {
             scope,
+            also_in: None,
             label,
-            keys,
+            default_keys,
             action,
-            listed: true,
             series: false,
             needs_boards: matches!(scope, Scope::Board),
         }
     }
 
-    const fn unlisted(mut self) -> Self {
-        self.listed = false;
+    const fn also_in(mut self, scope: Scope) -> Self {
+        self.also_in = Some(scope);
         self
     }
 
@@ -323,12 +346,23 @@ impl Shortcut {
         self
     }
 
-    /// Whether the cheat sheet has it.
-    pub fn is_listed(&self, has_boards: bool) -> bool {
-        self.listed && (has_boards || !self.needs_boards)
+    /// Whether there is any use for it.
+    pub const fn is_available(&self, has_boards: bool) -> bool {
+        has_boards || !self.needs_boards
     }
 
-    /// The action bound to `keys[index]`.
+    /// Where its keys work.
+    pub fn scopes(&self) -> impl Iterator<Item = Scope> + use<> {
+        std::iter::once(self.scope).chain(self.also_in)
+    }
+
+    /// Whether a key can only be for one of the two, see [`Scope::overlaps`].
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.scopes()
+            .any(|scope| other.scopes().any(|other| scope.overlaps(other)))
+    }
+
+    /// The action of the key at `index`.
     pub fn action(&self, index: usize) -> Box<dyn Action> {
         (self.action)(index)
     }
@@ -372,22 +406,28 @@ const ARROWS: [CardSide; 4] = [
 /// indexes its own row.
 macro_rules! shortcut_table {
     ($($id:ident => $row:expr,)+) => {
-        /// Names a row of [`SHORTCUTS`], e.g. for a tooltip that shows the key.
-        #[allow(
-            dead_code,
-            reason = "every row of SHORTCUTS gets an id so indices stay aligned, even rows without a button tooltip"
-        )]
+        /// A command that a key can run in Floret's windows; names a row of [`SHORTCUTS`].
+        ///
+        /// The settings file has the names as they are here. A command that is renamed
+        /// would lose the keys that users have chosen for it.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum ShortcutId {
             $($id,)+
         }
 
         impl ShortcutId {
-            #[cfg(test)]
             pub const ALL: &'static [Self] = &[$(Self::$id,)+];
+
+            /// What the settings file calls it.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$id => stringify!($id),)+
+                }
+            }
         }
 
-        /// Every in-app keyboard shortcut, in cheat-sheet order.
+        /// Every command that a key can run in Floret's windows, in the order of the list
+        /// in the settings.
         pub const SHORTCUTS: &[Shortcut] = &[$($row,)+];
     };
 }
@@ -416,7 +456,6 @@ shortcut_table! {
     Quit => Shortcut::new(Scope::App, Core(TextKey::TrayQuit), &["secondary-q"], unit::<Quit>),
 
     // Main window.
-    MainSave => Shortcut::new(Scope::Main, Local(AppText::Save), &["secondary-s"], unit::<SaveNote>).unlisted(),
     MainCommandPalette => Shortcut::new(Scope::Main, Local(AppText::CommandPalette), &["secondary-j"], unit::<OpenCommandPalette>),
     MainEditMode => Shortcut::new(Scope::Main, Core(TextKey::ModeEdit), &["secondary-1"], unit::<SetEditMode>),
     MainSplitMode => Shortcut::new(Scope::Main, Core(TextKey::ModeSplit), &["secondary-2"], unit::<SetSplitMode>),
@@ -471,7 +510,8 @@ shortcut_table! {
     QuickNoteColor => Shortcut::new(Scope::QuickNote, Local(AppText::NoteColorSeries), COLOR_KEYS, set_color).series(),
 
     // Markdown editor, wherever it is hosted.
-    EditorSave => Shortcut::new(Scope::Editor, Local(AppText::Save), &["secondary-s"], unit::<SaveNote>),
+    // Also while the focus is on the list of notes.
+    EditorSave => Shortcut::new(Scope::Editor, Local(AppText::Save), &["secondary-s"], unit::<SaveNote>).also_in(Scope::Main),
     Bold => Shortcut::new(Scope::Editor, Core(TextKey::FormatBold), &["secondary-b"], |_| Box::new(ApplyFormat(FormatAction::Bold))),
     Italic => Shortcut::new(Scope::Editor, Core(TextKey::FormatItalic), &["secondary-i"], |_| Box::new(ApplyFormat(FormatAction::Italic))),
     Strikethrough => Shortcut::new(Scope::Editor, Core(TextKey::FormatStrikethrough), &["secondary-shift-x"], |_| Box::new(ApplyFormat(FormatAction::Strikethrough))),
@@ -491,8 +531,8 @@ shortcut_table! {
     BoardAdd => Shortcut::new(Scope::Board, Local(AppText::AddNotesToBoard), &["a"], unit::<AddNotesToBoard>),
     BoardNext => Shortcut::new(Scope::Board, Local(AppText::NextCard), &["tab"], unit::<SelectNextCard>),
     BoardPrevious => Shortcut::new(Scope::Board, Local(AppText::PreviousCard), &["shift-tab"], unit::<SelectPreviousCard>),
-    BoardMove => Shortcut::new(Scope::Board, Local(AppText::MoveCards), ARROW_KEYS, |index| Box::new(MoveSelection { towards: ARROWS[index], is_far: false })),
-    BoardMoveFar => Shortcut::new(Scope::Board, Local(AppText::MoveCardsFar), FAR_ARROW_KEYS, |index| Box::new(MoveSelection { towards: ARROWS[index], is_far: true })),
+    BoardMove => Shortcut::new(Scope::Board, Local(AppText::MoveCards), ARROW_KEYS, |index| Box::new(MoveSelection { towards: ARROWS[index], is_far: false })).series(),
+    BoardMoveFar => Shortcut::new(Scope::Board, Local(AppText::MoveCardsFar), FAR_ARROW_KEYS, |index| Box::new(MoveSelection { towards: ARROWS[index], is_far: true })).series(),
     BoardFrame => Shortcut::new(Scope::Board, Local(AppText::FrameSelection), &["f"], unit::<FrameSelection>),
     BoardRemove => Shortcut::new(Scope::Board, Local(AppText::RemoveFromBoard), &["delete", "backspace"], unit::<RemoveSelection>),
     BoardSelectAll => Shortcut::new(Scope::Board, Local(AppText::SelectAllCards), &["secondary-a"], unit::<SelectAll>),
@@ -509,54 +549,10 @@ impl ShortcutId {
     pub fn shortcut(self) -> &'static Shortcut {
         &SHORTCUTS[self as usize]
     }
-
-    /// `label (key)` for a tooltip, the key in the host OS's notation.
-    pub fn hint(self, label: &str, cx: &App) -> SharedString {
-        keycaps::with_shortcut(label, self.shortcut().keys[0], keycaps::host_os(cx)).into()
-    }
-}
-
-/// `label (key)` for the color at `index` of the palette, like
-/// [`ShortcutId::hint`], or just the label if it has no key. The keys are the
-/// same in every window that shows a note, and color that note.
-pub fn color_hint(index: usize, label: &str, cx: &App) -> SharedString {
-    match COLOR_KEYS.get(index) {
-        Some(keys) => keycaps::with_shortcut(label, keys, keycaps::host_os(cx)).into(),
-        None => label.to_owned().into(),
-    }
-}
-
-/// Registers every row of [`SHORTCUTS`] with the application.
-///
-/// GPUI 0.3's `KeyBinding::new` only accepts explicit modifiers and panics on
-/// `secondary-`; `KeyBinding::load` resolves the alias for the host OS.
-pub fn register_keybindings(cx: &mut App) {
-    let mut bindings = Vec::new();
-    for shortcut in SHORTCUTS {
-        let context = shortcut.scope.context();
-        let predicate = match context.map(KeyBindingContextPredicate::parse) {
-            None => None,
-            Some(Ok(predicate)) => Some(Rc::new(predicate)),
-            Some(Err(error)) => {
-                tracing::error!(?context, %error, "invalid key context");
-                continue;
-            }
-        };
-        for (index, keys) in shortcut.keys.iter().enumerate() {
-            let action = shortcut.action(index);
-            match KeyBinding::load(keys, action, predicate.clone(), false, None, cx) {
-                Ok(binding) => bindings.push(binding),
-                Err(error) => tracing::error!(keys, ?error, "invalid key binding"),
-            }
-        }
-    }
-    cx.bind_keys(bindings);
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use gpui_kit::{Keystroke, Modifiers, OperatingSystem};
 
     use super::*;
@@ -576,267 +572,111 @@ mod tests {
         (keystroke.modifiers, keystroke.key)
     }
 
-    /// Every binding resolved for `os`: (scope, chord, action name, source).
-    fn bindings(os: OperatingSystem) -> Vec<(Scope, Chord, &'static str, &'static str)> {
-        SHORTCUTS
-            .iter()
-            .flat_map(|shortcut| {
-                shortcut.keys.iter().enumerate().map(move |(index, keys)| {
-                    (
-                        shortcut.scope,
-                        chord(keys, os),
-                        shortcut.action(index).name(),
-                        *keys,
-                    )
-                })
-            })
-            .collect()
-    }
-
-    // Keys gpui-component binds in the `Input` context (gpui-base 1.1,
-    // `input/base/state.rs`). `Input` sits below every Floret context, so a
-    // Floret binding on one of these never fires while a text field has
-    // focus, and an app-wide one (no context, hence deepest) would break it.
-    const INPUT_KEYS: &[&str] = &[
-        "backspace",
-        "shift-backspace",
-        "delete",
-        "shift-delete",
-        "enter",
-        "shift-enter",
-        "secondary-enter",
-        "escape",
-        "up",
-        "down",
-        "left",
-        "right",
-        "pageup",
-        "pagedown",
-        "tab",
-        "shift-tab",
-        "shift-left",
-        "shift-right",
-        "shift-up",
-        "shift-down",
-        "home",
-        "end",
-        "shift-home",
-        "shift-end",
-    ];
-    const INPUT_KEYS_MAC: &[&str] = &[
-        "ctrl-h",
-        "ctrl-backspace",
-        "cmd-backspace",
-        "ctrl-k",
-        "cmd-delete",
-        "alt-backspace",
-        "alt-delete",
-        "ctrl-b",
-        "ctrl-f",
-        "cmd-]",
-        "cmd-[",
-        "cmd-alt-up",
-        "cmd-alt-down",
-        "ctrl-shift-a",
-        "ctrl-shift-e",
-        "shift-cmd-left",
-        "shift-cmd-right",
-        "alt-shift-left",
-        "alt-shift-right",
-        "ctrl-cmd-space",
-        "cmd-a",
-        "cmd-c",
-        "cmd-x",
-        "cmd-v",
-        "ctrl-a",
-        "cmd-left",
-        "ctrl-e",
-        "cmd-right",
-        "cmd-z",
-        "cmd-shift-z",
-        "cmd-up",
-        "cmd-down",
-        "alt-left",
-        "alt-right",
-        "cmd-shift-up",
-        "cmd-shift-down",
-        "cmd-.",
-        "cmd-f",
-        "cmd-shift-f",
-    ];
-    const INPUT_KEYS_NOT_MAC: &[&str] = &[
-        "ctrl-backspace",
-        "ctrl-delete",
-        "ctrl-]",
-        "ctrl-[",
-        "ctrl-home",
-        "ctrl-end",
-        "ctrl-shift-home",
-        "ctrl-shift-end",
-        "ctrl-shift-left",
-        "ctrl-shift-right",
-        "ctrl-a",
-        "ctrl-c",
-        "ctrl-x",
-        "ctrl-v",
-        "ctrl-left",
-        "ctrl-right",
-        "ctrl-z",
-        "ctrl-y",
-        "ctrl-.",
-        "ctrl-f",
-        "ctrl-h",
-        "ctrl-insert",
-        "shift-insert",
-    ];
-    const INPUT_KEYS_WINDOWS: &[&str] = &[
-        "shift-alt-left",
-        "shift-alt-right",
-        "ctrl-alt-up",
-        "ctrl-alt-down",
-    ];
-    const INPUT_KEYS_LINUX: &[&str] = &[
-        "alt-shift-left",
-        "alt-shift-right",
-        "shift-alt-up",
-        "shift-alt-down",
-    ];
-
-    fn input_chords(os: OperatingSystem) -> Vec<Chord> {
-        let per_os: &[&[&str]] = match os {
-            OperatingSystem::Mac => &[INPUT_KEYS, INPUT_KEYS_MAC],
-            OperatingSystem::Windows => &[INPUT_KEYS, INPUT_KEYS_NOT_MAC, INPUT_KEYS_WINDOWS],
-            _ => &[INPUT_KEYS, INPUT_KEYS_NOT_MAC, INPUT_KEYS_LINUX],
-        };
-        per_os
-            .iter()
-            .flat_map(|keys| keys.iter())
-            .map(|keys| chord(keys, os))
-            .collect()
-    }
-
     #[test]
-    fn every_binding_is_one_keystroke_that_parses_on_every_desktop_os() {
+    fn every_key_is_one_keystroke_that_parses_on_every_desktop_os() {
         for shortcut in SHORTCUTS {
-            assert!(!shortcut.keys.is_empty());
-            for keys in shortcut.keys {
+            assert!(!shortcut.default_keys.is_empty());
+            for keys in shortcut.default_keys {
                 assert_eq!(keys.split_whitespace().count(), 1, "{keys}");
                 for os in DESKTOP_OSES {
                     chord(keys, os);
                 }
             }
-            if let Some(context) = shortcut.scope.context() {
-                assert!(
-                    KeyBindingContextPredicate::parse(context).is_ok(),
-                    "{context}"
-                );
-            }
         }
     }
 
     #[test]
-    fn keys_are_unique_within_each_context() {
+    fn a_default_key_does_one_thing_wherever_it_works() {
+        // Of two equal keys one would never be heard of: without a context they come before
+        // all others, the editor before the window around it, and those of a tile are on
+        // the same element, where only the order of registration decides.
+        let is_shared = |keys: &str, a: ShortcutId, b: ShortcutId| {
+            // The board lets go of its selection first.
+            keys == "escape" && (a, b) == (ShortcutId::MainCloseBeside, ShortcutId::BoardClear)
+        };
         for os in DESKTOP_OSES {
-            let mut seen = HashMap::new();
-            for (scope, chord, _, keys) in bindings(os) {
-                if let Some(previous) = seen.insert((scope, chord), keys) {
-                    panic!("{keys} and {previous} collide in {scope:?} on {os:?}");
+            for (index, a) in ShortcutId::ALL.iter().enumerate() {
+                let keys = a.shortcut().default_keys;
+                let chords: Vec<Chord> = keys.iter().map(|keys| chord(keys, os)).collect();
+                for (n, chord) in chords.iter().enumerate() {
+                    assert!(!chords[..n].contains(chord), "{a:?} twice on {os:?}");
+                }
+                for b in &ShortcutId::ALL[index + 1..] {
+                    if !a.shortcut().overlaps(b.shortcut()) {
+                        continue;
+                    }
+                    for keys in b.shortcut().default_keys {
+                        assert!(
+                            !chords.contains(&chord(keys, os)) || is_shared(keys, *a, *b),
+                            "{keys} is for {a:?} and {b:?} on {os:?}"
+                        );
+                    }
                 }
             }
         }
     }
 
     #[test]
-    fn app_wide_keys_are_not_reused_in_any_context() {
-        // Context-free bindings outrank every context in GPUI, so a reused
-        // key would silently shadow the context binding.
-        for os in DESKTOP_OSES {
-            let all = bindings(os);
-            for (_, app_chord, _, app_keys) in all.iter().filter(|b| b.0 == Scope::App) {
-                for (scope, chord, _, keys) in all.iter().filter(|b| b.0 != Scope::App) {
-                    assert!(
-                        chord != app_chord,
-                        "app-wide {app_keys} shadows {keys} in {scope:?} on {os:?}"
-                    );
-                }
+    fn scopes_that_overlap_do_so_both_ways() {
+        const SCOPES: [Scope; 7] = [
+            Scope::App,
+            Scope::Main,
+            Scope::Tile,
+            Scope::TileView,
+            Scope::QuickNote,
+            Scope::Editor,
+            Scope::Board,
+        ];
+        for a in SCOPES {
+            assert!(a.overlaps(a) && a.overlaps(Scope::App), "{a:?}");
+            for b in SCOPES {
+                assert_eq!(a.overlaps(b), b.overlaps(a), "{a:?} and {b:?}");
             }
         }
+        assert!(!Scope::Main.overlaps(Scope::Tile) && !Scope::Editor.overlaps(Scope::Board));
     }
 
     #[test]
-    fn tile_view_keys_do_not_overlap_tile_keys() {
-        // Both contexts sit on the same element; an overlap would be decided
-        // by registration order alone.
-        for os in DESKTOP_OSES {
-            let all = bindings(os);
-            for (_, view_chord, _, view_keys) in all.iter().filter(|b| b.0 == Scope::TileView) {
-                for (_, chord, _, keys) in all.iter().filter(|b| b.0 == Scope::Tile) {
-                    assert!(chord != view_chord, "{view_keys} vs {keys} on {os:?}");
-                }
-            }
-        }
+    fn commands_keep_their_names_in_the_settings_file() {
+        // Add new ones; whatever is here stays, or the keys that users chose for that
+        // command are lost.
+        const NAMES: &str = "
+            NewNote QuickNote Settings ShortcutsReference About ZoomIn ZoomOut ZoomReset Quit
+            MainCommandPalette MainEditMode MainSplitMode MainPreviewMode MainBoard MainSearch
+            MainPreviousNote MainNextNote MainEditTitle MainSidebar MainPin MainTile MainCopy
+            MainLink MainColor MainImport MainExport MainDelete MainClose MainCloseBeside
+            TileEdit TileToggleEdit TileStopEditing TileOpenMain TileShade TileOnTop TileDesktop
+            TileMoreOpaque TileLessOpaque TileMarkdown TileCopy TileLink TileColor TileDelete
+            TileClose TileJoin TileDetach TileLayout TileNext TilePrevious TileMoveBackward
+            TileMoveForward TileCloseAll
+            QuickNoteClose QuickNoteTile QuickNoteOpenMain QuickNoteCopy QuickNoteColor
+            EditorSave Bold Italic Strikethrough InlineCode Link Heading BulletList OrderedList
+            TaskList Blockquote CodeBlock InsertImage PasteImage
+            BoardOpen BoardAdd BoardNext BoardPrevious BoardMove BoardMoveFar BoardFrame
+            BoardRemove BoardSelectAll BoardClear BoardUndo BoardRedo BoardMagnify BoardShrink
+            BoardNaturalSize BoardFit";
+        let mut expected: Vec<&str> = NAMES.split_whitespace().collect();
+        let mut names: Vec<&str> = ShortcutId::ALL.iter().map(|id| id.name()).collect();
+        expected.sort_unstable();
+        names.sort_unstable();
+        assert_eq!(names, expected);
     }
 
     #[test]
-    fn host_keys_do_not_conflict_with_the_editor_they_host() {
-        // The editor sits inside the main window, tiles and quick notes; a
-        // shared key must mean the same action in both.
-        for os in DESKTOP_OSES {
-            let all = bindings(os);
-            let editor: HashMap<&Chord, &str> = all
-                .iter()
-                .filter(|b| b.0 == Scope::Editor)
-                .map(|(_, chord, action, _)| (chord, *action))
-                .collect();
-            for (scope, chord, action, keys) in all.iter().filter(|b| {
-                matches!(
-                    b.0,
-                    Scope::Main | Scope::Tile | Scope::TileView | Scope::QuickNote
-                )
-            }) {
-                if let Some(editor_action) = editor.get(chord) {
-                    assert_eq!(
-                        action, editor_action,
-                        "{keys} in {scope:?} on {os:?} is shadowed by the editor"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn text_input_keys_keep_working() {
-        // Keys `Input` hands on to its parents may be reused on purpose.
-        const PROPAGATED_BY_INPUT: [&str; 2] = ["escape", "secondary-enter"];
-        for os in DESKTOP_OSES {
-            let input = input_chords(os);
-            for (scope, chord, _, keys) in bindings(os) {
-                // Neither a tile in view mode nor a board has a text field to break.
-                let exempt = matches!(scope, Scope::TileView | Scope::Board)
-                    || (scope != Scope::App && PROPAGATED_BY_INPUT.contains(&keys))
-                    // Find-in-note while typing, the sidebar search otherwise.
-                    || (scope == Scope::Main && keys == "secondary-f");
-                if !exempt {
-                    assert!(
-                        !input.contains(&chord),
-                        "{keys} in {scope:?} collides with text input on {os:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn series_bind_one_distinct_action_per_key() {
-        for shortcut in SHORTCUTS.iter().filter(|s| s.series) {
-            let actions: Vec<_> = (0..shortcut.keys.len())
+    fn only_the_keys_of_a_series_have_an_action_each() {
+        for shortcut in SHORTCUTS {
+            let actions: Vec<_> = (0..shortcut.default_keys.len())
                 .map(|i| shortcut.action(i))
                 .collect();
             for (i, a) in actions.iter().enumerate() {
                 for b in &actions[i + 1..] {
-                    assert!(!a.partial_eq(b.as_ref()), "{a:?}");
+                    assert_eq!(a.partial_eq(b.as_ref()), !shortcut.series, "{a:?}");
                 }
             }
+            let keys = shortcut.default_keys.iter();
+            let mut modifiers = keys.map(|key| chord(key, OperatingSystem::Mac).0);
+            let first = modifiers.next();
+            assert!(!shortcut.series || modifiers.all(|other| Some(other) == first));
         }
         assert!(
             set_color(0).partial_eq(&SetNoteColor(NoteColor::PRESETS[0])),
@@ -851,16 +691,16 @@ mod tests {
         assert_eq!(ShortcutId::Bold.shortcut().scope, Scope::Editor);
         for group in ShortcutGroup::ALL {
             let mut rows = SHORTCUTS.iter().filter(|s| s.scope.group() == group);
-            assert!(rows.any(|s| s.is_listed(true)), "{group:?}");
+            assert!(rows.next().is_some(), "{group:?}");
         }
     }
 
     #[test]
-    fn keys_for_boards_are_not_listed_without_them() {
-        let is_listed = |id: ShortcutId| id.shortcut().is_listed(false);
-        assert!(!is_listed(ShortcutId::BoardUndo) && !is_listed(ShortcutId::MainBoard));
-        assert!(is_listed(ShortcutId::MainSearch) && !is_listed(ShortcutId::MainSave));
-        assert!(ShortcutId::BoardUndo.shortcut().is_listed(true));
+    fn commands_for_boards_need_boards() {
+        let is_available = |id: ShortcutId| id.shortcut().is_available(false);
+        assert!(!is_available(ShortcutId::BoardUndo) && !is_available(ShortcutId::MainBoard));
+        assert!(is_available(ShortcutId::MainSearch));
+        assert!(ShortcutId::BoardUndo.shortcut().is_available(true));
     }
 
     #[test]
@@ -871,7 +711,7 @@ mod tests {
                 .filter(|shortcut| shortcut.scope == Scope::App)
                 .flat_map(|shortcut| {
                     shortcut
-                        .keys
+                        .default_keys
                         .iter()
                         .enumerate()
                         .filter(|(index, _)| shortcut.action(*index).name() == name)
@@ -887,7 +727,7 @@ mod tests {
     #[test]
     fn bound_actions_live_in_the_floret_namespace() {
         for shortcut in SHORTCUTS {
-            for index in 0..shortcut.keys.len() {
+            for index in 0..shortcut.default_keys.len() {
                 let name = shortcut.action(index).name();
                 assert!(name.starts_with("floret::"), "{name}");
             }

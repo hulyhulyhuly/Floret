@@ -451,18 +451,14 @@ impl ColorEditor {
         let kept = self.app.read(cx).config().own_colors.clone();
         let is_kept = kept.contains(&current);
         let editor = cx.entity().downgrade();
-        let swatches = Swatches::new(
-            self.target,
-            NoteColor::Custom(current),
-            14.,
-            move |choice, window, cx| {
-                if let Choice::Color(NoteColor::Custom(color)) = choice {
-                    editor
-                        .update(cx, |this, cx| this.take(color, window, cx))
-                        .ok();
-                }
-            },
-        );
+        let current_color = NoteColor::Custom(current);
+        let swatches = Swatches::new(current_color, 14., move |choice, window, cx| {
+            if let Choice::Color(NoteColor::Custom(color)) = choice {
+                editor
+                    .update(cx, |this, cx| this.take(color, window, cx))
+                    .ok();
+            }
+        });
         let muted = cx.theme().muted_foreground;
         v_flex()
             .gap_1()

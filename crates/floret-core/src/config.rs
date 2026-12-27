@@ -139,6 +139,18 @@ impl HotkeyConfig {
     }
 }
 
+/// The keys the user gave one of the commands inside Floret's windows.
+///
+/// Only the app knows the commands and what is a key, so it checks both; an entry
+/// that it does not understand, such as one from a newer version, does nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutKeys {
+    pub command: String,
+    /// Key combinations such as `secondary-shift-t`, where `secondary` is Cmd on
+    /// macOS and Ctrl elsewhere. Without any, the command has no shortcut.
+    pub keys: Vec<String>,
+}
+
 /// `#[serde(default)]` makes every field optional on disk, so adding a field
 /// never breaks older config files.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -157,6 +169,9 @@ pub struct AppConfig {
     /// See [`PAPER_TINT_RANGE`].
     pub paper_tint: f32 = 1.0,
     pub hotkeys: HotkeyConfig,
+    /// The shortcuts inside Floret's windows that differ from the default ones, with one
+    /// entry for each command.
+    pub shortcuts: Vec<ShortcutKeys>,
     /// Closing the main window hides it to the tray instead of quitting.
     pub close_to_tray: bool = true,
     /// Asks once a day whether there is a new version. Nothing is downloaded
@@ -297,6 +312,7 @@ impl AppConfig {
     /// - numeric settings are clamped to their `*_RANGE` constants;
     /// - a non-finite tile opacity or paper tint falls back to the default;
     /// - own colors are listed once each, and only [`MAX_OWN_COLORS`] of them;
+    /// - of several entries for the shortcuts of one command, the first counts;
     /// - the UI scale is cleaned up by [`sanitize_ui_scale`];
     /// - blank hotkeys and font families become `None` (disabled / system
     ///   default), and the others are trimmed;
@@ -324,6 +340,7 @@ impl AppConfig {
             auto_save_delay_ms: clamp_to(self.auto_save_delay_ms, &AUTO_SAVE_DELAY_MS_RANGE),
             tile_opacity: fit(self.tile_opacity, TILE_OPACITY_RANGE, defaults.tile_opacity),
             own_colors: distinct_own_colors(&self.own_colors),
+            shortcuts: distinct_shortcuts(&self.shortcuts),
             paper_tint: fit(self.paper_tint, PAPER_TINT_RANGE, defaults.paper_tint),
             data_dir_override,
             ui_scale: sanitize_ui_scale(self.ui_scale),
@@ -357,6 +374,16 @@ fn distinct_own_colors(colors: &[Rgb]) -> Vec<Rgb> {
     for color in colors {
         if distinct.len() < MAX_OWN_COLORS && !distinct.contains(color) {
             distinct.push(*color);
+        }
+    }
+    distinct
+}
+
+fn distinct_shortcuts(shortcuts: &[ShortcutKeys]) -> Vec<ShortcutKeys> {
+    let mut distinct: Vec<ShortcutKeys> = Vec::new();
+    for shortcut in shortcuts {
+        if distinct.iter().all(|kept| kept.command != shortcut.command) {
+            distinct.push(shortcut.clone());
         }
     }
     distinct
@@ -541,6 +568,7 @@ mod tests {
         assert_eq!(config.ui_font_family, None);
         assert_eq!(config.editor_font_family, None);
         assert_eq!(config.own_colors, []);
+        assert_eq!(config.shortcuts, []);
         assert!((config.paper_tint - 1.0).abs() < f32::EPSILON);
         assert_eq!(config.sanitized(), config, "defaults are already sane");
     }
@@ -590,6 +618,24 @@ mod tests {
             serde_json::json!(["#7c3aed", "#00b8d9"])
         );
         assert_eq!(AppConfig::load(&path).expect("load"), config);
+    }
+
+    #[test]
+    fn a_command_has_one_entry_for_its_shortcuts() {
+        let keys = |command: &str, keys: &[&str]| ShortcutKeys {
+            command: command.to_owned(),
+            keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+        };
+        let config = AppConfig {
+            shortcuts: vec![
+                keys("Bold", &["secondary-b"]),
+                keys("Italic", &[]),
+                keys("Bold", &["f5"]),
+            ],
+            ..AppConfig::default()
+        };
+        let expected = [keys("Bold", &["secondary-b"]), keys("Italic", &[])];
+        assert_eq!(config.sanitized().shortcuts, expected);
     }
 
     #[test]
@@ -729,6 +775,10 @@ mod tests {
                 toggle_notes: None,
                 toggle_main: Some("Alt+M".into()),
             },
+            shortcuts: vec![ShortcutKeys {
+                command: "Bold".into(),
+                keys: vec!["secondary-shift-b".into()],
+            }],
             close_to_tray: false,
             check_for_updates: false,
             default_view_mode: ViewMode::Preview,

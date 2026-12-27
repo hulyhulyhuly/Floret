@@ -56,7 +56,7 @@ impl TestApp {
             .collect();
         let state = cx.update(|cx| {
             gpui_kit::init(cx);
-            crate::actions::register_keybindings(cx);
+            crate::keymap::install(&config, cx);
             let state = cx.new(|_| AppState::new(dirs, config, Locale::English, library));
             cx.set_global(FloretAppGlobal {
                 state: state.clone(),

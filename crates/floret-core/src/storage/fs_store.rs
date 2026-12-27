@@ -3501,6 +3501,9 @@ mod tests {
         );
         other.unlock().expect("unlock");
 
+        // The waits given up above still get the lock and release it, for which
+        // a busy machine needs longer than the short timeout.
+        store.dir_lock.timeout = DATA_DIR_LOCK_TIMEOUT;
         assert_eq!(store.load(note.id).expect("load").body, "before");
         assert!(category_names(&store).is_empty(), "nothing was written");
         store.save(&edited).expect("save once released");
@@ -3651,6 +3654,9 @@ mod tests {
         );
 
         hold.mark_moved(&target).expect("mark moved");
+        // The write given up above still gets the lock and releases it, for which
+        // a busy machine needs longer than the short timeout.
+        store_b.dir_lock.timeout = DATA_DIR_LOCK_TIMEOUT;
         assert_matches!(
             store_b.load(note.id),
             Err(CoreError::DataDirMoved { ref from, ref to }) if from == &source && to == &target

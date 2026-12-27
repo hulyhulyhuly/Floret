@@ -1,274 +1,266 @@
-//! Editing global shortcuts in Settings.
+//! The shortcuts in the settings, and how the user gives a command other keys.
 //!
-//! [`ShortcutEditor`] shows one action's shortcut and records a new one from
-//! the next key combination pressed. A recorded combination is checked
-//! against Floret's other shortcuts, then registered with the OS before it
-//! is saved: if registration fails (another app owns it), the working
-//! shortcut stays and the error shows inline. A configured shortcut the OS
-//! refused earlier (at startup) is marked in its row and retried when it is
+//! The row of a command has a button for each of its key combinations. A click on it waits
+//! for the next one that is pressed, which takes its place; the plus adds one (a global
+//! shortcut has only one), and the cross takes one away. Of a series only the modifiers
+//! can be chosen, for all its keys at once. [`crate::keymap`] knows which keys are possible,
+//! and what has them already: then the row says so, and offers to take them.
+//!
+//! A global shortcut is registered with the OS before it is saved: if that fails (another
+//! app owns it), the working shortcut stays and the error shows inline. A configured
+//! shortcut the OS refused earlier (at startup) is marked in its row and retried when it is
 //! recorded again.
 //!
 //! While recording, the window's keystrokes are intercepted: GPUI dispatches
 //! key bindings before key listeners, so a listener would never see a
 //! combination the app binds (`Ctrl+Q` would quit instead).
 
+use std::borrow::Cow;
+
 use floret_core::config::HotkeyConfig;
 use floret_core::i18n::TextKey;
-use floret_platform::hotkey::{HotkeyAction, parse_accelerator};
+use floret_platform::PlatformError;
+use floret_platform::hotkey::HotkeyAction;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Keystroke,
-    Modifiers, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    AnyElement, App, AppContext as _, Axis, Context, Div, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement as _, Keystroke, ParentElement as _, SharedString,
     Styled as _, Subscription, Window, div,
 };
 
+use crate::accelerators::{AcceleratorError, accelerator_for, keystroke_for};
 use crate::assets::Lucide;
+use crate::keycaps::{host_os, key_caps, keystroke_text};
+use crate::keymap::{self, Command, Contested, Key, Refusal, keys_of};
 use crate::platform_runtime::{
-    configured_hotkey, configured_hotkey_mut, hotkey_registered, rebind_hotkey, resume_hotkeys,
+    apply_hotkeys, configured_hotkey, hotkey_registered, rebind_hotkey, resume_hotkeys,
     suspend_hotkeys,
 };
 use crate::state::FloretAppGlobal;
 use crate::text::{AppText, tr, tr_app, tr_app_fmt};
 use crate::theme::ui_rems;
-use crate::views::widgets::key_cap;
+use crate::views::widgets::{key_cap, keystroke_caps};
 
-/// Why a pressed combination cannot become a global shortcut.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecordError {
-    /// Plain keys (or Shift+key) would swallow normal typing system-wide.
-    NeedsModifier,
-    /// The key has no `global-hotkey` name.
-    UnsupportedKey,
+/// How many key combinations a command can have. A row has no room for more.
+const MAX_KEYS: usize = 4;
+
+/// Of a series with more keys, only the first and the last are shown.
+const MAX_SHOWN_OF_SERIES: usize = 4;
+
+impl Command {
+    pub fn label(self, cx: &App) -> &'static str {
+        match self {
+            Self::Global(action) => tr(
+                cx,
+                match action {
+                    HotkeyAction::NewNote => TextKey::ShortcutNewNote,
+                    HotkeyAction::ToggleNotes => TextKey::ShortcutToggleNotes,
+                    HotkeyAction::ToggleMain => TextKey::ShortcutToggleMain,
+                },
+            ),
+            Self::InApp(id) => id.shortcut().label.text(cx),
+        }
+    }
+
+    /// The heading under which it is listed. Commands of several windows have the same label.
+    fn place(self, cx: &App) -> &'static str {
+        match self {
+            Self::Global(_) => tr_app(cx, AppText::GlobalShortcuts),
+            Self::InApp(id) => id.shortcut().scope.group().title(cx),
+        }
+    }
+
+    /// The keys it has, as the settings file has them.
+    fn keys(self, cx: &App) -> Vec<String> {
+        match self {
+            Self::Global(action) => {
+                let config = FloretAppGlobal::state(cx).read(cx).config();
+                let accelerator = configured_hotkey(&config.hotkeys, action);
+                accelerator.map(str::to_owned).into_iter().collect()
+            }
+            Self::InApp(id) => keys_of(id, cx).iter().map(|key| key.text.clone()).collect(),
+        }
+    }
+
+    /// What there is to press, one for each of its buttons.
+    fn caps(self, cx: &App) -> Vec<Div> {
+        match self {
+            Self::Global(_) => {
+                let accelerators = self.keys(cx).into_iter();
+                accelerators
+                    .map(|accelerator| match keystroke_for(&accelerator) {
+                        Some(keystroke) => keystroke_caps(&keystroke, cx),
+                        // Written by hand, with a key that only the OS knows.
+                        None => h_flex().child(key_cap(accelerator, cx)),
+                    })
+                    .collect()
+            }
+            Self::InApp(id) => match keys_of(id, cx) {
+                [first, others @ ..] if id.shortcut().series => {
+                    // The modifiers are those of the first one.
+                    let row = keystroke_caps(&first.keystroke, cx);
+                    let last_cap = |key: &Key| {
+                        let cap = key_caps(&key.keystroke, host_os(cx)).pop();
+                        cap.map(|cap| key_cap(cap, cx))
+                    };
+                    let row = if others.len() < MAX_SHOWN_OF_SERIES {
+                        row.children(others.iter().filter_map(last_cap))
+                    } else {
+                        let to = div().text_xs().child("–");
+                        row.child(to.text_color(cx.theme().muted_foreground))
+                            .children(others.last().and_then(last_cap))
+                    };
+                    vec![row]
+                }
+                keys => keys
+                    .iter()
+                    .map(|key| keystroke_caps(&key.keystroke, cx))
+                    .collect(),
+            },
+        }
+    }
+
+    /// Whether it has as many keys as it can.
+    fn is_full(self, count: usize) -> bool {
+        match self {
+            Self::InApp(id) if !id.shortcut().series => count >= MAX_KEYS,
+            _ => count > 0,
+        }
+    }
 }
 
-/// The `global-hotkey` accelerator (`Ctrl+Alt+N`) for a key combination as
-/// GPUI reports it. Function keys may stand alone; anything else needs Ctrl,
-/// Alt or the platform key (Cmd/Win/Super).
-pub fn accelerator_for(modifiers: &Modifiers, key: &str) -> Result<String, RecordError> {
-    let key_token = key_token(key).ok_or(RecordError::UnsupportedKey)?;
-    if !(modifiers.control || modifiers.alt || modifiers.platform || is_function_key(key)) {
-        return Err(RecordError::NeedsModifier);
-    }
-    let mut parts: Vec<&str> = Vec::with_capacity(5);
-    if modifiers.control {
-        parts.push("Ctrl");
-    }
-    if modifiers.alt {
-        parts.push("Alt");
-    }
-    if modifiers.shift {
-        parts.push("Shift");
-    }
-    if modifiers.platform {
-        parts.push(if cfg!(target_os = "macos") {
-            "Cmd"
-        } else {
-            "Super"
-        });
-    }
-    parts.push(&key_token);
-    Ok(parts.join("+"))
-}
-
-/// What a keystroke means to a recorder that is listening.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Recorded {
+/// What a keystroke means while a shortcut is recorded.
+#[derive(Debug, PartialEq, Eq)]
+enum Recorded {
     /// Escape alone: stop and keep the current shortcut.
     Cancel,
     /// A modifier released on its own, which GPUI also reports as a keystroke:
     /// keep listening.
     Ignore,
-    Apply(String),
+    /// The keys for the command, as the settings file has them.
+    Keys(Vec<String>),
     /// Explain why the combination will not do and keep listening.
-    Reject(RecordError),
+    Reject(AppText),
 }
 
-/// Interprets a keystroke pressed while recording.
-pub fn record_keystroke(keystroke: &Keystroke) -> Recorded {
+fn record_keystroke(command: Command, keystroke: &Keystroke, cx: &App) -> Recorded {
     if keystroke.is_modifier_key() {
         return Recorded::Ignore;
     }
     if keystroke.key == "escape" && !keystroke.modifiers.modified() {
         return Recorded::Cancel;
     }
-    match accelerator_for(&keystroke.modifiers, &keystroke.key) {
-        Ok(accelerator) => Recorded::Apply(accelerator),
-        Err(error) => Recorded::Reject(error),
+    match command {
+        Command::Global(_) => match accelerator_for(keystroke) {
+            Ok(accelerator) => Recorded::Keys(vec![accelerator]),
+            Err(AcceleratorError::NeedsModifier) => {
+                Recorded::Reject(AppText::ShortcutNeedsModifier)
+            }
+            Err(AcceleratorError::UnsupportedKey) => {
+                Recorded::Reject(AppText::ShortcutUnsupportedKey)
+            }
+        },
+        Command::InApp(id) => match keymap::keys_from(id, keystroke, cx) {
+            Ok(keys) => Recorded::Keys(keys),
+            Err(Refusal::NeedsModifier) => Recorded::Reject(AppText::ShortcutNeedsModifier),
+            Err(Refusal::UsedInTextFields) => Recorded::Reject(AppText::ShortcutUsedInTextFields),
+            Err(Refusal::NotInSeries) => Recorded::Reject(AppText::ShortcutNotInSeries),
+        },
     }
 }
 
-/// GPUI key name (lowercase, e.g. `a`, `f5`, `pageup`, `-`) to the token
-/// `global-hotkey` parses.
-fn key_token(key: &str) -> Option<String> {
-    let mut chars = key.chars();
-    if let (Some(c), None) = (chars.next(), chars.next()) {
-        if c.is_ascii_alphanumeric() {
-            return Some(c.to_ascii_uppercase().to_string());
-        }
-        let name = match c {
-            '-' => "Minus",
-            '=' => "Equal",
-            ',' => "Comma",
-            '.' => "Period",
-            '/' => "Slash",
-            ';' => "Semicolon",
-            '\'' => "Quote",
-            '[' => "BracketLeft",
-            ']' => "BracketRight",
-            '\\' => "Backslash",
-            '`' => "Backquote",
-            _ => return None,
-        };
-        return Some(name.to_owned());
-    }
-    if is_function_key(key) {
-        return Some(key.to_ascii_uppercase());
-    }
-    let name = match key {
-        "space" => "Space",
-        "enter" => "Enter",
-        "tab" => "Tab",
-        "backspace" => "Backspace",
-        "delete" => "Delete",
-        "insert" => "Insert",
-        "home" => "Home",
-        "end" => "End",
-        "pageup" => "PageUp",
-        "pagedown" => "PageDown",
-        "up" => "ArrowUp",
-        "down" => "ArrowDown",
-        "left" => "ArrowLeft",
-        "right" => "ArrowRight",
-        "escape" => "Escape",
-        _ => return None,
-    };
-    Some(name.to_owned())
+struct Recording {
+    command: Command,
+    /// Which of its keys is replaced. One more is added if it has not as many.
+    slot: usize,
+    _interceptor: Subscription,
 }
 
-fn is_function_key(key: &str) -> bool {
-    key.strip_prefix('f')
-        .and_then(|number| number.parse::<u8>().ok())
-        .is_some_and(|number| (1..=24).contains(&number))
+/// What the row of a command says about the last thing the user tried.
+struct Notice {
+    command: Command,
+    text: SharedString,
+    /// Keys that something else has, for the user to say whether to take them.
+    wanted: Option<Vec<String>>,
 }
 
-/// The other action already using `accelerator`, compared as parsed
-/// shortcuts (`CmdOrCtrl+Alt+N` equals `Ctrl+Alt+N` off macOS).
-pub fn conflicting_action(
-    config: &HotkeyConfig,
-    action: HotkeyAction,
-    accelerator: &str,
-) -> Option<HotkeyAction> {
-    let wanted = parse_accelerator(accelerator).ok()?;
-    HotkeyAction::ALL.into_iter().find(|other| {
-        *other != action
-            && configured_hotkey(config, *other)
-                .and_then(|existing| parse_accelerator(existing).ok())
-                .is_some_and(|existing| existing == wanted)
-    })
-}
-
-/// Accelerator parts as shown on key caps: `CmdOrCtrl` becomes the key the
-/// platform uses, `Super` the Windows key's name.
-pub fn display_keys(accelerator: &str) -> Vec<SharedString> {
-    accelerator
-        .split('+')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let shown = match part.to_ascii_uppercase().as_str() {
-                "CMDORCTRL" | "CMDORCONTROL" | "COMMANDORCONTROL" | "COMMANDORCTRL" => {
-                    if cfg!(target_os = "macos") {
-                        "Cmd"
-                    } else {
-                        "Ctrl"
-                    }
-                }
-                "SUPER" | "META" | "CMD" | "COMMAND" if cfg!(target_os = "windows") => "Win",
-                "CONTROL" => "Ctrl",
-                "OPTION" => "Alt",
-                _ => part,
-            };
-            SharedString::from(shown.to_owned())
-        })
-        .collect()
-}
-
-pub fn action_label(action: HotkeyAction) -> TextKey {
-    match action {
-        HotkeyAction::NewNote => TextKey::ShortcutNewNote,
-        HotkeyAction::ToggleNotes => TextKey::ShortcutToggleNotes,
-        HotkeyAction::ToggleMain => TextKey::ShortcutToggleMain,
-    }
-}
-
-/// One shortcut row: key caps, record, disable and reset.
+/// Changes shortcuts, one at a time, and draws the rows for that.
 pub struct ShortcutEditor {
-    action: HotkeyAction,
-    /// The keystroke interceptor, present exactly while recording.
-    recording: Option<Subscription>,
-    /// The OS does not hold the configured shortcut. Kept across recordings,
-    /// during which every shortcut is suspended and the state is unknown.
-    unregistered: bool,
-    error: Option<SharedString>,
+    /// Of the recorder. Afterwards the row keeps it, so that Tab goes on from there.
     focus_handle: FocusHandle,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl Focusable for ShortcutEditor {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
+    last_recorded: Option<Command>,
+    recording: Option<Recording>,
+    notice: Option<Notice>,
+    /// The global shortcuts that the OS does not hold. Kept across recordings,
+    /// during which every shortcut is suspended and the state is unknown.
+    unregistered: Vec<HotkeyAction>,
+    _subscriptions: [Subscription; 3],
 }
 
 impl ShortcutEditor {
-    pub fn new(action: HotkeyAction, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus_handle = cx.focus_handle();
-        let subscriptions = vec![
-            // Moving focus away cancels a recording.
-            cx.on_blur(&focus_handle, window, |this, _, cx| this.stop_recording(cx)),
-            // So does switching to another window, which keeps focus here.
-            cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() {
+    pub fn new(window: &mut Window, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            let focus_handle = cx.focus_handle();
+            let subscriptions = [
+                // Moving focus away cancels a recording.
+                cx.on_blur(&focus_handle, window, |this: &mut Self, _, cx| {
                     this.stop_recording(cx);
-                }
-            }),
-            // And closing Settings mid-recording.
-            cx.on_release(|this, cx| {
-                if this.recording.take().is_some() {
-                    resume_hotkeys(cx);
-                }
-            }),
-        ];
-        Self {
-            action,
-            recording: None,
-            unregistered: false,
-            error: None,
-            focus_handle,
-            _subscriptions: subscriptions,
-        }
+                }),
+                // So does switching to another window, which keeps focus here.
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.stop_recording(cx);
+                    }
+                }),
+                // And closing Settings mid-recording.
+                cx.on_release(|this, cx| {
+                    if this.recording.take().is_some() {
+                        resume_hotkeys(cx);
+                    }
+                }),
+            ];
+            Self {
+                focus_handle,
+                last_recorded: None,
+                recording: None,
+                notice: None,
+                unregistered: Vec::new(),
+                _subscriptions: subscriptions,
+            }
+        })
     }
 
-    fn start_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.recording.is_none() {
-            // Floret's own shortcuts would fire instead of being recorded.
-            suspend_hotkeys(cx);
-            let this = cx.weak_entity();
-            let recorder_window = window.window_handle();
-            self.recording = Some(cx.intercept_keystrokes(move |event, window, cx| {
-                // Interceptors see the keystrokes of every window.
-                if window.window_handle() != recorder_window {
-                    return;
-                }
-                this.update(cx, |this, cx| {
-                    this.on_keystroke(&event.keystroke, window, cx);
-                })
-                .ok();
-            }));
-        }
-        self.error = None;
+    /// Waits for the keys to put at `slot` among those of `command`.
+    fn start_recording(
+        &mut self,
+        command: Command,
+        slot: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss(cx);
+        // Floret's own shortcuts would fire instead of being recorded.
+        suspend_hotkeys(cx);
+        let this = cx.weak_entity();
+        let recorder_window = window.window_handle();
+        let interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            // Interceptors see the keystrokes of every window.
+            if window.window_handle() != recorder_window {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.on_keystroke(&event.keystroke, window, cx);
+            })
+            .ok();
+        });
+        self.recording = Some(Recording {
+            command,
+            slot,
+            _interceptor: interceptor,
+        });
+        self.last_recorded = Some(command);
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -280,7 +272,18 @@ impl ShortcutEditor {
         }
     }
 
+    /// Leaves everything as it is.
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.stop_recording(cx);
+        if self.notice.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn on_keystroke(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&Recording { command, slot, .. }) = self.recording.as_ref() else {
+            return;
+        };
         // Never swallow keys meant for something else.
         if !self.focus_handle.is_focused(window) {
             self.stop_recording(cx);
@@ -288,377 +291,622 @@ impl ShortcutEditor {
         }
         // Keys belong to the recorder, not to app bindings.
         cx.stop_propagation();
-        match record_keystroke(keystroke) {
+        match record_keystroke(command, keystroke, cx) {
             Recorded::Ignore => {}
-            Recorded::Cancel => self.stop_recording(cx),
-            Recorded::Apply(accelerator) => self.apply(Some(accelerator), cx),
-            Recorded::Reject(error) => {
-                let key = match error {
-                    RecordError::NeedsModifier => AppText::ShortcutNeedsModifier,
-                    RecordError::UnsupportedKey => AppText::ShortcutUnsupportedKey,
+            Recorded::Cancel => self.dismiss(cx),
+            Recorded::Keys(recorded) => {
+                let keys = match command {
+                    Command::InApp(id) if !id.shortcut().series => {
+                        let mut keys = command.keys(cx);
+                        let end = keys.len().min(slot + 1);
+                        keys.splice(slot.min(end)..end, recorded);
+                        keys
+                    }
+                    _ => recorded,
                 };
-                self.error = Some(tr_app(cx, key).into());
+                self.choose(command, keys, false, cx);
+            }
+            Recorded::Reject(reason) => {
+                self.notice = Some(Notice {
+                    command,
+                    text: rejection(command, reason, cx),
+                    wanted: None,
+                });
                 cx.notify();
             }
         }
     }
 
-    /// Registers `accelerator` (`None` disables the shortcut), then saves it.
-    fn apply(&mut self, accelerator: Option<String>, cx: &mut Context<Self>) {
-        // Restores the configured shortcuts, so the rebind below replaces a
-        // registered one transactionally.
-        self.stop_recording(cx);
+    /// Gives `command` these keys and saves that. If something else has one of them, the row
+    /// asks first, unless the user has said already that they `may_be_taken`.
+    fn choose(
+        &mut self,
+        command: Command,
+        keys: Vec<String>,
+        may_be_taken: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // Restores the configured global shortcuts, so that the change below replaces
+        // a registered one transactionally.
+        self.dismiss(cx);
         cx.notify();
         let state = FloretAppGlobal::state(cx);
-        let mut config = state.read(cx).config().clone();
-        // An unchanged choice needs no save, but is still registered below: the
-        // OS may have refused it at startup, and recording it again retries.
-        let unchanged = configured_hotkey(&config.hotkeys, self.action) == accelerator.as_deref();
-        if !unchanged
-            && let Some(accelerator) = &accelerator
-            && let Some(other) = conflicting_action(&config.hotkeys, self.action, accelerator)
+        let old = state.read(cx).config().clone();
+        let mut contested = keymap::contested(command, &keys, &old, cx);
+        // Nothing is said about commands that the settings do not list.
+        contested.retain(|contested| match contested.by {
+            Command::Global(_) => true,
+            Command::InApp(id) => id.shortcut().is_available(old.board_view),
+        });
+        if !contested.is_empty() && !may_be_taken {
+            self.notice = Some(Notice {
+                command,
+                text: in_use(&contested, cx).into(),
+                wanted: Some(keys),
+            });
+            return;
+        }
+        let mut config = old.clone();
+        keymap::assign(command, keys, &mut config, cx);
+        // Register first: a combination the OS refuses leaves the working shortcut in
+        // place and nothing is saved. An unchanged one is registered, too: the OS may have
+        // refused it at startup, and recording it again retries.
+        if let Command::Global(action) = command
+            && let Err(error) = register(action, &old.hotkeys, &config.hotkeys, cx)
         {
-            let other = tr(cx, action_label(other));
-            self.error = Some(tr_app_fmt(cx, AppText::ShortcutInUse, &[("action", &other)]).into());
+            self.notice = Some(Notice {
+                command,
+                text: tr_app_fmt(cx, AppText::ShortcutRejected, &[("error", &error)]).into(),
+                wanted: None,
+            });
             return;
         }
-        // Register first: a combination the OS refuses leaves the working
-        // shortcut in place and nothing is saved.
-        if let Err(error) = rebind_hotkey(self.action, accelerator.as_deref(), cx) {
-            self.error =
-                Some(tr_app_fmt(cx, AppText::ShortcutRejected, &[("error", &error)]).into());
+        if config == old {
             return;
         }
-        if unchanged {
-            self.error = None;
-            return;
-        }
-        let previous = std::mem::replace(
-            configured_hotkey_mut(&mut config.hotkeys, self.action),
-            accelerator,
-        );
         let message = tr_app(cx, AppText::ShortcutSaved);
-        let saved = state.update(cx, |state, cx| {
-            let saved = state.save_config(&config, cx);
-            if saved {
+        let is_saved = state.update(cx, |state, cx| {
+            let is_saved = state.save_config(&config, cx);
+            if is_saved && matches!(command, Command::Global(_)) {
                 state.toast(message, false, cx);
             }
-            saved
+            is_saved
         });
-        if !saved {
+        if !is_saved {
             // The failure was toasted; keep the OS in step with the file.
-            if let Err(error) = rebind_hotkey(self.action, previous.as_deref(), cx) {
-                tracing::warn!(%error, "failed to restore the previous shortcut");
-            }
+            apply_hotkeys(&old.hotkeys, cx);
         }
-        self.error = None;
     }
 
-    fn reset(&mut self, cx: &mut Context<Self>) {
-        let default = configured_hotkey(&HotkeyConfig::default(), self.action).map(str::to_owned);
-        self.apply(default, cx);
+    fn remove(&mut self, command: Command, slot: usize, cx: &mut Context<Self>) {
+        let mut keys = command.keys(cx);
+        match command {
+            Command::InApp(id) if !id.shortcut().series && slot < keys.len() => {
+                keys.remove(slot);
+            }
+            _ => keys.clear(),
+        }
+        self.choose(command, keys, false, cx);
+    }
+
+    // ----- Rows ----------------------------------------------------------
+
+    /// The keys of `command` and what can be done with them. They end at the right, or begin at
+    /// the left if they are below the label because the window is narrow.
+    pub fn render_row(
+        &mut self,
+        command: Command,
+        layout: Axis,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let caps = command.caps(cx);
+        let count = caps.len();
+        let recording = self
+            .recording
+            .as_ref()
+            .filter(|recording| recording.command == command)
+            .map(|recording| recording.slot);
+        let problem = self.registration_problem(command, recording.is_some(), cx);
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|notice| notice.command == command);
+        let is_changed = {
+            let config = FloretAppGlobal::state(cx).read(cx).config();
+            keymap::is_changed(command, config, cx)
+        };
+
+        let mut row = h_flex().flex_wrap().items_center().gap_1();
+        if layout == Axis::Horizontal {
+            row = row.justify_end();
+        }
+        for (slot, caps) in caps.into_iter().enumerate() {
+            row = if recording == Some(slot) {
+                row.child(self.recorder(window, cx))
+            } else {
+                row.child(Self::keys_button(command, slot, caps, cx))
+            };
+        }
+        if recording.is_some_and(|slot| slot >= count) {
+            row = row.child(self.recorder(window, cx));
+        } else if count == 0 {
+            row = row.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr(cx, TextKey::ShortcutDisabled)),
+            );
+        }
+        // The last two always take their room, so that all rows end alike.
+        let place = || div().flex_none().size(ui_rems(20.));
+        let muted = cx.theme().muted_foreground;
+        let row = row
+            .child(place().when(!command.is_full(count), |place| {
+                place.child(
+                    Button::new("add")
+                        .icon(Icon::new(Lucide::Plus).text_color(muted))
+                        .ghost()
+                        .xsmall()
+                        .tooltip(tr_app(cx, AppText::ShortcutAdd))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.start_recording(command, count, window, cx);
+                        })),
+                )
+            }))
+            .child(place().when(is_changed, |place| {
+                place.child(
+                    Button::new("reset")
+                        .icon(Lucide::RotateCcw)
+                        .ghost()
+                        .xsmall()
+                        .tooltip(tr(cx, TextKey::ResetToDefault))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.choose(command, keymap::default_keys(command), false, cx);
+                        })),
+                )
+            }));
+
+        let is_active = recording.is_some() || notice.is_some();
+        let take = notice.and_then(|notice| Self::take_button(notice, cx));
+        let name = match command {
+            Command::Global(action) => format!("shortcut-{action:?}"),
+            Command::InApp(id) => format!("shortcut-{}", id.name()),
+        };
+        v_flex()
+            .id(SharedString::from(name.clone()))
+            .debug_selector(|| name)
+            .map(|this| match layout {
+                Axis::Horizontal => this.items_end().text_right(),
+                Axis::Vertical => this.items_start(),
+            })
+            .gap_1()
+            .when(
+                recording.is_none() && self.last_recorded == Some(command),
+                |this| this.track_focus(&self.focus_handle),
+            )
+            // Clicks on what cannot have the focus leave it here.
+            .when(is_active, |this| {
+                this.on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss(cx)))
+            })
+            .child(row)
+            .children(problem)
+            .children(notice.map(|notice| Self::render_notice(notice, cx)))
+            .children(take)
+            .into_any_element()
+    }
+
+    /// One key combination, to be replaced or taken away.
+    fn keys_button(command: Command, slot: usize, caps: Div, cx: &Context<Self>) -> Div {
+        h_flex()
+            .flex_none()
+            .child(
+                Button::new(("keys", slot))
+                    .outline()
+                    .small()
+                    .tooltip(tr_app(cx, AppText::ShortcutChange))
+                    .child(caps)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_recording(command, slot, window, cx);
+                    })),
+            )
+            .child(
+                Button::new(("remove", slot))
+                    .icon(Icon::new(Lucide::Close).text_color(cx.theme().muted_foreground))
+                    .ghost()
+                    .xsmall()
+                    .tooltip(tr_app(cx, AppText::ShortcutRemove))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.remove(command, slot, cx);
+                    })),
+            )
+    }
+
+    /// Stands in for the keys that are about to be pressed.
+    fn recorder(&self, window: &Window, cx: &App) -> Div {
+        let theme = cx.theme();
+        h_flex()
+            .track_focus(&self.focus_handle)
+            .flex_none()
+            .h(ui_rems(24.))
+            .px_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if self.focus_handle.is_focused(window) {
+                theme.ring
+            } else {
+                theme.input
+            })
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(tr(cx, TextKey::ShortcutRecordHint))
+    }
+
+    /// Says so if the OS does not hold a global shortcut that is configured.
+    fn registration_problem(
+        &mut self,
+        command: Command,
+        is_recording: bool,
+        cx: &App,
+    ) -> Option<Div> {
+        let Command::Global(action) = command else {
+            return None;
+        };
+        if let Some(is_registered) = hotkey_registered(action, cx) {
+            self.unregistered.retain(|other| *other != action);
+            if !is_registered {
+                self.unregistered.push(action);
+            }
+        }
+        let is_configured = !command.keys(cx).is_empty();
+        let has_problem = self.unregistered.contains(&action) && is_configured && !is_recording;
+        has_problem.then(|| {
+            div()
+                .max_w(ui_rems(300.))
+                .text_xs()
+                .text_color(cx.theme().warning)
+                .child(tr_app(cx, AppText::ShortcutNotRegistered))
+        })
+    }
+
+    fn render_notice(notice: &Notice, cx: &App) -> Div {
+        div()
+            .max_w(ui_rems(300.))
+            .text_xs()
+            .text_color(cx.theme().danger)
+            .child(notice.text.clone())
+    }
+
+    /// Takes the keys that the notice is about from what has them.
+    fn take_button(notice: &Notice, cx: &Context<Self>) -> Option<Div> {
+        let command = notice.command;
+        let keys = notice.wanted.clone()?;
+        let button = Button::new("take")
+            .label(tr_app(cx, AppText::ShortcutTake))
+            .outline()
+            .xsmall()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.choose(command, keys.clone(), true, cx);
+            }));
+        let place = div().debug_selector(|| "take-shortcut".into());
+        Some(place.child(button))
     }
 }
 
-impl Render for ShortcutEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let config = FloretAppGlobal::state(cx).read(cx).config().clone();
-        let current = configured_hotkey(&config.hotkeys, self.action).map(str::to_owned);
-        let default = configured_hotkey(&HotkeyConfig::default(), self.action).map(str::to_owned);
-        let focused = self.focus_handle.is_focused(window);
-        let recording = self.recording.is_some();
-        if let Some(registered) = hotkey_registered(self.action, cx) {
-            self.unregistered = !registered;
+/// Registers the global shortcut that `action` has in `new`. On an error everything is
+/// as it was with `old`.
+fn register(
+    action: HotkeyAction,
+    old: &HotkeyConfig,
+    new: &HotkeyConfig,
+    cx: &mut App,
+) -> Result<(), PlatformError> {
+    // Another one may have to give up the keys first.
+    for other in HotkeyAction::ALL {
+        if other != action && configured_hotkey(new, other).is_none() {
+            rebind_hotkey(other, None, cx)?;
         }
-        let unregistered = self.unregistered && current.is_some() && !recording;
-
-        let shown = if recording {
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(tr(cx, TextKey::ShortcutRecordHint))
-                .into_any_element()
-        } else if let Some(accelerator) = &current {
-            h_flex()
-                .gap_0p5()
-                .children(
-                    display_keys(accelerator)
-                        .into_iter()
-                        .map(|label| key_cap(label, cx)),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(tr(cx, TextKey::ShortcutDisabled))
-                .into_any_element()
-        };
-
-        v_flex()
-            .items_end()
-            .gap_1()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(
-                        h_flex()
-                            .id(("shortcut-recorder", self.action as usize))
-                            .track_focus(&self.focus_handle)
-                            // Clicks on non-focusable areas (such as another
-                            // settings page) leave focus here.
-                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                this.stop_recording(cx);
-                            }))
-                            .min_w(ui_rems(160.))
-                            .h(ui_rems(26.))
-                            .px_2()
-                            .gap_1()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme.radius)
-                            .border_1()
-                            .border_color(if recording && focused {
-                                theme.ring
-                            } else {
-                                theme.input
-                            })
-                            .cursor_pointer()
-                            .child(shown)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_recording(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(("shortcut-record", self.action as usize))
-                            .icon(Lucide::Keyboard)
-                            .ghost()
-                            .xsmall()
-                            .tooltip(tr_app(cx, AppText::ShortcutRecord))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_recording(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(("shortcut-clear", self.action as usize))
-                            .icon(Lucide::Eraser)
-                            .ghost()
-                            .xsmall()
-                            .disabled(current.is_none())
-                            .tooltip(tr_app(cx, AppText::ShortcutClear))
-                            .on_click(cx.listener(|this, _, _, cx| this.apply(None, cx))),
-                    )
-                    .child(
-                        Button::new(("shortcut-reset", self.action as usize))
-                            .icon(Lucide::RotateCcw)
-                            .ghost()
-                            .xsmall()
-                            .disabled(current == default)
-                            .tooltip(tr(cx, TextKey::ResetToDefault))
-                            .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
-                    ),
-            )
-            .when(unregistered, |this| {
-                this.child(
-                    div()
-                        .max_w(ui_rems(300.))
-                        .text_xs()
-                        .text_color(theme.warning)
-                        .child(tr_app(cx, AppText::ShortcutNotRegistered)),
-                )
-            })
-            .when_some(self.error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .max_w(ui_rems(300.))
-                        .text_xs()
-                        .text_color(theme.danger)
-                        .child(error),
-                )
-            })
     }
+    let result = rebind_hotkey(action, configured_hotkey(new, action), cx);
+    if result.is_err() {
+        apply_hotkeys(old, cx);
+    }
+    result.map(|_| ())
+}
+
+fn rejection(command: Command, reason: AppText, cx: &App) -> SharedString {
+    let (Command::InApp(id), AppText::ShortcutNotInSeries) = (command, reason) else {
+        return tr_app(cx, reason).into();
+    };
+    let keys = id.shortcut().default_keys.iter();
+    let caps = keys.filter_map(|text| {
+        let key = Keystroke::parse_with_os(text, host_os(cx)).ok()?;
+        key_caps(&key, host_os(cx)).pop()
+    });
+    let caps: Vec<Cow<'static, str>> = caps.collect();
+    let keys = match &*caps {
+        [first, .., last] if caps.len() > MAX_SHOWN_OF_SERIES => format!("{first} – {last}"),
+        caps => caps.join(" "),
+    };
+    tr_app_fmt(cx, reason, &[("keys", &keys)]).into()
+}
+
+/// Tells which keys something else has, and what.
+fn in_use(contested: &[Contested], cx: &App) -> String {
+    fn list(items: impl Iterator<Item = String>, cx: &App) -> String {
+        let mut distinct: Vec<String> = Vec::new();
+        for item in items {
+            if !distinct.contains(&item) {
+                distinct.push(item);
+            }
+        }
+        distinct.join(tr_app(cx, AppText::ListSeparator))
+    }
+    let keys = contested
+        .iter()
+        .map(|contested| keystroke_text(&contested.keystroke, host_os(cx)));
+    let commands = contested.iter().map(|contested| {
+        let (action, place) = (contested.by.label(cx), contested.by.place(cx));
+        tr_app_fmt(
+            cx,
+            AppText::ShortcutOwner,
+            &[("action", &action), ("place", &place)],
+        )
+    });
+    let (keys, commands) = (list(keys, cx), list(commands, cx));
+    tr_app_fmt(
+        cx,
+        AppText::ShortcutInUse,
+        &[("keys", &keys), ("commands", &commands)],
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use floret_core::config::{AppConfig, ShortcutKeys};
     use gpui_kit::base::Root;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{AnyWindowHandle, IntoElement, Render, TestAppContext};
 
     use super::*;
-    use crate::test_app::{TestApp, view};
+    use crate::actions::ShortcutId;
+    use crate::test_app::{TestApp, bounds, click, press, view};
+
+    /// Two rows as they are in the settings.
+    struct Rows(Entity<ShortcutEditor>);
+
+    const NEW_NOTE: Command = Command::Global(HotkeyAction::NewNote);
+    const BOLD: Command = Command::InApp(ShortcutId::Bold);
+
+    impl Render for Rows {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let row = |command, window: &mut Window, cx: &mut Context<Self>| {
+                self.0.update(cx, |editor, cx| {
+                    editor.render_row(command, Axis::Horizontal, window, cx)
+                })
+            };
+            v_flex()
+                .child(
+                    div()
+                        .debug_selector(|| "elsewhere".into())
+                        .size(ui_rems(40.)),
+                )
+                .child(row(NEW_NOTE, window, cx))
+                .child(row(BOLD, window, cx))
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ShortcutEditor>) {
+        let window = cx.add_window(|window, cx| {
+            let editor = ShortcutEditor::new(window, cx);
+            let rows = cx.new(|cx| {
+                cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+                Rows(editor)
+            });
+            Root::new(rows, window, cx)
+        });
+        let window = window.into();
+        cx.update_window(window, |_, window, _| window.activate_window())
+            .expect("the window is open");
+        cx.run_until_parked();
+        let editor = view::<Rows>(window, cx).read_with(cx, |rows, _| rows.0.clone());
+        (window, editor)
+    }
+
+    fn record(
+        (window, editor): &(AnyWindowHandle, Entity<ShortcutEditor>),
+        command: Command,
+        slot: usize,
+        keys: &str,
+        cx: &mut TestAppContext,
+    ) {
+        cx.update_window(*window, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.start_recording(command, slot, window, cx);
+            });
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(*window, keys);
+        cx.run_until_parked();
+    }
+
+    fn keys(command: Command, cx: &TestAppContext) -> Vec<String> {
+        cx.read(|cx| command.keys(cx))
+    }
+
+    fn notice(editor: &Entity<ShortcutEditor>, cx: &TestAppContext) -> Option<String> {
+        editor.read_with(cx, |editor, _| {
+            let notice = editor.notice.as_ref()?;
+            Some(notice.text.to_string())
+        })
+    }
+
+    fn is_recording(editor: &Entity<ShortcutEditor>, cx: &TestAppContext) -> bool {
+        editor.read_with(cx, |editor, _| editor.recording.is_some())
+    }
 
     #[gpui_kit::test]
     fn a_combination_the_app_binds_is_recorded_instead_of_run(cx: &mut TestAppContext) {
-        let app = TestApp::start(&["note"], cx);
-        let window = cx.add_window(|window, cx| {
-            let row = cx.new(|cx| ShortcutEditor::new(HotkeyAction::NewNote, window, cx));
-            Root::new(row, window, cx)
-        });
-        let row = view::<ShortcutEditor>(window.into(), cx);
-        cx.update_window(window.into(), |_, window, cx| {
-            window.activate_window();
-            row.update(cx, |row, cx| row.start_recording(window, cx));
-        })
-        .expect("window");
-        cx.run_until_parked();
+        let _app = TestApp::start(&["note"], cx);
+        let page = open(cx);
         let windows = cx.windows().len();
-        let new_note = |cx: &TestAppContext| {
-            app.state
-                .read_with(cx, |state, _| state.config().hotkeys.new_note.clone())
-        };
 
         // Bound to "New quick note", which would open a window.
-        cx.simulate_keystrokes(window.into(), "secondary-shift-n");
-        cx.run_until_parked();
+        record(&page, NEW_NOTE, 0, "secondary-shift-n", cx);
         assert_eq!(cx.windows().len(), windows, "the binding did not run");
-        let recorded = new_note(cx).expect("recorded");
-        // macOS spells it "Shift+Cmd+N", the others "Ctrl+Shift+N".
+        assert!(!is_recording(&page.1, cx));
+        let text = notice(&page.1, cx).expect("says who has it");
+        assert!(text.contains("“Quick Note” (Application)"), "{text}");
+        let default = keymap::default_keys(NEW_NOTE);
+        assert_eq!(keys(NEW_NOTE, cx), default, "nothing is taken unasked");
+
+        record(&page, NEW_NOTE, 0, "secondary-alt-f9", cx);
+        assert_eq!(cx.windows().len(), windows);
+        assert_eq!(notice(&page.1, cx), None);
+        let recorded = keys(NEW_NOTE, cx);
+        // macOS spells it "Alt+Cmd+F9", the others "Ctrl+Alt+F9".
         assert!(
-            recorded.contains("Shift") && recorded.ends_with("+N"),
-            "{recorded}"
+            recorded[0].contains("Alt") && recorded[0].ends_with("+F9"),
+            "{recorded:?}"
         );
-        assert_ne!(Some(recorded), HotkeyConfig::default().new_note);
 
         // Recording is over: the binding works again and changes nothing here.
-        row.read_with(cx, |row, _| assert!(row.recording.is_none()));
-        let before = new_note(cx);
-        cx.simulate_keystrokes(window.into(), "secondary-shift-n");
+        cx.simulate_keystrokes(page.0, "secondary-shift-n");
         cx.run_until_parked();
         assert_eq!(cx.windows().len(), windows + 1);
-        assert_eq!(new_note(cx), before);
+        assert_eq!(keys(NEW_NOTE, cx), recorded);
     }
 
     #[gpui_kit::test]
     fn escape_ends_a_recording_without_a_change(cx: &mut TestAppContext) {
         let app = TestApp::start(&["note"], cx);
-        let window = cx.add_window(|window, cx| {
-            let row = cx.new(|cx| ShortcutEditor::new(HotkeyAction::NewNote, window, cx));
-            Root::new(row, window, cx)
-        });
-        let row = view::<ShortcutEditor>(window.into(), cx);
-        cx.update_window(window.into(), |_, window, cx| {
-            window.activate_window();
-            row.update(cx, |row, cx| row.start_recording(window, cx));
-        })
-        .expect("window");
-        cx.run_until_parked();
-        row.read_with(cx, |row, _| assert!(row.recording.is_some()));
-        cx.simulate_keystrokes(window.into(), "escape");
-        row.read_with(cx, |row, _| assert!(row.recording.is_none()));
+        let page = open(cx);
+        for command in [NEW_NOTE, BOLD] {
+            record(&page, command, 0, "x", cx);
+            assert!(is_recording(&page.1, cx), "waits for a better one");
+            assert!(notice(&page.1, cx).is_some_and(|text| text.contains("Ctrl")));
+            cx.simulate_keystrokes(page.0, "escape");
+            assert!(!is_recording(&page.1, cx));
+            assert_eq!(notice(&page.1, cx), None);
+        }
         app.state.read_with(cx, |state, _| {
             assert_eq!(state.config().hotkeys, HotkeyConfig::default());
+            assert_eq!(state.config().shortcuts, []);
         });
     }
 
-    /// What pressing `keys`, written as in a key binding of GPUI, is recorded as.
-    fn recorded(keys: &'static str) -> Result<String, RecordError> {
-        let Keystroke { modifiers, key, .. } = Keystroke::parse(keys).expect(keys);
-        accelerator_for(&modifiers, &key)
-    }
-
-    #[test]
-    fn combinations_become_parseable_accelerators() {
-        for (keys, expected) in [
-            ("ctrl-alt-n", "Ctrl+Alt+N"),
-            ("ctrl-shift-5", "Ctrl+Shift+5"),
-            ("alt-space", "Alt+Space"),
-            ("ctrl--", "Ctrl+Minus"),
-            ("ctrl-alt-pageup", "Ctrl+Alt+PageUp"),
-            ("f9", "F9"),
-            ("shift-f12", "Shift+F12"),
-        ] {
-            assert_eq!(recorded(keys).as_deref(), Ok(expected));
-            parse_accelerator(expected).expect("global-hotkey accepts it");
-        }
-        let platform = recorded("cmd-k").expect("platform");
-        parse_accelerator(&platform).expect("platform key parses");
-    }
-
-    #[test]
-    fn typing_keys_need_a_modifier() {
-        for (keys, error) in [
-            ("a", RecordError::NeedsModifier),
-            ("shift-a", RecordError::NeedsModifier),
-            ("ctrl-§", RecordError::UnsupportedKey),
-            ("ctrl-f25", RecordError::UnsupportedKey),
-        ] {
-            assert_eq!(recorded(keys), Err(error), "{keys}");
-        }
-    }
-
-    #[test]
-    fn recording_reads_keystrokes_the_app_binds() {
-        let keystroke = |source: &'static str| Keystroke::parse(source).expect(source);
-        assert_eq!(record_keystroke(&keystroke("escape")), Recorded::Cancel);
-        for (pressed, accelerator) in [
-            ("ctrl-shift-n", "Ctrl+Shift+N"),
-            ("ctrl-q", "Ctrl+Q"),
-            ("ctrl-escape", "Ctrl+Escape"),
-        ] {
-            assert_eq!(
-                record_keystroke(&keystroke(pressed)),
-                Recorded::Apply(accelerator.to_owned())
-            );
-        }
-        // How GPUI reports a modifier pressed and released on its own.
-        for key in ["shift", "control", "alt", "platform", "function"] {
-            let released = Keystroke {
-                key: key.to_owned(),
-                ..Keystroke::default()
+    #[gpui_kit::test]
+    fn a_new_key_works_at_once_and_the_old_one_no_more(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["note"], cx);
+        let main = app.open_main(cx);
+        let is_pinned = |cx: &TestAppContext| {
+            let id = app.notes[0];
+            app.state.read_with(cx, |state, _| {
+                state.note(id).is_some_and(|note| note.pinned)
+            })
+        };
+        let page = open(cx);
+        let pin = Command::InApp(ShortcutId::MainPin);
+        record(&page, pin, 0, "secondary-shift-f8", cx);
+        assert_eq!(keys(pin, cx), ["secondary-shift-f8"]);
+        app.state.read_with(cx, |state, _| {
+            let expected = ShortcutKeys {
+                command: "MainPin".to_owned(),
+                keys: vec!["secondary-shift-f8".to_owned()],
             };
-            assert_eq!(record_keystroke(&released), Recorded::Ignore, "{key}");
-        }
-        assert_eq!(
-            record_keystroke(&keystroke("a")),
-            Recorded::Reject(RecordError::NeedsModifier)
-        );
+            assert_eq!(state.config().shortcuts, [expected]);
+        });
+
+        cx.simulate_keystrokes(main, "secondary-p");
+        cx.run_until_parked();
+        assert!(!is_pinned(cx));
+        cx.simulate_keystrokes(main, "secondary-shift-f8");
+        cx.run_until_parked();
+        assert!(is_pinned(cx));
     }
 
-    #[test]
-    fn conflicts_compare_parsed_shortcuts() {
-        let config = HotkeyConfig {
-            new_note: Some("CmdOrCtrl+Alt+N".to_owned()),
-            toggle_notes: Some("CmdOrCtrl+Alt+H".to_owned()),
-            toggle_main: None,
+    #[gpui_kit::test]
+    fn keys_are_added_replaced_and_removed_one_by_one(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["note"], cx);
+        let page = open(cx);
+        record(&page, BOLD, 1, "f7", cx);
+        assert_eq!(keys(BOLD, cx), ["secondary-b", "f7"]);
+        record(&page, BOLD, 0, "f8", cx);
+        assert_eq!(keys(BOLD, cx), ["f8", "f7"]);
+        // The same key twice is one key.
+        record(&page, BOLD, 0, "f7", cx);
+        assert_eq!(keys(BOLD, cx), ["f7"]);
+
+        let remove = |slot: usize, cx: &mut TestAppContext| {
+            page.1
+                .update(cx, |editor, cx| editor.remove(BOLD, slot, cx));
         };
-        let same_as_new_note = if cfg!(target_os = "macos") {
-            "Cmd+Alt+N"
-        } else {
-            "Ctrl+Alt+N"
-        };
-        assert_eq!(
-            conflicting_action(&config, HotkeyAction::ToggleMain, same_as_new_note),
-            Some(HotkeyAction::NewNote)
-        );
-        // An action never conflicts with itself.
-        assert_eq!(
-            conflicting_action(&config, HotkeyAction::NewNote, same_as_new_note),
-            None
-        );
-        assert_eq!(
-            conflicting_action(&config, HotkeyAction::ToggleMain, "Ctrl+Alt+M"),
-            None
-        );
+        remove(0, cx);
+        assert!(keys(BOLD, cx).is_empty(), "switched off");
+        page.1.update(cx, |editor, cx| {
+            editor.choose(BOLD, keymap::default_keys(BOLD), false, cx);
+        });
+        assert_eq!(keys(BOLD, cx), ["secondary-b"]);
+        app.state
+            .read_with(cx, |state, _| assert_eq!(state.config().shortcuts, []));
     }
 
-    #[test]
-    fn key_caps_use_platform_names() {
-        let keys = display_keys("CmdOrCtrl+Shift+N");
-        let expected_primary = if cfg!(target_os = "macos") {
-            "Cmd"
-        } else {
-            "Ctrl"
-        };
-        assert_eq!(
-            keys,
-            vec![
-                SharedString::from(expected_primary),
-                "Shift".into(),
-                "N".into()
-            ]
-        );
-        assert!(display_keys(" + ").is_empty());
+    #[gpui_kit::test]
+    fn tab_goes_on_from_the_row_that_was_changed(cx: &mut TestAppContext) {
+        let _app = TestApp::start(&["note"], cx);
+        let page = open(cx);
+        record(&page, BOLD, 0, "f7", cx);
+        press(page.0, "tab", cx);
+        press(page.0, "enter", cx);
+        let recording = page.1.read_with(cx, |editor, _| {
+            let recording = editor.recording.as_ref();
+            recording.map(|recording| (recording.command, recording.slot))
+        });
+        assert_eq!(recording, Some((BOLD, 0)));
+    }
+
+    #[gpui_kit::test]
+    fn keys_of_commands_that_are_not_listed_are_free(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["note"], cx);
+        let page = open(cx);
+        let pin = Command::InApp(ShortcutId::MainPin);
+        let board = ShortcutId::MainBoard.shortcut().default_keys[0];
+        record(&page, pin, 0, board, cx);
+        assert!(notice(&page.1, cx).is_some());
+
+        app.state.update(cx, |state, cx| {
+            let config = AppConfig {
+                board_view: false,
+                ..state.config().clone()
+            };
+            assert!(state.save_config(&config, cx));
+        });
+        record(&page, pin, 0, board, cx);
+        assert_eq!(notice(&page.1, cx), None);
+        assert_eq!(keys(pin, cx), [board]);
+    }
+
+    #[gpui_kit::test]
+    fn keys_in_use_are_taken_only_when_the_user_says_so(cx: &mut TestAppContext) {
+        let _app = TestApp::start(&["note"], cx);
+        let page = open(cx);
+        let italic = Command::InApp(ShortcutId::Italic);
+        record(&page, BOLD, 0, "secondary-i", cx);
+        let text = notice(&page.1, cx).expect("a question");
+        assert!(text.contains("“Italic” (Markdown Editor)"), "{text}");
+        assert_eq!(keys(BOLD, cx), ["secondary-b"]);
+
+        // A click elsewhere is a no.
+        let elsewhere = bounds(page.0, "elsewhere", cx).expect("drawn");
+        click(page.0, elsewhere.center(), cx);
+        assert_eq!(notice(&page.1, cx), None);
+
+        record(&page, BOLD, 0, "secondary-i", cx);
+        let take = bounds(page.0, "take-shortcut", cx).expect("drawn");
+        click(page.0, take.center(), cx);
+        cx.run_until_parked();
+        assert_eq!(notice(&page.1, cx), None);
+        assert_eq!(keys(BOLD, cx), ["secondary-i"]);
+        assert!(keys(italic, cx).is_empty());
     }
 }

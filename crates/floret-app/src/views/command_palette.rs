@@ -33,6 +33,7 @@ use gpui_kit::{
 
 use crate::actions::ShortcutId;
 use crate::assets::Lucide;
+use crate::keymap::keys_of;
 use crate::state::{AppEvent, AppState, FloretAppGlobal};
 use crate::text::{AppText, tr, tr_app};
 use crate::theme::{note_palette_for, ui_rems};
@@ -931,9 +932,10 @@ impl CommandPalette {
                     .when(cmd.active, |this| {
                         this.child(Icon::new(Lucide::Check).xsmall().text_color(theme.link))
                     })
-                    .when_some(cmd.shortcut, |this, shortcut| {
-                        this.child(keystroke_caps(shortcut.shortcut().keys[0], cx))
-                    })
+                    .children(cmd.shortcut.and_then(|shortcut| {
+                        let key = keys_of(shortcut, cx).first()?;
+                        Some(keystroke_caps(&key.keystroke, cx))
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.execute_at(ix, cx);
                     }))

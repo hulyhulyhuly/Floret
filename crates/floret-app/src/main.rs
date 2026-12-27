@@ -15,12 +15,14 @@
 // backend gpui-kit is built on, so the app never depends on GPUI directly.
 extern crate gpui_kit as gpui;
 
+mod accelerators;
 mod actions;
 mod assets;
 mod cli;
 mod commands;
 mod integrations;
 mod keycaps;
+mod keymap;
 mod library;
 mod markdown_plugins;
 mod open_board;
@@ -188,11 +190,11 @@ fn start(start_as: GuiStart, inbox: platform_runtime::Inbox, cx: &mut App) -> an
         after_update,
     } = start_as;
     gpui_kit::init(cx);
-    actions::register_keybindings(cx);
 
     let dirs = AppDirs::resolve_with_home(home.as_deref().map(Path::as_os_str))
         .context("locating the app folders")?;
     let (config, config_problem) = load_config(&dirs);
+    keymap::install(&config, cx);
     let locale = state::resolve_locale(&config);
     let mut library = state::open_library(&config, &dirs).context("opening the notes folder")?;
     // Without the configured data folder, an empty default one is no sign of a

@@ -2,9 +2,9 @@
 //! Appearance, Editor, Desktop Tiles, Shortcuts, Storage). The Integrations page
 //! is about the computer instead, see [`crate::integrations`].
 //!
-//! The Shortcuts page edits the system-wide shortcuts and lists every in-app
-//! shortcut, read from [`crate::actions::SHORTCUTS`] like the key bindings
-//! themselves. `Ctrl/Cmd+/` opens it directly ([`open_settings_window_at`]).
+//! The Shortcuts page has the system-wide shortcuts and those of every command in
+//! Floret's windows, each to be changed in its row (see [`super::shortcuts`]).
+//! `Ctrl/Cmd+/` opens it directly ([`open_settings_window_at`]).
 //!
 //! Each change is saved at once through [`AppState::save_config`], which
 //! also applies its side effects (locale, theme, launch at login, global
@@ -31,16 +31,16 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Axis, Context, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, WeakEntity, Window, div,
     size,
 };
 
-use crate::actions::{SHORTCUTS, Shortcut, ShortcutGroup};
+use crate::actions::{ShortcutGroup, ShortcutId};
 use crate::assets::Lucide;
 use crate::integrations::Integrations;
+use crate::keymap::{self, Command};
 use crate::state::{AppEvent, AppState, FloretAppGlobal, WindowSlot};
 use crate::text::{AppText, tr, tr_app, tr_app_fmt, tr_fmt};
 use crate::theme::ui_rems;
@@ -52,9 +52,9 @@ use crate::views::font_picker::{
 };
 use crate::views::integrations::integrations_page;
 use crate::views::question::Question;
-use crate::views::shortcuts::{ShortcutEditor, action_label};
+use crate::views::shortcuts::ShortcutEditor;
 use crate::views::updates::updates_group;
-use crate::views::widgets::{blossom_badge, key_cap, keystroke_caps, show_window_toast, title_bar};
+use crate::views::widgets::{blossom_badge, show_window_toast, title_bar};
 use crate::views::{centered_window_options, open_in_slot, update_view_in};
 
 /// A page of the settings window, in sidebar order.
@@ -113,6 +113,11 @@ fn open_settings(page: Option<SettingsPage>, cx: &mut App) {
     });
 }
 
+/// How wide the list of pages is, and the least that a page needs beside it to have the
+/// keys of a shortcut on one line with its label, both at 100 % UI scale.
+const SIDEBAR_WIDTH: f32 = 210.;
+const SHORTCUT_ROW_WIDTH: f32 = 480.;
+
 /// Value of the "follow the OS" language choice in the language dropdown.
 const SYSTEM_LOCALE: &str = "system";
 
@@ -122,7 +127,7 @@ pub struct SettingsView {
     settings_state: Entity<SettingsState>,
     /// The page that was on display when it last changed.
     shown_page: usize,
-    shortcuts: Vec<(HotkeyAction, Entity<ShortcutEditor>)>,
+    shortcuts: Entity<ShortcutEditor>,
     /// Tile opacity in percent.
     opacity: Entity<SliderState>,
     /// UI scale in percent.
@@ -146,10 +151,7 @@ impl SettingsView {
             state.set_selected_index(page_index(page), cx);
             state
         });
-        let shortcuts = HotkeyAction::ALL
-            .into_iter()
-            .map(|action| (action, cx.new(|cx| ShortcutEditor::new(action, window, cx))))
-            .collect();
+        let shortcuts = ShortcutEditor::new(window, cx);
         let percent = whole_percent(app.read(cx).config().tile_opacity);
         let opacity = cx.new(|_| {
             SliderState::new()
@@ -182,6 +184,8 @@ impl SettingsView {
             cx.observe(&app, |_, _, cx| cx.notify()),
             cx.observe(&Updates::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Integrations::global(cx), |_, _, cx| cx.notify()),
+            // It draws the rows of the shortcuts.
+            cx.observe(&shortcuts, |_, _, cx| cx.notify()),
             cx.observe(&settings_state, |this, state, cx| {
                 let page = state.read(cx).selected_index().page_ix;
                 if page != std::mem::replace(&mut this.shown_page, page) {
@@ -683,41 +687,63 @@ impl SettingsView {
         }
     }
 
-    fn shortcuts_page(&self, cx: &App) -> SettingPage {
+    fn shortcuts_page(&self, window: &Window, cx: &App) -> SettingPage {
         let hint = if crate::platform_runtime::hotkeys_available(cx) {
             AppText::ShortcutsHint
         } else {
             AppText::ShortcutsUnavailable
         };
-        let items = self.shortcuts.iter().map(|(action, editor)| {
-            let editor = editor.clone();
-            SettingItem::new(
-                tr(cx, action_label(*action)),
-                SettingField::render(move |_, _, _| editor.clone()),
-            )
+        let row_width = ui_rems(SIDEBAR_WIDTH + SHORTCUT_ROW_WIDTH);
+        let has_room = window.viewport_size().width >= row_width.to_pixels(cx.theme().font_size);
+        let row = |command: Command, field: SettingField<SharedString>| {
+            let item = SettingItem::new(command.label(cx), field);
+            item.layout(if has_room {
+                Axis::Horizontal
+            } else {
+                WIDE_FIELD
+            })
+        };
+        let keys_field = |command: Command| {
+            let editor = self.shortcuts.clone();
+            SettingField::render(move |options, window, cx| {
+                let layout = options.layout();
+                editor.update(cx, |editor, cx| {
+                    editor.render_row(command, layout, window, cx)
+                })
+            })
+        };
+        let global = HotkeyAction::ALL.into_iter().enumerate();
+        let global = global.map(|(index, action)| {
+            let command = Command::Global(action);
+            let field = keys_field(command);
+            // The page has a button that resets everything on it, row by row. Here
+            // one question is better than losing dozens of choices to one click.
+            let field = if index == 0 {
+                field.on_reset(any_shortcut_changed, ask_to_reset_shortcuts)
+            } else {
+                field
+            };
+            row(command, field)
         });
         let global = SettingGroup::new()
             .title(tr_app(cx, AppText::GlobalShortcuts))
             .description(tr_app(cx, hint))
-            .items(items);
+            .items(global);
         let page = SettingPage::new(tr(cx, TextKey::SettingsShortcuts))
             .icon(Icon::new(Lucide::Keyboard))
             .description(tr_app(cx, AppText::InAppShortcutsHint))
-            .resettable(false)
             .group(global);
-        let has_boards = FloretAppGlobal::state(cx).read(cx).config().board_view;
+        let has_boards = read_config(cx, |config| config.board_view);
         let groups = ShortcutGroup::ALL.into_iter();
         let groups = groups.filter(|group| has_boards || *group != ShortcutGroup::Board);
         groups.fold(page, |page, group| {
-            let rows = SHORTCUTS
+            let rows = ShortcutId::ALL
                 .iter()
-                .filter(|shortcut| shortcut.is_listed(has_boards))
-                .filter(|shortcut| shortcut.scope.group() == group)
-                .map(|shortcut| {
-                    SettingItem::new(
-                        shortcut.label.text(cx),
-                        SettingField::render(move |_, _, cx| shortcut_keys(shortcut, cx)),
-                    )
+                .filter(|id| id.shortcut().is_available(has_boards))
+                .filter(|id| id.shortcut().scope.group() == group)
+                .map(|id| {
+                    let command = Command::InApp(*id);
+                    row(command, keys_field(command))
                 });
             // The titles alone are too quiet to tell the groups of a long
             // list apart.
@@ -826,7 +852,7 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let pages: Vec<SettingPage> = SettingsPage::ALL
             .into_iter()
@@ -835,7 +861,7 @@ impl Render for SettingsView {
                 SettingsPage::Appearance => self.appearance_page(cx),
                 SettingsPage::Editor => self.editor_page(cx),
                 SettingsPage::Tiles => self.tiles_page(cx),
-                SettingsPage::Shortcuts => self.shortcuts_page(cx),
+                SettingsPage::Shortcuts => self.shortcuts_page(window, cx),
                 SettingsPage::Integrations => integrations_page(cx),
                 SettingsPage::Storage => self.storage_page(cx),
             })
@@ -858,7 +884,7 @@ impl Render for SettingsView {
                     Settings::new("floret-settings")
                         .state(&self.settings_state)
                         .searchable(false)
-                        .sidebar_width(ui_rems(210.).to_pixels(theme.font_size))
+                        .sidebar_width(ui_rems(SIDEBAR_WIDTH).to_pixels(theme.font_size))
                         .pages(pages),
                 ),
             )
@@ -892,33 +918,31 @@ fn confirm_migration(target: PathBuf, window: &mut Window, cx: &mut App) {
     });
 }
 
-// ----- Shortcut cheat sheet ----------------------------------------------
+// ----- Shortcuts ---------------------------------------------------------
+
+fn any_shortcut_changed(cx: &App) -> bool {
+    let global = HotkeyAction::ALL.into_iter().map(Command::Global);
+    let in_app = ShortcutId::ALL.iter().map(|id| Command::InApp(*id));
+    read_config(cx, |config| {
+        let mut commands = global.chain(in_app);
+        commands.any(|command| keymap::is_changed(command, config, cx))
+    })
+}
+
+fn ask_to_reset_shortcuts(window: &mut Window, cx: &mut App) {
+    let question = Question {
+        title: tr_app(cx, AppText::ResetShortcutsConfirm).into(),
+        description: tr_app(cx, AppText::ResetShortcutsHint).into(),
+        yes: tr_app(cx, AppText::ResetShortcuts),
+        yes_variant: ButtonVariant::Danger,
+    };
+    question.ask(window, cx, |cx| update_config(cx, keymap::reset));
+}
 
 fn page_index(page: SettingsPage) -> SelectIndex {
     SelectIndex {
         page_ix: page.index(),
         group_ix: None,
-    }
-}
-
-/// The keys of an in-app shortcut: alternatives separated by a slash, a
-/// numbered series as a range (Ctrl Alt 1 to 6).
-fn shortcut_keys(shortcut: &'static Shortcut, cx: &App) -> impl IntoElement + use<> {
-    let muted = cx.theme().muted_foreground;
-    let separator = move |text: &'static str| div().text_xs().text_color(muted).child(text);
-    let row = h_flex().gap_1().items_center();
-    match shortcut.keys {
-        [first, .., last] if shortcut.series => {
-            let os = crate::keycaps::host_os(cx);
-            let last_key = crate::keycaps::key_caps(last, os).pop().unwrap_or_default();
-            row.child(keystroke_caps(first, cx))
-                .child(separator("–"))
-                .child(key_cap(last_key, cx))
-        }
-        keys => keys.iter().enumerate().fold(row, |row, (index, keys)| {
-            row.when(index > 0, |row| row.child(separator("/")))
-                .child(keystroke_caps(keys, cx))
-        }),
     }
 }
 
@@ -1003,7 +1027,7 @@ fn number_item(
 fn default_note_color(cx: &App) -> Div {
     let target = ColorTarget::NewNotes;
     let current = target.color(cx).unwrap_or_default();
-    let swatches = Swatches::new(target, current, 14., move |choice, window, cx| {
+    let swatches = Swatches::new(current, 14., move |choice, window, cx| {
         target.choose(choice, window, cx);
     });
     v_flex()
@@ -1068,11 +1092,20 @@ mod tests {
     /// The UI scale is set in this very window, which keeps its size while the
     /// controls in it grow.
     #[gpui_kit::test]
-    fn sliders_and_font_pickers_stay_in_the_window(cx: &mut TestAppContext) {
+    fn fields_stay_in_the_window(cx: &mut TestAppContext) {
         let app = TestApp::start(&["existing"], cx);
         for (page, selectors) in [
             (SettingsPage::Appearance, &["percent", "font-reset"][..]),
             (SettingsPage::Tiles, &["percent"][..]),
+            // The rows with the most keys, and the one with the longest.
+            (
+                SettingsPage::Shortcuts,
+                &[
+                    "shortcut-QuickNoteClose",
+                    "shortcut-ZoomIn",
+                    "shortcut-TileMoveForward",
+                ][..],
+            ),
         ] {
             cx.update(|cx| open_settings_window_at(page, cx));
             cx.run_until_parked();
@@ -1084,7 +1117,7 @@ mod tests {
                 app.zoom(scale, cx);
                 for width in [px(620.), px(700.), px(820.)] {
                     // High enough to draw every row.
-                    resize(window, size(width, px(3000.)), cx);
+                    resize(window, size(width, px(20_000.)), cx);
                     for selector in selectors {
                         let last = bounds(window, selector, cx).expect("drawn");
                         assert!(

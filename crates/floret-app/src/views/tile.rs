@@ -1401,7 +1401,15 @@ impl TileView {
                 PaletteSide::Below
             };
             let target = ColorTarget::Note(note_id);
-            controls.child(color_orb(target, note.color, palette_side, window, cx))
+            let keys = ShortcutId::TileColor;
+            controls.child(color_orb(
+                target,
+                note.color,
+                keys,
+                palette_side,
+                window,
+                cx,
+            ))
         };
         let controls = controls
             .child(title_bar_separator(palette))

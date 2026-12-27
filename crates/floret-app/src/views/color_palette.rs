@@ -15,7 +15,7 @@ use gpui_kit::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
-use crate::actions::color_hint;
+use crate::actions::ShortcutId;
 use crate::assets::Lucide;
 use crate::state::FloretAppGlobal;
 use crate::text::{AppText, tr, tr_app};
@@ -80,14 +80,13 @@ pub(crate) struct Swatches {
     current: NoteColor,
     /// At 100 % UI scale.
     diameter: f32,
-    /// Whether number keys pick colors here, for the tooltips to tell.
-    has_keys: bool,
+    /// The keys that pick a ready-made color here, for the tooltips to tell.
+    keys: Option<ShortcutId>,
     on_choice: Rc<dyn Fn(Choice, &mut Window, &mut App)>,
 }
 
 impl Swatches {
     pub(crate) fn new(
-        target: ColorTarget,
         current: NoteColor,
         diameter: f32,
         on_choice: impl Fn(Choice, &mut Window, &mut App) + 'static,
@@ -95,9 +94,14 @@ impl Swatches {
         Self {
             current,
             diameter,
-            has_keys: matches!(target, ColorTarget::Note(_)),
+            keys: None,
             on_choice: Rc::new(on_choice),
         }
+    }
+
+    pub(crate) const fn with_keys(mut self, keys: ShortcutId) -> Self {
+        self.keys = Some(keys);
+        self
     }
 
     /// The ready-made colors.
@@ -107,10 +111,9 @@ impl Swatches {
             .enumerate()
             .map(|(index, color)| {
                 let name = tr(cx, TextKey::from(color));
-                let hint = if self.has_keys {
-                    color_hint(index, name, cx)
-                } else {
-                    name.into()
+                let hint = match self.keys {
+                    Some(keys) => keys.item_hint(index, name, cx),
+                    None => name.into(),
                 };
                 self.swatch(("preset", index), color, hint, cx)
             });
