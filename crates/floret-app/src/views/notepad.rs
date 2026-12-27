@@ -11,9 +11,8 @@
 //! right on top of another one.
 //!
 //! The one header row holds the note's color ([`color_orb`]) and category and
-//! what can be done with the window. In a narrow window "Save & Close" shows
-//! only its icon first, then the title is cut off, then the category: every
-//! control stays in reach.
+//! what can be done with the window. In a narrow window the title is cut off
+//! first, then the category: every control stays in reach.
 //!
 //! Keyboard: the root carries [`QUICK_NOTE_CONTEXT`]; `Ctrl/Cmd+Enter`,
 //! `Ctrl/Cmd+W` and Escape save and close (see [`crate::actions`]).
@@ -23,11 +22,10 @@ use floret_core::markdown::derive_title;
 use floret_core::model::NoteId;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{self, Icon, Sizable as _, StyledExt as _, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, Size, Styled as _, Subscription,
-    WeakEntity, Window, WindowBounds, WindowOptions, div, px,
+    IntoElement, ParentElement as _, Render, SharedString, Size, Styled as _, Subscription,
+    WeakEntity, Window, WindowBounds, WindowOptions, div,
 };
 
 use crate::actions::{
@@ -46,8 +44,7 @@ use crate::views::widgets::{
 };
 use crate::views::window_place::{cascaded, window_geometry};
 use crate::views::{
-    LONG_TEXT, TITLE_BAR_START_PADDING, centered_window_options, note_actions, open_in_slot,
-    rescaled_window_size,
+    LONG_TEXT, centered_window_options, note_actions, open_in_slot, rescaled_window_size,
 };
 
 /// The smallest window at 100 % UI scale.
@@ -55,14 +52,6 @@ const MIN_SIZE: Size<f32> = Size {
     width: 300.,
     height: 220.,
 };
-/// What the header holds at 100 % UI scale when the title and "Save & Close"
-/// are spelled out next to a category of ordinary length.
-const LABELED_HEADER_WIDTH: f32 = 380.;
-
-/// Whether a window this wide spells out "Save & Close".
-fn has_room_for_save_label(width: Pixels, rem: Pixels) -> bool {
-    width >= px(TITLE_BAR_START_PADDING) + ui_rems(LABELED_HEADER_WIDTH).to_pixels(rem)
-}
 
 /// Opens a quick-note window for `note_id`, or for a new note when `None`.
 pub fn open_quick_note_window(note_id: Option<NoteId>, cx: &mut App) {
@@ -112,6 +101,8 @@ pub struct QuickNoteView {
     note_id: NoteId,
     /// What the window is called: the first line of its text, as soon as there is one.
     title: SharedString,
+    /// Whether it is that line. The header only shows such a title.
+    is_named: bool,
     editor: Entity<NoteEditorPane>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -191,6 +182,7 @@ impl QuickNoteView {
             app,
             note_id,
             title: SharedString::default(),
+            is_named: false,
             editor,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -207,13 +199,20 @@ impl QuickNoteView {
         let text = self.editor.read(cx).text(cx);
         // Reading a long text takes a while. What is saved of it will do then.
         let is_read = note.title_override.is_none() && text.len() <= LONG_TEXT;
-        let title = is_read
+        let name = is_read
             .then(|| derive_title(&text))
             .flatten()
-            .unwrap_or_else(|| note.display_title(tr(cx, TextKey::QuickNote)));
-        if self.title != title {
+            .unwrap_or_else(|| note.display_title(""));
+        let is_named = !name.is_empty();
+        let title = if is_named {
+            name.into()
+        } else {
+            SharedString::from(tr(cx, TextKey::QuickNote))
+        };
+        if self.title != title || self.is_named != is_named {
             window.set_window_title(&title);
-            self.title = title.into();
+            self.title = title;
+            self.is_named = is_named;
             cx.notify();
         }
     }
@@ -347,8 +346,6 @@ impl Render for QuickNoteView {
         let tool = |id: &'static str, icon: Lucide, tooltip: SharedString| {
             Button::new(id).icon(icon).ghost().xsmall().tooltip(tooltip)
         };
-        let show_save_label =
-            has_room_for_save_label(window.viewport_size().width, window.rem_size());
         let target = ColorTarget::Note(self.note_id);
         let keys = ShortcutId::QuickNoteColor;
         let color = color_orb(target, note.color, keys, PaletteSide::Below, window, cx);
@@ -377,7 +374,7 @@ impl Render for QuickNoteView {
                             .text_sm()
                             .font_semibold()
                             .text_color(palette.accent)
-                            .child(self.title.clone()),
+                            .children(self.is_named.then(|| self.title.clone())),
                     )
                     .child(
                         title_bar_controls()
@@ -436,9 +433,6 @@ impl Render for QuickNoteView {
                                     ShortcutId::QuickNoteClose
                                         .hint(tr_app(cx, AppText::SaveAndClose), cx),
                                 )
-                                .when(show_save_label, |this| {
-                                    this.label(tr_app(cx, AppText::SaveAndClose))
-                                })
                                 .debug_selector(|| "qn-save-close".into())
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
@@ -474,7 +468,7 @@ mod tests {
 
     use floret_core::storage::NoteStore as _;
     use gpui_kit::base::test_support;
-    use gpui_kit::{AnyWindowHandle, TestAppContext, VisualTestContext, size};
+    use gpui_kit::{AnyWindowHandle, TestAppContext, VisualTestContext, px, size};
 
     use super::*;
     use crate::state::SAVE_RETRY_DELAY;
@@ -513,6 +507,10 @@ mod tests {
             view::<QuickNoteView>(window, cx).read_with(cx, |view, _| view.title.clone())
         };
         assert_eq!(name(first, cx), "Quick Note");
+        let is_in_header = |cx: &mut TestAppContext| {
+            view::<QuickNoteView>(first, cx).read_with(cx, |view, _| view.is_named)
+        };
+        assert!(!is_in_header(cx), "that is only for the taskbar");
         // From its own window: that one tells where it is, too.
         cx.dispatch_action(first, crate::actions::QuickNote);
         cx.run_until_parked();
@@ -534,6 +532,7 @@ mod tests {
         // By the first line that they have now, not just once it is saved.
         cx.simulate_input(first, "# milk");
         assert_eq!(name(first, cx), "milk");
+        assert!(is_in_header(cx));
         cx.simulate_keystrokes(first, "enter");
         cx.simulate_input(first, "and eggs");
         assert_eq!(name(first, cx), "milk");
@@ -612,15 +611,6 @@ mod tests {
         let last = bounds(window, "qn-save-close", cx).expect("drawn");
         assert!(last.size.width > px(30.), "zoomed: {last:?}");
         assert!(last.right() <= asked_for.width, "{last:?} in {asked_for:?}");
-    }
-
-    #[test]
-    fn save_and_close_is_spelled_out_only_with_room_beside_the_title() {
-        let rem = px(16.);
-        assert!(!has_room_for_save_label(px(MIN_SIZE.width), rem));
-        assert!(has_room_for_save_label(px(480.), rem));
-        // Bigger text needs a wider window.
-        assert!(!has_room_for_save_label(px(480.), px(24.)));
     }
 
     #[gpui_kit::test]

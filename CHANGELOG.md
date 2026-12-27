@@ -124,7 +124,7 @@ The section of a version is also the text of its release on GitHub.
 - More room for the list of notes. Categories and tags can be folded, and leave most of
   the sidebar to the list. It has a button in the title bar, and does not get wider with
   the window.
-- The title bar says in words what is used most. The rest is in a menu.
+- The title bar only has the buttons that are used most. The rest is in a menu.
 - The list of notes, the categories, the tags and the toolbar can be used with the
   keyboard: each is one stop for `Tab`, and the arrow keys go on from there. `Enter` in the
   search opens the first note that was found.

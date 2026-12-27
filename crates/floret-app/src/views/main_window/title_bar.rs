@@ -20,28 +20,18 @@ use crate::actions::{
 use crate::assets::Lucide;
 use crate::state::AppEvent;
 use crate::text::{AppText, tr, tr_app};
-use crate::theme::{px_at_100, ui_rems};
+use crate::theme::ui_rems;
 use crate::views::note_actions;
 use crate::views::widgets::{
     blossom_badge, title_bar, title_bar_controls, title_bar_row, toggle_look,
 };
 
-/// How wide the window has to be, at 100 % UI scale, for these buttons to say in words what
-/// they do.
-const ROOM_FOR_NEW_NOTE: f32 = 760.;
-const ROOM_FOR_QUICK_NOTE: f32 = 900.;
-
 impl MainWindow {
-    pub(super) fn render_title_bar(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    pub(super) fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let state = self.app.read(cx);
         let untitled = tr(cx, TextKey::Untitled);
         let active_title = state.active_note().map(|note| note.display_title(untitled));
         let has_boards = state.config().board_view;
-        let width = px_at_100(window.viewport_size().width, cx.theme().font_size);
         let tool = |id: &'static str, icon: Lucide, hint: SharedString| {
             Button::new(id).icon(icon).ghost().small().tooltip(hint)
         };
@@ -110,9 +100,6 @@ impl MainWindow {
                                     Lucide::SquarePen,
                                     ShortcutId::NewNote.hint(tr(cx, TextKey::NewNote), cx),
                                 )
-                                .when(width >= ROOM_FOR_NEW_NOTE, |this| {
-                                    this.label(tr(cx, TextKey::NewNote))
-                                })
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(NewNote), cx);
                                 }),
@@ -123,9 +110,6 @@ impl MainWindow {
                                     Lucide::Zap,
                                     ShortcutId::QuickNote.hint(tr(cx, TextKey::QuickNote), cx),
                                 )
-                                .when(width >= ROOM_FOR_QUICK_NOTE, |this| {
-                                    this.label(tr(cx, TextKey::QuickNote))
-                                })
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.request(AppEvent::RequestOpenQuickNote, cx);

@@ -869,7 +869,7 @@ impl Render for MainWindow {
         let theme = cx.theme().clone();
         let rem = theme.font_size;
         self.fit_sidebar(rem, window, cx);
-        let title_bar = self.render_title_bar(window, cx);
+        let title_bar = self.render_title_bar(cx);
         let sidebar = self.render_sidebar(cx);
         let workspace = self.render_workspace(window, cx);
         let status_bar = self.render_status_bar(cx);
