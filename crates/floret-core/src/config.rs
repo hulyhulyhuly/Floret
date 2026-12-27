@@ -176,21 +176,21 @@ pub struct AppConfig {
     pub tile_double_click_to_edit: bool = true,
     /// See [`TILE_OPACITY_RANGE`].
     pub tile_opacity: f32 = 0.96,
-    /// Tiles can be linked with each other (see [`crate::links`]). Off by default
-    /// while it is an experiment; links that exist are kept either way.
-    pub tile_links: bool,
+    /// Tiles can be linked with each other (see [`crate::links`]). Links that exist are
+    /// kept while this is off.
+    pub tile_links: bool = true,
     /// While [`Self::tile_links`] is on, the tiles linked with the one in front, or with
     /// the one that the pointer rests on, have a frame.
     pub tile_link_resonance: bool = true,
     /// A tile that is let go near another one or the edge of the screen lines up
-    /// with it. Off by default while it is an experiment.
-    pub tile_snapping: bool,
+    /// with it.
+    pub tile_snapping: bool = true,
     /// A tile that is let go over another one shares its window from then on (see
-    /// [`crate::groups`]). Off by default while it is an experiment.
-    pub tile_docking: bool,
-    /// The main window can lay notes out on boards (see [`crate::boards`]). Off by default
-    /// while it is an experiment; boards that exist are kept either way.
-    pub board_view: bool,
+    /// [`crate::groups`]).
+    pub tile_docking: bool = true,
+    /// The main window can lay notes out on boards (see [`crate::boards`]). Boards that
+    /// exist are kept while this is off.
+    pub board_view: bool = true,
     /// Raw HTML embedded in notes is rendered rather than shown as text.
     pub render_raw_html: bool = true,
     /// Custom data directory; `None` uses the platform default. Must be
@@ -739,11 +739,11 @@ mod tests {
             tile_render_markdown: false,
             tile_double_click_to_edit: false,
             tile_opacity: 0.75,
-            tile_links: true,
+            tile_links: false,
             tile_link_resonance: false,
-            tile_snapping: true,
-            tile_docking: true,
-            board_view: true,
+            tile_snapping: false,
+            tile_docking: false,
+            board_view: false,
             render_raw_html: false,
             data_dir_override: Some(absolute_dir()),
             ui_scale: 1.35,

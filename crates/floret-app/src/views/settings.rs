@@ -408,6 +408,15 @@ impl SettingsView {
                             },
                         ))
                         .disabled(!tray),
+                    )
+                    .item(
+                        switch_item(
+                            tr_app(cx, AppText::BoardView),
+                            |c| c.board_view,
+                            |c, v| c.board_view = v,
+                            defaults.board_view,
+                        )
+                        .description(tr_app(cx, AppText::BoardViewHint)),
                     ),
             )
             .group(updates_group(cx))
@@ -620,56 +629,53 @@ impl SettingsView {
                 .layout(WIDE_FIELD)
                 .description(tr_app(cx, AppText::TileOpacityHint)),
             );
-        let links = switch_item(
-            tr_app(cx, AppText::TileLinks),
-            |c| c.tile_links,
-            |c, v| c.tile_links = v,
-            defaults.tile_links,
-        )
-        .description(tr_app(cx, AppText::TileLinksHint));
-        let resonance = switch_item(
-            tr_app(cx, AppText::TileLinkResonance),
-            |c| c.tile_link_resonance,
-            |c, v| c.tile_link_resonance = v,
-            defaults.tile_link_resonance,
-        )
-        .description(tr_app(cx, AppText::TileLinkResonanceHint));
-        let snapping = capabilities.placement.then(|| {
-            switch_item(
-                tr_app(cx, AppText::TileSnapping),
-                |c| c.tile_snapping,
-                |c, v| c.tile_snapping = v,
-                defaults.tile_snapping,
+        let has_links = self.app.read(cx).config().tile_links;
+        let links = SettingGroup::new()
+            .title(tr_app(cx, AppText::Links))
+            .item(
+                switch_item(
+                    tr_app(cx, AppText::TileLinks),
+                    |c| c.tile_links,
+                    |c, v| c.tile_links = v,
+                    defaults.tile_links,
+                )
+                .description(tr_app(cx, AppText::TileLinksHint)),
             )
-            .description(tr_app(cx, AppText::TileSnappingHint))
-        });
-        let docking = capabilities.placement.then(|| {
-            switch_item(
-                tr_app(cx, AppText::TileDocking),
-                |c| c.tile_docking,
-                |c, v| c.tile_docking = v,
-                defaults.tile_docking,
+            .item(
+                switch_item(
+                    tr_app(cx, AppText::TileLinkResonance),
+                    |c| c.tile_link_resonance,
+                    |c, v| c.tile_link_resonance = v,
+                    defaults.tile_link_resonance,
+                )
+                .description(tr_app(cx, AppText::TileLinkResonanceHint))
+                .disabled(!has_links),
+            );
+        let arranging = SettingGroup::new()
+            .title(tr_app(cx, AppText::ArrangingTiles))
+            .item(
+                switch_item(
+                    tr_app(cx, AppText::TileSnapping),
+                    |c| c.tile_snapping,
+                    |c, v| c.tile_snapping = v,
+                    defaults.tile_snapping,
+                )
+                .description(tr_app(cx, AppText::TileSnappingHint)),
             )
-            .description(tr_app(cx, AppText::TileDockingHint))
-        });
-        let boards = switch_item(
-            tr_app(cx, AppText::BoardView),
-            |c| c.board_view,
-            |c, v| c.board_view = v,
-            defaults.board_view,
-        )
-        .description(tr_app(cx, AppText::BoardViewHint));
-        let experiments = SettingGroup::new()
-            .title(tr_app(cx, AppText::Experiments))
-            .item(links)
-            .item(resonance)
-            .items(snapping)
-            .items(docking)
-            .item(boards);
+            .item(
+                switch_item(
+                    tr_app(cx, AppText::TileDocking),
+                    |c| c.tile_docking,
+                    |c, v| c.tile_docking = v,
+                    defaults.tile_docking,
+                )
+                .description(tr_app(cx, AppText::TileDockingHint)),
+            );
         let page = SettingPage::new(tr(cx, TextKey::SettingsTiles))
             .icon(Icon::new(Lucide::StickyNote))
             .group(group)
-            .group(experiments);
+            .groups(capabilities.placement.then_some(arranging))
+            .group(links);
         if capabilities.always_on_top || capabilities.desktop_layer {
             page
         } else {

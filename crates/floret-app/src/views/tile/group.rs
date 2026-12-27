@@ -759,7 +759,6 @@ fn has_room_for_progress(is_front: bool, window_width: Pixels, rem: Pixels) -> b
 mod tests {
     use std::time::Duration;
 
-    use floret_core::config::AppConfig;
     use floret_core::model::NoteGeometry;
     use floret_core::storage::NoteStore as _;
     use gpui_kit::{
@@ -1085,11 +1084,6 @@ mod tests {
     fn links_between_tiles_in_one_window_need_no_frame(cx: &mut TestAppContext) {
         let (app, window) = start(&["first", "second", "third"], GroupLayout::Tabs, cx);
         app.state.update(cx, |state, cx| {
-            let config = AppConfig {
-                tile_links: true,
-                ..state.config().clone()
-            };
-            assert!(state.save_config(&config, cx));
             state.toggle_note_link(app.notes[0], app.notes[1], cx);
             state.detach_tile(app.notes[2], None, cx);
         });

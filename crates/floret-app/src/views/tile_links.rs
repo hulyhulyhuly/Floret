@@ -1,7 +1,7 @@
-//! Links between desktop tiles: an experiment, off by default
-//! ([`AppConfig::tile_links`](floret_core::config::AppConfig::tile_links)).
+//! Links between desktop tiles.
+//! [`AppConfig::tile_links`](floret_core::config::AppConfig::tile_links) switches them off.
 //!
-//! While it is on, a tile that is not rolled up ends with a strip: a handle, and a
+//! A tile that is not rolled up ends with a strip: a handle, and a
 //! chip for every note its own is linked with, which leads to that note's tile. A menu
 //! holds the chips there is no room for. Dragging the handle onto another tile links
 //! the note to that one; doing it again takes the link back. Clicking the handle offers
@@ -908,23 +908,11 @@ mod tests {
         y: px(-50.),
     };
 
-    /// The app with the experiment switched on and a tile for each note.
+    /// The app with a tile for each note.
     fn start(bodies: &[&str], cx: &mut TestAppContext) -> (TestApp, Vec<AnyWindowHandle>) {
         let app = TestApp::start(bodies, cx);
-        switch_on(&app, cx);
         let tiles = app.notes.iter().map(|id| app.open_tile(*id, cx)).collect();
         (app, tiles)
-    }
-
-    fn switch_on(app: &TestApp, cx: &mut TestAppContext) {
-        app.state.update(cx, |state, cx| {
-            let config = AppConfig {
-                tile_links: true,
-                ..state.config().clone()
-            };
-            assert!(state.save_config(&config, cx));
-        });
-        cx.run_until_parked();
     }
 
     fn link(app: &TestApp, source: usize, target: usize, cx: &mut TestAppContext) {
@@ -990,19 +978,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn only_the_experiment_adds_a_strip(cx: &mut TestAppContext) {
-        let app = TestApp::start(&["first", "second"], cx);
+    fn the_strip_goes_with_its_switch_and_when_a_tile_is_rolled_up(cx: &mut TestAppContext) {
+        let (app, tiles) = start(&["first", "second"], cx);
         link(&app, 0, 1, cx);
-        let tile = app.open_tile(app.notes[0], cx);
-        assert_eq!(bounds(tile, "link-strip", cx), None);
-        assert_eq!(frame(&app, 1, cx), None);
+        let has_strip = |cx: &mut TestAppContext| bounds(tiles[0], "link-strip", cx).is_some();
+        assert!(has_strip(cx));
+        for is_there in [false, true] {
+            cx.dispatch_action(tiles[0], ToggleTileShade);
+            cx.run_until_parked();
+            assert_eq!(has_strip(cx), is_there);
+        }
 
-        switch_on(&app, cx);
-        assert!(bounds(tile, "link-strip", cx).is_some());
-        // Rolled up, a tile is nothing but its header.
-        cx.dispatch_action(tile, ToggleTileShade);
+        app.state.update(cx, |state, cx| {
+            assert!(state.change_config(|config| config.tile_links = false, cx));
+        });
         cx.run_until_parked();
-        assert_eq!(bounds(tile, "link-strip", cx), None);
+        assert!(!has_strip(cx));
+        assert_eq!(frame(&app, 1, cx), None);
     }
 
     #[gpui_kit::test]
@@ -1132,7 +1124,6 @@ mod tests {
     #[gpui_kit::test]
     fn a_chip_opens_the_other_tile(cx: &mut TestAppContext) {
         let app = TestApp::start(&["first", "second"], cx);
-        switch_on(&app, cx);
         link(&app, 0, 1, cx);
         // From the note at the end of the link, which does not store it.
         let tile = app.open_tile(app.notes[1], cx);
@@ -1278,7 +1269,6 @@ mod tests {
             &["source", "first target", "second one", "third of them"],
             cx,
         );
-        switch_on(&app, cx);
         for target in 1..4 {
             link(&app, 0, target, cx);
         }

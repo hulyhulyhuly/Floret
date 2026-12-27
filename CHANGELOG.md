@@ -38,21 +38,15 @@ The section of a version is also the text of its release on GitHub.
   headers can be dragged to another place, or out of the window to give a tile its own
   again. In a stack, each note collapses to its header. The window moves, rolls up and
   stays on top as a whole, and comes back like that after a restart.
-- On Windows and Linux, text fields also know Ctrl+Insert for copying, Shift+Insert for
-  pasting, and Shift+Delete for cutting.
-
-**Experiments**, which are off until you switch them on under *Settings → Desktop
-Tiles*:
-
+- Dragging tiles together: hold a tile over another one for a moment and let go, and
+  both share a window (Windows and macOS). The other one shows how: behind tabs in the
+  middle, below each other at the top or the bottom.
 - Links between tiles: drag the link icon at the bottom of a tile onto another one.
   Linked tiles light up together and open each other. A click on the icon links
   tiles without dragging, and gathers the linked ones side by side (Windows and
   macOS). A tile that is rolled up shows how many links it has.
 - Snapping tiles: a tile that you let go near another one, or near the edge of the
   screen, lines up with it (Windows and macOS).
-- Dragging tiles together: hold a tile over another one for a moment and let go, and
-  both share a window (Windows and macOS). The other one shows how: behind tabs in the
-  middle, below each other at the top or the bottom.
 - Boards: lay notes out in the main window, with `Ctrl/Cmd+4` or the button beside the
   three views. Drag notes there from the list. Each has a card, the links between them
   are lines, and a line that you drag from the dot of a card to another one links the
@@ -60,6 +54,10 @@ Tiles*:
   arranges cards by their links. Double-click a card to edit its note next to the
   board. A board goes to Obsidian and other programs, and comes back, as a
   [JSON Canvas](https://jsoncanvas.org) file with the notes as Markdown files.
+- Links, snapping and dragging tiles together can be switched off under *Settings →
+  Desktop Tiles*, and boards under *Settings → General*.
+- On Windows and Linux, text fields also know Ctrl+Insert for copying, Shift+Insert for
+  pasting, and Shift+Delete for cutting.
 
 **For scripts and AI tools**
 

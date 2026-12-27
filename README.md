@@ -63,6 +63,11 @@ and see [Install](#install) for what to do with it.
   or paste what *Copy Link* in the menu of a note gives you, which keeps leading there
   when the title changes. `Ctrl/Cmd+L` links a note to any other one without a change
   to its text. The status bar shows the linked notes, in both directions.
+- **Boards**: lay notes out in the main window (`Ctrl/Cmd+4`). Each one has a card,
+  the links between notes are lines, and a line dragged from the dot of a card to
+  another one links the two. Frames keep cards together, and *Tidy Up* arranges
+  them by their links. Boards go to Obsidian and other programs, and come back, as
+  [JSON Canvas](https://jsoncanvas.org) files.
 - **Command palette / quick switcher** (`Ctrl/Cmd+J`): fuzzy search over notes
   and built-in commands. Start with `>` to list commands only.
 - **Task progress badges**: notes with checklists show how many tasks are done,
@@ -103,28 +108,24 @@ and see [Install](#install) for what to do with it.
   prefer.
 - **Roll-up**: shrink a tile to its header bar by double-clicking the title or
   pressing `Ctrl/Cmd+Shift+S`; the same again restores its height.
-- **Several tiles in one window**, below each other or behind tabs: right-click the
-  title of a tile and choose *Add a Note to This Window…*. Drag a tab or the header
-  of a note to another place, or out of the window to give it its own again. The
-  button with the two shapes switches between a stack and tabs.
+- **Several tiles in one window**, below each other or behind tabs. Hold a tile over
+  another one for a moment and let go (Windows and macOS): in the middle for tabs, at
+  the top or the bottom for a stack; the other tile shows what would happen. Or
+  right-click the title of a tile and choose *Add a Note to This Window…*. Drag a tab
+  or the header of a note to another place, or out of the window to give it its own
+  again. The button with the two shapes switches between a stack and tabs.
+- **Links between tiles**: drag the link icon at the bottom of a tile onto another
+  one. Linked tiles light up together and open each other, and the menu of the icon
+  gathers them side by side. A rolled-up tile has a badge with the number of its
+  links instead.
+- **Snapping**: a tile that you let go near another one, or near the edge of the
+  screen, lines up with it (Windows and macOS).
 - **Quick notes**: a small capture window, opened from the tray, a global
   shortcut or `Ctrl/Cmd+Shift+N`, with the note's color and category in its
   header. A quick note you leave empty is discarded when its window closes.
-- **Experiments** (off until you switch them on under *Settings → Desktop Tiles*):
-  - *Links between tiles*: drag the link icon at the bottom of a tile onto another
-    one. Linked tiles light up together and open each other, and the menu of the
-    icon gathers them side by side. A rolled-up tile has a badge with the number of
-    its links instead.
-  - *Snapping tiles*: a tile that you let go near another one, or near the edge of
-    the screen, lines up with it.
-  - *Dragging tiles together*: hold a tile over another one for a moment and let go,
-    and both share a window: behind tabs in the middle, below each other at the top
-    or the bottom. The other tile shows what would happen.
-  - *Boards*: lay notes out in the main window (`Ctrl/Cmd+4`). Each one has a card,
-    the links between notes are lines, and a line dragged from the dot of a card to
-    another one links the two. Frames keep cards together, and *Tidy Up* arranges
-    them by their links. Boards go to Obsidian and other programs, and come back, as
-    [JSON Canvas](https://jsoncanvas.org) files.
+
+What you do not want, you can switch off: links, snapping and dragging tiles together
+under *Settings → Desktop Tiles*, boards under *Settings → General*.
 
 ### Local-first, plain-file storage
 
@@ -218,10 +219,10 @@ These are deliberate choices, not oversights:
 | Tile *always on top* | ✅ | ✅ | ❌ | ❌ |
 | Tile *pinned to desktop* | ✅ | ✅ | ❌ | ❌ |
 | Tiles hidden from taskbar | ✅ | ✅ ¹ | ❌ | ❌ |
-| Linking tiles (experimental) | ✅ | ✅ | ✅ in the menu | ✅ in the menu |
+| Linking tiles | ✅ | ✅ | ✅ in the menu | ✅ in the menu |
 | Several tiles in one window | ✅ | ✅ | ✅ | ✅ |
-| Gathering, snapping and dragging tiles together (experimental) | ✅ | ✅ | ❌ | ❌ |
-| Boards (experimental) | ✅ | ✅ | ✅ | ✅ |
+| Gathering, snapping and dragging tiles together | ✅ | ✅ | ❌ | ❌ |
+| Boards | ✅ | ✅ | ✅ | ✅ |
 | System tray | ✅ | ✅ menu bar | ✅ SNI ² | ✅ SNI ² |
 | Global shortcuts | ✅ | ✅ | ✅ | ⚠️ XWayland focus only ³ |
 | Launch at login | ✅ `HKCU\…\Run` | ✅ LaunchAgent | ✅ XDG autostart | ✅ XDG autostart |
@@ -649,7 +650,7 @@ view the full in-app shortcut reference in *Settings → Shortcuts*.
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tile | Tiles in one window |
 | `Ctrl+Shift+Page Down` / `Page Up` | Move the tile forward / backward | Tiles in one window |
 | `Ctrl/Cmd+Shift+W` | Close all tiles in the window | Tiles in one window |
-| `Ctrl/Cmd+4` | Show the board (with the experiment switched on) | Main window |
+| `Ctrl/Cmd+4` | Show the board | Main window |
 | `Tab` / `Shift+Tab` | Next / previous card | Board |
 | `Enter` | Edit the note next to the board, the title of a frame or the label of a link | Board |
 | `Esc` | Close the note next to the board | Main window |

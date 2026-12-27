@@ -146,8 +146,9 @@ app_text_catalog! {
     LinkIsAmbiguous => "Several notes are called “{title}”. Copy a link from the menu of the one you mean.", "有多則筆記叫作「{title}」。請從目標筆記的選單複製連結。", "有多条笔记叫作“{title}”。请从目标笔记的菜单复制链接。";
     LinkLeadsNowhere => "The linked note no longer exists.", "連結的筆記已不存在。", "链接的笔记已不存在。";
 
-    // Links between tiles, an experiment.
-    Experiments => "Experiments", "實驗功能", "实验功能";
+    // Links between tiles, and where tiles stand.
+    ArrangingTiles => "Arranging Tiles", "排列磁貼", "排列磁贴";
+    Links => "Links", "連結", "链接";
     TileLinks => "Links Between Tiles", "磁貼連結", "磁贴链接";
     TileLinksHint => "Drag the link icon at the bottom of a tile onto another tile. Linked tiles light up together, and each opens the other.", "將磁貼底部的連結圖示拖到另一張磁貼上。相連的磁貼會一起亮起，也能互相開啟。", "将磁贴底部的链接图标拖到另一张磁贴上。相连的磁贴会一起亮起，也能互相打开。";
     TileLinkResonance => "Light Up Linked Tiles", "點亮相連的磁貼", "点亮相连的磁贴";
@@ -164,7 +165,7 @@ app_text_catalog! {
     LinkHandleClickHint => "Choose the tiles to link", "選擇要連結的磁貼", "选择要链接的磁贴";
     GatherTiles => "Gather Linked Tiles", "收攏相連的磁貼", "收拢相连的磁贴";
 
-    // Boards, an experiment. Placeholders: `{name}`, `{notes}`, `{count}`.
+    // Boards. Placeholders: `{name}`, `{notes}`, `{count}`.
     Board => "Board", "白板", "白板";
     BoardView => "Boards", "筆記白板", "笔记白板";
     BoardViewHint => "Lay notes out on a board in the main window. The links between them are lines, and dragging from one card to another links the two.", "在主視窗中把筆記排在白板上。筆記之間的連結會畫成線，從一張卡片拖到另一張就能連結。", "在主窗口中把笔记排在白板上。笔记之间的链接会画成线，从一张卡片拖到另一张就能链接。";

@@ -1,6 +1,5 @@
-//! Notes on a board: a card for each of them, and lines for the links between them. An
-//! experiment, off by default
-//! ([`AppConfig::board_view`](floret_core::config::AppConfig::board_view)).
+//! Notes on a board: a card for each of them, and lines for the links between them.
+//! [`AppConfig::board_view`](floret_core::config::AppConfig::board_view) switches it off.
 //!
 //! A board is another view of notes that are there anyway. A card shows its note, and a
 //! line is a link that a note has. The board only says where things are
