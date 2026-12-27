@@ -38,6 +38,8 @@ The section of a version is also the text of its release on GitHub.
   headers can be dragged to another place, or out of the window to give a tile its own
   again. In a stack, each note collapses to its header. The window moves, rolls up and
   stays on top as a whole, and comes back like that after a restart.
+- On Windows and Linux, text fields also know Ctrl+Insert for copying, Shift+Insert for
+  pasting, and Shift+Delete for cutting.
 
 **Experiments**, which are off until you switch them on under *Settings → Desktop
 Tiles*:

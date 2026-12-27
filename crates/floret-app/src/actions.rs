@@ -506,7 +506,7 @@ mod tests {
             .collect()
     }
 
-    // Keys gpui-component binds in the `Input` context (gpui-base 1.0,
+    // Keys gpui-component binds in the `Input` context (gpui-base 1.1,
     // `input/base/state.rs`). `Input` sits below every Floret context, so a
     // Floret binding on one of these never fires while a text field has
     // focus, and an app-wide one (no context, hence deepest) would break it.
@@ -599,6 +599,8 @@ mod tests {
         "ctrl-.",
         "ctrl-f",
         "ctrl-h",
+        "ctrl-insert",
+        "shift-insert",
     ];
     const INPUT_KEYS_WINDOWS: &[&str] = &[
         "shift-alt-left",

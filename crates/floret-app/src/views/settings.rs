@@ -23,15 +23,13 @@ use floret_core::model::ViewMode;
 use floret_platform::hotkey::HotkeyAction;
 use floret_platform::window_ext::WindowCapabilities;
 use gpui_kit::component::button::{Button, ButtonVariant};
-use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::setting::{
     NumberFieldOptions, SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage,
     Settings, SettingsState,
 };
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -53,6 +51,7 @@ use crate::views::font_picker::{
     update_font,
 };
 use crate::views::integrations::integrations_page;
+use crate::views::question::Question;
 use crate::views::shortcuts::{ShortcutEditor, action_label};
 use crate::views::updates::updates_group;
 use crate::views::widgets::{blossom_badge, key_cap, keystroke_caps, show_window_toast, title_bar};
@@ -859,31 +858,19 @@ fn page_opened(page: usize, cx: &mut App) {
 
 /// Asks before copying the data folder to `target`.
 fn confirm_migration(target: PathBuf, window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let target = target.clone();
-        alert
-            .title(tr(cx, TextKey::MigrateDataConfirm))
-            .description(format!(
-                "{}\n\n{}",
-                target.display(),
-                tr_app(cx, AppText::MigrateDataHint)
-            ))
-            .confirm()
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(tr_app(cx, AppText::MigrateDataDirectory))
-                    .ok_variant(ButtonVariant::Primary)
-                    .cancel_text(tr(cx, TextKey::Cancel)),
-            )
-            .on_ok(move |_, _, cx| {
-                // Copies in the background; the page shows the progress and
-                // the app switches folders (and reopens tiles) when done.
-                let target = target.clone();
-                FloretAppGlobal::state(cx).update(cx, |state, cx| {
-                    state.start_data_dir_migration(target, cx);
-                });
-                true
-            })
+    let hint = tr_app(cx, AppText::MigrateDataHint);
+    let question = Question {
+        title: tr(cx, TextKey::MigrateDataConfirm).into(),
+        description: format!("{}\n\n{hint}", target.display()).into(),
+        yes: tr_app(cx, AppText::MigrateDataDirectory),
+        yes_variant: ButtonVariant::Primary,
+    };
+    question.ask(window, cx, move |cx| {
+        // Copies in the background; the page shows the progress and
+        // the app switches folders (and reopens tiles) when done.
+        FloretAppGlobal::state(cx).update(cx, |state, cx| {
+            state.start_data_dir_migration(target, cx);
+        });
     });
 }
 
