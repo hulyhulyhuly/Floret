@@ -19,6 +19,7 @@ pub(crate) mod note_links;
 pub(crate) mod note_text;
 pub mod notepad;
 pub mod preview;
+pub(crate) mod question;
 pub mod settings;
 pub mod shortcuts;
 pub mod tile;

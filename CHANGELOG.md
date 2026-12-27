@@ -33,6 +33,8 @@ The section of a version is also the text of its release on GitHub.
   either direction, and leads to them.
 - The search finds linked notes: `has:links`, and `links:<id>` for those linked with
   one note.
+- On Windows and Linux, text fields also know Ctrl+Insert for copying, Shift+Insert for
+  pasting, and Shift+Delete for cutting.
 
 **Experiments**, which are off until you switch them on under *Settings → Desktop
 Tiles*:
