@@ -121,6 +121,14 @@ impl Rendered {
         find(&self.task_markers, marker_start).or_else(|| find(&self.task_items, item_start))
     }
 
+    /// The last task that starts at or before `at` in `text`: its index, and the end of its
+    /// marker, where its own text begins.
+    pub fn task_before(&self, at: usize) -> Option<(usize, usize)> {
+        let count = self.task_markers.partition_point(|marker| *marker <= at);
+        let index = count.checked_sub(1)?;
+        Some((index, self.task_markers[index] + "[ ]".len()))
+    }
+
     /// The blocks that `new` has others for, and how many it has there.
     pub fn replaced_blocks(&self, new: &Self) -> (Range<usize>, usize) {
         let (old_count, new_count) = (self.blocks.len(), new.blocks.len());

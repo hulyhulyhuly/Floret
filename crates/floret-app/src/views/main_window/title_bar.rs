@@ -1,5 +1,6 @@
 //! The bar at the top of the main window.
 
+use floret_core::HELP_URL;
 use floret_core::i18n::TextKey;
 use floret_core::model::ViewMode;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
@@ -20,7 +21,6 @@ use crate::assets::Lucide;
 use crate::state::AppEvent;
 use crate::text::{AppText, tr, tr_app};
 use crate::theme::{px_at_100, ui_rems};
-use crate::views::about::HELP_URL;
 use crate::views::note_actions;
 use crate::views::widgets::{
     blossom_badge, title_bar, title_bar_controls, title_bar_row, toggle_look,

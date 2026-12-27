@@ -9,7 +9,8 @@
 //!   ([`images`]).
 //! - **Task checkboxes.** `TextView` reports clicks with byte ranges in the
 //!   text it shows; [`PreparedMarkdown`] maps them back to the task index
-//!   that `floret_core::markdown::toggle_task_checkbox` expects.
+//!   that `floret_core::markdown::toggle_task_checkbox` expects. The boxes are small, so
+//!   a click right beside one counts, too ([`PreparedMarkdown::with_room_for_tasks`]).
 
 mod images;
 mod prepare;
@@ -20,11 +21,15 @@ use std::sync::Arc;
 
 use floret_core::links::LinkTarget;
 use floret_core::storage::IMAGES_DIR_NAME;
-use gpui_kit::component::text::{MarkdownExtensions, TextView, TextViewState, TextViewStyle};
+use gpui_kit::base::TextSelection;
+use gpui_kit::component::text::{
+    CaretAffinity, MarkdownExtensions, TextView, TextViewState, TextViewStyle,
+};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, Div, ElementId, Entity, Hsla, ParentElement as _, StyleRefinement, Styled as _, Window,
-    rems,
+    App, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Point, Rems, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, Window, div, px, rems,
 };
 
 use self::images::{DecodedImages, LocalImages, image_resolver};
@@ -36,6 +41,12 @@ use crate::theme::quote_line;
 
 /// Called with the index of the clicked task checkbox, in document order.
 pub type TaskToggleHandler = Arc<dyn Fn(usize, &mut Window, &mut App) + Send + Sync>;
+
+/// How far left of its text a click still belongs to a task. `TextView` draws the box there,
+/// with a gap of 0.5 rem; this leaves as much on the other side of it.
+const TASK_ROOM: Rems = rems(1.9375);
+/// And how far above and below the line: half of the gap between two tasks.
+const TASK_GAP: Pixels = px(2.);
 
 /// GitHub alert kinds, rendered as block surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,8 +201,43 @@ impl PreparedMarkdown {
         window: &Window,
         cx: &mut App,
     ) -> TextView {
-        state.update(cx, |state, cx| state.set_text(&self.rendered.text, cx));
+        state.update(cx, |state, cx| {
+            state.set_text(&self.rendered.text, cx);
+            state.set_hit_testable(on_toggle_task.is_some(), cx);
+        });
         self.configured(TextView::new(state), on_toggle_task, window, cx)
+    }
+
+    /// An area for the text that `state` shows, see [`Self::view_in`], in which a click right
+    /// beside a checkbox ticks it, too.
+    pub fn with_room_for_tasks<T: IntoElement>(
+        &self,
+        text: T,
+        state: &Entity<TextViewState>,
+        on_toggle_task: TaskToggleHandler,
+    ) -> impl IntoElement + use<T> {
+        let rendered = Arc::clone(&self.rendered);
+        let state = state.clone();
+        div()
+            .id("room-for-tasks")
+            .size_full()
+            .on_click(move |event, window, cx| {
+                let ClickEvent::Mouse(click) = event else {
+                    return;
+                };
+                let room = TASK_ROOM.to_pixels(window.rem_size());
+                let view = state.read(cx);
+                let task_at = |point| task_beside(&rendered, view, point, room);
+                let task = task_at(click.down.position);
+                // Whoever goes on from there with the button held down selects text.
+                if let Some(index) = task
+                    && task_at(click.up.position) == task
+                {
+                    TextSelection::end(window, cx);
+                    on_toggle_task(index, window, cx);
+                }
+            })
+            .child(text)
     }
 
     fn configured(
@@ -277,6 +323,21 @@ impl PreparedMarkdown {
     }
 }
 
+/// The task whose box is at `point`, or within `room` of it. `view` shows `rendered`.
+fn task_beside(
+    rendered: &Rendered,
+    view: &TextViewState,
+    point: Point<Pixels>,
+    room: Pixels,
+) -> Option<usize> {
+    let nearest = view.source_offset_for_point(point)?;
+    let (index, text_start) = rendered.task_before(nearest.offset())?;
+    let text = view.bounds_for_source_offset(text_start, CaretAffinity::Downstream)?;
+    let is_beside = (text.left() - room..text.left()).contains(&point.x)
+        && (text.top() - TASK_GAP..text.bottom() + TASK_GAP).contains(&point.y);
+    is_beside.then_some(index)
+}
+
 /// What the theme says, plus the padding of table cells, which it does not name.
 ///
 /// They have the same one without this, but then `TextView` does not leave enough room
@@ -293,10 +354,7 @@ fn text_view_style(window: &Window) -> TextViewStyle {
 #[cfg(test)]
 mod tests {
     use gpui_kit::base::Root;
-    use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Context, InteractiveElement as _, IntoElement, Render,
-        TestAppContext, div,
-    };
+    use gpui_kit::{AnyWindowHandle, AppContext as _, Context, Render, TestAppContext};
 
     use super::*;
     use crate::state::FloretAppGlobal;

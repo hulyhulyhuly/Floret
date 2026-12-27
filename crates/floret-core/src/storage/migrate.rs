@@ -327,7 +327,7 @@ mod tests {
         std::fs::write(store.images_dir().join("pic.png"), b"png bytes").expect("image");
         std::fs::write(store.notes_dir().join(".floret-x.tmp"), "partial").expect("tmp");
         store
-            .seed_welcome_note_if_empty(crate::i18n::Locale::English)
+            .seed_welcome_note_if_empty("# Welcome")
             .expect("seed marker");
         (source, store, note)
     }

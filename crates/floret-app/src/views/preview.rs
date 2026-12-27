@@ -251,11 +251,14 @@ impl Render for MarkdownPreviewPane {
         let place = LinkPlace::MainWindow;
         let view = self
             .text
-            .view_in(&self.view, place, Some(on_toggle), window, cx)
+            .view_in(&self.view, place, Some(Arc::clone(&on_toggle)), window, cx)
             .scrollable(true)
             .size_full()
             .py_4()
             .text_size(font_size);
+        let view = with_margins(view, font_size * MAX_LINE);
+        let text = self.text.prepared();
+        let view = text.with_room_for_tasks(view, &self.view, on_toggle);
         self.keep_place(cx);
         self.mark_words(cx);
         div()
@@ -270,7 +273,7 @@ impl Render for MarkdownPreviewPane {
                     .min_h_0()
                     .track_focus(&self.focus_handle)
                     .on_key_down(cx.listener(Self::on_key_down))
-                    .child(with_margins(view, font_size * MAX_LINE)),
+                    .child(view),
             )
     }
 }
@@ -278,10 +281,11 @@ impl Render for MarkdownPreviewPane {
 #[cfg(test)]
 mod tests {
     use floret_core::model::ViewMode;
-    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+    use gpui_kit::component::text::CaretAffinity;
+    use gpui_kit::{AnyWindowHandle, Bounds, TestAppContext, point, size};
 
     use super::*;
-    use crate::test_app::{TestApp, press, resize, view};
+    use crate::test_app::{TestApp, click, press, resize, view};
     use crate::views::main_window::MainWindow;
 
     /// A main window that shows only the preview.
@@ -356,6 +360,48 @@ mod tests {
         assert_eq!(top(&pane, cx).item_ix, 0);
         show(&app, 0, cx);
         assert_eq!(top(&pane, cx).item_ix, 30);
+    }
+
+    /// Where the first letter of `word` is in the window.
+    fn place_of(
+        word: &str,
+        pane: &Entity<MarkdownPreviewPane>,
+        cx: &TestAppContext,
+    ) -> Bounds<Pixels> {
+        pane.read_with(cx, |pane, cx| {
+            let view = pane.view.read(cx);
+            let at = view.rendered_text().source().find(word);
+            view.bounds_for_source_offset(at.expect("in the text"), CaretAffinity::Downstream)
+                .expect("on display")
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_click_right_beside_a_checkbox_ticks_it(cx: &mut TestAppContext) {
+        let body = "- [ ] one\n- [ ] two\n  - [ ] three\n\nfour\n";
+        let app = TestApp::start(&[body], cx);
+        let (window, pane) = open_preview(&app, cx);
+        for (word, left, ticked) in [
+            // Left of the box, on it, and in the gap between it and the text.
+            ("two", px(30.), true),
+            ("two", px(15.), true),
+            ("two", px(3.), true),
+            ("three", px(30.), true),
+            // The text itself, too far away, and what is no task.
+            ("two", px(-3.), false),
+            ("two", px(36.), false),
+            ("four", px(3.), false),
+        ] {
+            let text = place_of(word, &pane, cx);
+            click(window, point(text.left() - left, text.center().y), cx);
+            let expected = if ticked {
+                body.replace(&format!("[ ] {word}"), &format!("[x] {word}"))
+            } else {
+                body.to_owned()
+            };
+            assert_eq!(app.body_on_disk(app.notes[0]), expected, "{word} {left:?}");
+            app.edit_elsewhere(app.notes[0], body, cx);
+        }
     }
 
     #[gpui_kit::test]

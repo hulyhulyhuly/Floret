@@ -46,6 +46,8 @@ use floret_core::CoreError;
 use floret_core::config::{AppConfig, DATA_DIR_OVERRIDE, LoadedConfig};
 use floret_core::i18n::Locale;
 use floret_core::storage::{AppDirs, DeleteMode, HOME_ENV, finish_move};
+use floret_platform::Os;
+use floret_platform::hotkey::HotkeyAction;
 use floret_platform::single_instance::{
     InstanceGuard as _, InstanceMessage, InstanceRole, NativeInstanceGuard, quit_running_primary,
 };
@@ -53,6 +55,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, AppContext as _};
 
 use crate::cli::GuiStart;
+use crate::keycaps::{host_os, keystroke_text};
 use crate::state::{AppState, FloretAppGlobal};
 use crate::text::{AppText, format_template};
 
@@ -96,7 +99,7 @@ fn run(mut start_as: GuiStart) -> anyhow::Result<()> {
     init_tracing()?;
     tracing::info!(
         version = floret_core::VERSION,
-        os = ?floret_platform::Os::current(),
+        os = ?Os::current(),
         hidden = start_as.hidden,
         after_update = start_as.after_update,
         "starting {}",
@@ -203,7 +206,8 @@ fn start(start_as: GuiStart, inbox: platform_runtime::Inbox, cx: &mut App) -> an
         .as_ref()
         .is_some_and(ConfigProblem::lost_data_dir)
     {
-        match library.store().seed_welcome_note_if_empty(locale) {
+        let body = locale.welcome_note(quick_note_keys(&config, cx).as_deref());
+        match library.store().seed_welcome_note_if_empty(&body) {
             Ok(Some(_)) => {
                 library.reload().context("loading the welcome note")?;
             }
@@ -284,6 +288,15 @@ fn start(start_as: GuiStart, inbox: platform_runtime::Inbox, cx: &mut App) -> an
         cx.activate(true);
     }
     Ok(())
+}
+
+/// What starts a quick note in any program, as people read it. On Linux that depends on the
+/// session, see [`HotkeyRegistry`](floret_platform::hotkey::HotkeyRegistry): better to say
+/// nothing about it than to have somebody press keys that do nothing.
+fn quick_note_keys(config: &AppConfig, cx: &App) -> Option<String> {
+    let accelerator = platform_runtime::configured_hotkey(&config.hotkeys, HotkeyAction::NewNote)?;
+    let keystroke = accelerators::keystroke_for(accelerator)?;
+    (Os::current() != Os::Linux).then(|| keystroke_text(&keystroke, host_os(cx)))
 }
 
 /// The usable settings and what went wrong with the saved ones; see

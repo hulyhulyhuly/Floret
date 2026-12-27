@@ -40,6 +40,9 @@ pub const APP_NAME: &str = "Floret";
 /// Crate version, shared by every workspace member.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Where it says how to use Floret.
+pub const HELP_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "#usage");
+
 #[cfg(test)]
 mod tests {
     use super::*;

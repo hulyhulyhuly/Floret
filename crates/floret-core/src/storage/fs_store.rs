@@ -24,7 +24,6 @@ use super::{
 };
 use crate::error::{CoreError, Result};
 use crate::groups::{GroupLayout, LastMember, Side, TileGroups, place_outside};
-use crate::i18n::{Locale, TextKey};
 use crate::links::{self, NoteLink};
 use crate::model::{CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind};
 use crate::time::later_than;
@@ -977,18 +976,18 @@ impl FsNoteStore {
 
     // ----- First run ---------------------------------------------------
 
-    /// Creates the localized welcome note on first run: only when the store
-    /// has no notes and has never been seeded. The `.seeded` marker is
-    /// written either way, so deleting every note later never brings the
-    /// welcome note back.
-    pub fn seed_welcome_note_if_empty(&self, locale: Locale) -> Result<Option<Note>> {
+    /// Creates the welcome note on first run: only when the store has no
+    /// notes and has never been seeded. The `.seeded` marker is written
+    /// either way, so deleting every note later never brings the welcome
+    /// note back.
+    pub fn seed_welcome_note_if_empty(&self, body: &str) -> Result<Option<Note>> {
         let _guard = self.write_guard()?;
         let marker = self.seeded_marker();
         if marker.try_exists().map_err(|e| CoreError::io(&marker, e))? {
             return Ok(None);
         }
         let seeded = if self.note_ids_unlocked()?.is_empty() {
-            let note = Note::new(locale.tr(TextKey::WelcomeNoteBody));
+            let note = Note::new(body);
             self.write_note_unlocked(&note, None)?;
             Some(note)
         } else {
@@ -3402,33 +3401,22 @@ mod tests {
     fn seed_welcome_note_only_once() {
         let (_dir, store) = store();
         let welcome = store
-            .seed_welcome_note_if_empty(Locale::TraditionalChinese)
+            .seed_welcome_note_if_empty("# Welcome")
             .expect("seed")
             .expect("first run seeds");
-        assert_eq!(
-            welcome.body,
-            Locale::TraditionalChinese.tr(TextKey::WelcomeNoteBody)
-        );
-        assert_eq!(
-            welcome.display_title(""),
-            Locale::TraditionalChinese.tr(TextKey::WelcomeNoteTitle)
-        );
+        assert_eq!(welcome.body, "# Welcome");
         assert_eq!(store.list().expect("list"), vec![welcome.clone()]);
         assert!(store.seeded_marker().exists());
 
         assert_eq!(
-            store
-                .seed_welcome_note_if_empty(Locale::English)
-                .expect("seed"),
+            store.seed_welcome_note_if_empty("# Welcome").expect("seed"),
             None
         );
         store
             .delete(welcome.id, DeleteMode::Permanent)
             .expect("delete");
         assert_eq!(
-            store
-                .seed_welcome_note_if_empty(Locale::English)
-                .expect("seed"),
+            store.seed_welcome_note_if_empty("# Welcome").expect("seed"),
             None,
             "deleting every note must not re-create the welcome note"
         );
@@ -3440,9 +3428,7 @@ mod tests {
         let (_dir, store) = store();
         store.save(&Note::new("existing")).expect("save");
         assert_eq!(
-            store
-                .seed_welcome_note_if_empty(Locale::English)
-                .expect("seed"),
+            store.seed_welcome_note_if_empty("# Welcome").expect("seed"),
             None
         );
         assert!(store.seeded_marker().exists());

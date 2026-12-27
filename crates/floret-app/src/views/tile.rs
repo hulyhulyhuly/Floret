@@ -1199,13 +1199,23 @@ impl TileView {
                     state.toggle_task_checkbox(note_id, task_index, shown, cx);
                 });
             });
-            card.text
-                .view_in(&card.view, LinkPlace::Tile, Some(on_toggle), window, cx)
+            let text = card
+                .text
+                .view_in(
+                    &card.view,
+                    LinkPlace::Tile,
+                    Some(Arc::clone(&on_toggle)),
+                    window,
+                    cx,
+                )
                 .scrollable(true)
                 .size_full()
                 .px_3()
                 .py_2()
-                .text_size(font_size)
+                .text_size(font_size);
+            card.text
+                .prepared()
+                .with_room_for_tasks(text, &card.view, on_toggle)
                 .into_any_element()
         } else {
             div()
