@@ -5,6 +5,7 @@
 //! the bindings and the tooltips that show them.
 
 mod board_pane;
+mod layout;
 mod note_header;
 mod note_list;
 mod sidebar;
@@ -18,19 +19,22 @@ use floret_core::i18n::TextKey;
 use floret_core::markdown::word_count;
 use floret_core::model::{NoteId, ViewMode};
 use floret_core::search::SearchQuery;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, ResizableState, h_resizable, resizable_panel, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, ResizablePanelEvent, ResizableState, WindowExt as _, h_resizable,
+    resizable_panel, v_flex,
+};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
-    Styled as _, Subscription, Task, Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Styled as _, Subscription, Task, Window, div,
 };
 
 use self::board_pane::BoardPane;
+use self::layout::{sidebar_range, window_options};
 use self::note_list::NoteList;
 use self::split::{Pane, SplitScroll};
-use self::status_bar::Toast;
 use self::title::TitleField;
 use crate::actions::{
     CloseWindow, CopyMarkdown, DeleteActiveNote, ExportMarkdown, FocusSearch, ImportMarkdown,
@@ -39,9 +43,8 @@ use crate::actions::{
     SetSplitMode, TogglePinNote, ToggleSidebar,
 };
 use crate::assets::Lucide;
-use crate::state::{AppEvent, AppState, FloretAppGlobal, WindowSlot};
-use crate::text::{AppText, tr, tr_app};
-use crate::theme::ui_rems;
+use crate::state::{AppEvent, AppState, FloretAppGlobal, Toast, WindowSlot};
+use crate::text::{AppText, tr, tr_app, tr_app_fmt};
 use crate::views::command_palette::{
     CommandPaletteEvent, PaletteCommand, PaletteContent, PaletteOverlay,
 };
@@ -49,34 +52,37 @@ use crate::views::editor::{NoteEditorEvent, NoteEditorPane};
 use crate::views::history::open_version_history;
 use crate::views::note_links::toggle_link;
 use crate::views::preview::{MarkdownPreviewPane, PreviewEvent};
-use crate::views::{LONG_TEXT, TYPING_PAUSE, centered_window_options, note_actions, open_in_slot};
-
-/// The smallest window at 100 % UI scale.
-const MIN_SIZE: Size<f32> = Size {
-    width: 640.,
-    height: 420.,
-};
-/// Sidebar width and its drag range at 100 % UI scale.
-const SIDEBAR_WIDTH: f32 = 280.;
-const SIDEBAR_MIN_WIDTH: f32 = 200.;
-const SIDEBAR_MAX_WIDTH: f32 = 440.;
-
-/// `length`, laid out for a rem of `from_rem`, at a rem of `to_rem`: a
-/// width the user dragged keeps its proportion to the text when the UI
-/// scale changes.
-fn rescale_length(length: Pixels, from_rem: Pixels, to_rem: Pixels) -> Pixels {
-    if from_rem <= px(0.) {
-        return length;
-    }
-    length * (to_rem / from_rem)
-}
+use crate::views::question::Question;
+use crate::views::{LONG_TEXT, TYPING_PAUSE, note_actions, open_in_slot};
 
 /// Opens the main window, or focuses it if it is already open.
 pub fn open_or_focus_main_window(cx: &mut App) {
-    let options = centered_window_options(1080., 720., MIN_SIZE, cx);
-    open_in_slot(WindowSlot::Main, options, cx, |window, cx| {
+    open_in_slot(WindowSlot::Main, window_options(cx), cx, |window, cx| {
         cx.new(|cx| MainWindow::new(window, cx))
     });
+}
+
+/// Asks whether Floret goes on without its window. Only once: what the user answers holds
+/// from then on, and is a setting.
+fn ask_to_keep_running(window: &mut Window, cx: &mut App) {
+    let page = tr(cx, TextKey::SettingsGeneral);
+    let question = Question {
+        title: tr_app(cx, AppText::KeepRunningQuestion).into(),
+        description: tr_app_fmt(cx, AppText::KeepRunningDetails, &[("page", &page)]).into(),
+        yes: tr_app(cx, AppText::KeepRunning),
+        yes_variant: ButtonVariant::Primary,
+    };
+    let answer = |keep_running: bool| {
+        move |window: &mut Window, cx: &mut App| {
+            FloretAppGlobal::state(cx).update(cx, |state, cx| {
+                state.change_config(|config| config.close_to_tray = keep_running, cx);
+                state.remember(|session| session.knows_tray = true, cx);
+            });
+            window.remove_window();
+        }
+    };
+    let quit = tr_app(cx, AppText::QuitFloret);
+    question.ask_which(quit, window, cx, answer(true), answer(false));
 }
 
 /// A move through the sidebar's note list.
@@ -126,11 +132,8 @@ pub struct MainWindow {
     toast_task: Option<Task<()>>,
     /// Panel sizes of the sidebar/workspace split.
     layout: Entity<ResizableState>,
-    /// The rem size the sidebar width was last laid out at; when the UI
-    /// scale changes the rem, the width is rescaled with it.
-    layout_rem: Pixels,
-    sidebar_visible: bool,
-    /// Scrolls the note list to a row selected from the keyboard.
+    /// The text size that the sidebar has its width for, if it was ever shown.
+    sidebar_rem: Option<Pixels>,
     /// The command palette, or the list of notes to link to, while it is open.
     palette: Option<PaletteOverlay>,
     /// Instead of the editor and the preview, while it is shown.
@@ -149,9 +152,13 @@ impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title(floret_core::APP_NAME);
         let app = FloretAppGlobal::state(cx);
-        let (active, search_query) = {
+        let (active, search_query, is_sidebar_shown) = {
             let state = app.read(cx);
-            (state.active_note_id(), state.search_query().to_owned())
+            (
+                state.active_note_id(),
+                state.search_query().to_owned(),
+                !state.session().is_sidebar_hidden,
+            )
         };
         let editor = cx.new(|cx| NoteEditorPane::new(active, window, cx));
         let preview = cx.new(MarkdownPreviewPane::new);
@@ -165,6 +172,7 @@ impl MainWindow {
         });
         let title_placeholder = tr_app(cx, AppText::TitlePlaceholderHint);
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(title_placeholder));
+        let layout = cx.new(|_| ResizableState::default());
 
         let focus_handle = cx.focus_handle();
         let subscriptions = vec![
@@ -206,11 +214,13 @@ impl MainWindow {
                 }
             }),
             cx.subscribe_in(&title_input, window, Self::on_title_event),
-            // A title still being typed must survive closing the window and
-            // quitting, neither of which blurs the field first.
-            cx.on_release(|this, cx| this.commit_title(cx)),
+            cx.observe_window_bounds(window, Self::remember_place),
+            cx.subscribe(&layout, |this, _, _: &ResizablePanelEvent, cx| {
+                this.remember_sidebar_width(cx);
+            }),
+            cx.on_release(Self::finish),
             cx.on_app_quit(|this, cx| {
-                this.commit_title(cx);
+                this.finish(cx);
                 async {}
             }),
             cx.subscribe(&editor, |this, _, event, cx| {
@@ -236,14 +246,10 @@ impl MainWindow {
             }),
         ];
 
-        // Unsaved text is also flushed when the pane is released; doing it
-        // here keeps the save inside the window's lifetime.
-        let editor_for_close = editor.downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            editor_for_close
-                .update(cx, |editor, cx| editor.flush(cx))
-                .ok();
-            true
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.may_close(window, cx))
+                .unwrap_or(true)
         });
 
         let initial_focus = focus_handle.clone();
@@ -266,9 +272,8 @@ impl MainWindow {
             note_list: NoteList::new(),
             toast: None,
             toast_task: None,
-            layout: cx.new(|_| ResizableState::default()),
-            layout_rem: cx.theme().font_size,
-            sidebar_visible: true,
+            layout,
+            sidebar_rem: is_sidebar_shown.then_some(cx.theme().font_size),
             palette: None,
             board: None,
             focus_handle,
@@ -288,9 +293,25 @@ impl MainWindow {
             let has_errors = notices.iter().any(|(_, is_error)| *is_error);
             let messages: Vec<SharedString> =
                 notices.into_iter().map(|(message, _)| message).collect();
-            this.show_toast(messages.join("\n").into(), has_errors, cx);
+            let notice = Toast {
+                message: messages.join("\n").into(),
+                is_error: has_errors,
+                action: None,
+            };
+            this.show_toast(notice, cx);
         }
         this
+    }
+
+    /// Leaves nothing undone when the window closes or the app quits, neither of which
+    /// takes the focus from what is being typed first.
+    fn finish(&mut self, cx: &mut App) {
+        self.editor.update(cx, |editor, cx| {
+            editor.flush(cx);
+            editor.hand_over_unsaved(cx);
+        });
+        self.commit_title(cx);
+        self.app.update(cx, |state, cx| state.discard_new_note(cx));
     }
 
     fn on_app_event(
@@ -333,9 +354,7 @@ impl MainWindow {
                     .input
                     .update(cx, |input, cx| input.set_placeholder(title, window, cx));
             }
-            AppEvent::Toast { message, is_error } => {
-                self.show_toast(message.clone(), *is_error, cx);
-            }
+            AppEvent::Toast(toast) => self.show_toast(toast.clone(), cx),
             AppEvent::RequestLinkPicker(id) => {
                 self.open_palette(PaletteContent::LinksOf(*id), window, cx);
             }
@@ -464,7 +483,7 @@ impl MainWindow {
 
     fn on_delete(&mut self, _: &DeleteActiveNote, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.active_id(cx) {
-            note_actions::confirm_delete_note(id, window, cx);
+            note_actions::confirm_delete_notes(vec![id], window, cx);
         }
     }
 
@@ -487,7 +506,8 @@ impl MainWindow {
                 .update(cx, |preview, cx| preview.open_find(window, cx));
             return;
         }
-        self.sidebar_visible = true;
+        self.app
+            .update(cx, |state, cx| state.show_sidebar(true, cx));
         self.search.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
@@ -505,32 +525,29 @@ impl MainWindow {
         }
     }
 
+    /// What the close button does; the window-closed hook in [`crate::commands`] then quits
+    /// or stays in the tray (`close_to_tray`).
     fn on_close(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
-        // What the close button does; the window-closed hook in
-        // `crate::commands` then quits or stays in the tray (`close_to_tray`).
+        if self.may_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    /// Saves, and returns whether to close now. Otherwise the user is asked first.
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Also done when the pane is released; here it is inside the window's lifetime.
         self.editor.update(cx, |editor, cx| editor.flush(cx));
-        window.remove_window();
+        let is_known = !crate::commands::asks_to_keep_running(cx);
+        if !is_known && !window.has_active_dialog(cx) {
+            ask_to_keep_running(window, cx);
+        }
+        is_known
     }
 
     fn on_copy(&mut self, _: &CopyMarkdown, _: &mut Window, cx: &mut Context<Self>) {
         if self.active_id(cx).is_some() {
             self.copy_active_markdown(cx);
         }
-    }
-
-    fn on_toggle_sidebar(
-        &mut self,
-        _: &ToggleSidebar,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.sidebar_visible.toggle();
-        // Focus must not vanish with the search field, or the window would
-        // stop receiving its shortcuts.
-        if !self.sidebar_visible && self.search.read(cx).focus_handle(cx).is_focused(window) {
-            window.focus(&self.focus_handle, cx);
-        }
-        cx.notify();
     }
 
     fn on_select_previous(
@@ -814,41 +831,17 @@ impl MainWindow {
     }
 }
 
-impl MainWindow {
-    /// Keeps the sidebar width in proportion when the UI scale changes the
-    /// rem. The panel group only clamps a dragged width into its (scaled)
-    /// range, so it is resized here, after this frame has laid out and
-    /// recorded the new range.
-    fn rescale_layout(&mut self, rem: Pixels, window: &mut Window, cx: &mut Context<Self>) {
-        // Defer the rescale until the sidebar is visible again; hidden panels
-        // report size 0 and ignore `resize_panel`.
-        if rem == self.layout_rem || !self.sidebar_visible {
-            return;
-        }
-        let from_rem = std::mem::replace(&mut self.layout_rem, rem);
-        let layout = self.layout.clone();
-        window.defer(cx, move |window, cx| {
-            layout.update(cx, |layout, cx| {
-                // Read after `sync_panel_visibility` has run for this frame.
-                let Some(&width) = layout.sizes().first().filter(|w| **w > px(0.)) else {
-                    return;
-                };
-                layout.resize_panel(0, rescale_length(width, from_rem, rem), window, cx);
-            });
-        });
-    }
-}
-
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let rem = theme.font_size;
-        self.rescale_layout(rem, window, cx);
-        let sidebar_px = |px_at_100: f32| ui_rems(px_at_100).to_pixels(rem);
+        self.fit_sidebar(rem, window, cx);
         let title_bar = self.render_title_bar(cx);
         let sidebar = self.render_sidebar(cx);
         let workspace = self.render_workspace(window, cx);
         let status_bar = self.render_status_bar(cx);
+        let is_sidebar_shown = self.is_sidebar_shown(cx);
+        let sidebar_width = self.sidebar_width(rem, cx);
         v_flex()
             .relative()
             .key_context(MAIN_CONTEXT)
@@ -891,13 +884,13 @@ impl Render for MainWindow {
                         .with_state(&self.layout)
                         .child(
                             resizable_panel()
-                                .visible(self.sidebar_visible)
-                                .size(sidebar_px(SIDEBAR_WIDTH))
-                                .size_range(
-                                    sidebar_px(SIDEBAR_MIN_WIDTH)..sidebar_px(SIDEBAR_MAX_WIDTH),
-                                )
+                                .visible(is_sidebar_shown)
+                                .size(sidebar_width)
+                                .fixed()
+                                .size_range(sidebar_range(window, rem))
                                 .child(
                                     div()
+                                        .debug_selector(|| "sidebar".into())
                                         .size_full()
                                         .border_r_1()
                                         .border_color(theme.sidebar_border)
@@ -914,8 +907,6 @@ impl Render for MainWindow {
 
 #[cfg(test)]
 mod tests {
-
-    use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
 
     use super::*;
@@ -1074,14 +1065,66 @@ mod tests {
         assert_eq!(count(cx), 3);
     }
 
-    #[test]
-    fn sidebar_width_keeps_its_proportion_across_ui_scales() {
-        // 280 px at 100 % (rem 16) is 420 px at 150 % (rem 24) and back.
-        assert_eq!(rescale_length(px(280.), px(16.), px(24.)), px(420.));
-        assert_eq!(rescale_length(px(420.), px(24.), px(16.)), px(280.));
-        assert_eq!(rescale_length(px(300.), px(16.), px(16.)), px(300.));
-        // A rem that was never laid out leaves the width alone.
-        assert_eq!(rescale_length(px(300.), px(0.), px(16.)), px(300.));
+    #[gpui_kit::test]
+    fn a_note_that_is_deleted_by_mistake_comes_back(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["milk", "bread"], cx);
+        let window = app.open_main(cx);
+        focus_editor(window, cx);
+        // Not saved yet when the question is asked.
+        act_and_type(window, DeleteActiveNote, "", cx);
+        assert!(has_dialog(window, cx));
+        crate::test_app::press(window, "enter", cx);
+        cx.run_until_parked();
+        assert_eq!(app.active(cx), app.notes[0]);
+
+        let undo = bounds(window, "toast-action", cx).expect("the message has a button");
+        click(window, undo.center(), cx);
+        cx.run_until_parked();
+        assert_eq!(app.active(cx), app.notes[1]);
+        assert_eq!(app.body_on_disk(app.notes[1]), "bread");
+        assert!(bounds(window, "toast-action", cx).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn what_becomes_of_floret_without_its_window_is_asked_once(cx: &mut TestAppContext) {
+        for (answer, keeps_running) in [("answer-yes", true), ("answer-no", false)] {
+            let app = TestApp::start(&["note"], cx);
+            let window = app.open_main(cx);
+            // There is no tray in a test that would have it asked by itself.
+            cx.update_window(window, |_, window, cx| ask_to_keep_running(window, cx))
+                .expect("the window is open");
+            cx.run_until_parked();
+            app.state.read_with(cx, |state, _| {
+                assert!(!state.session().knows_tray);
+            });
+            let button = bounds(window, answer, cx).expect("drawn");
+            click(window, button.center(), cx);
+            cx.run_until_parked();
+            app.state.read_with(cx, |state, _| {
+                assert!(state.session().knows_tray);
+                assert_eq!(state.config().close_to_tray, keeps_running);
+                assert_eq!(state.windows.main_window, None);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_new_note_with_nothing_in_it_goes_with_the_window(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["old"], cx);
+        let left = |cx: &TestAppContext| app.state.read_with(cx, |state, _| state.notes().len());
+        let window = app.open_main(cx);
+        cx.dispatch_action(window, NewNote);
+        cx.run_until_parked();
+        assert_eq!(left(cx), 2);
+        close(window, cx);
+        assert_eq!(left(cx), 1);
+
+        // What is being typed counts, saved or not.
+        let window = app.open_main(cx);
+        act_and_type(window, NewNote, "typed", cx);
+        close(window, cx);
+        assert_eq!(left(cx), 2);
+        assert_eq!(app.body_on_disk(app.active(cx)), "typed");
     }
 
     #[test]

@@ -40,6 +40,7 @@ use crate::views::editor::NoteEditorPane;
 use crate::views::widgets::{
     show_window_toast, title_bar, title_bar_controls, title_bar_row, title_bar_separator,
 };
+use crate::views::window_place::window_geometry;
 use crate::views::{
     TITLE_BAR_START_PADDING, centered_window_options, note_actions, open_in_slot,
     rescaled_window_size,
@@ -175,8 +176,8 @@ impl QuickNoteView {
             AppEvent::NotesChanged if self.app.read(cx).note(self.note_id).is_none() => {
                 window.remove_window();
             }
-            AppEvent::Toast { message, is_error } if window.is_window_active() => {
-                show_window_toast(message.clone(), *is_error, window, cx);
+            AppEvent::Toast(toast) if window.is_window_active() => {
+                show_window_toast(toast.clone(), window, cx);
             }
             _ => {}
         }
@@ -206,13 +207,13 @@ impl QuickNoteView {
     // gone, and the window lifecycle would see no window left and quit when
     // there is no tray icon.
 
-    /// Hands the note to the main window and closes this one. The note is
-    /// kept even if empty: the user chose to continue there.
+    /// Hands the note to the main window, for which it is a new one then, and closes this
+    /// one.
     fn open_in_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| editor.flush(cx));
         let note_id = self.note_id;
         self.app
-            .update(cx, |state, cx| state.set_active_note(Some(note_id), cx));
+            .update(cx, |state, cx| state.select_new_note(note_id, cx));
         crate::views::main_window::open_or_focus_main_window(cx);
         window.remove_window();
     }
@@ -222,7 +223,7 @@ impl QuickNoteView {
     fn pin_as_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| editor.flush(cx));
         let note_id = self.note_id;
-        let geometry = crate::views::tile::window_geometry(window);
+        let geometry = window_geometry(window);
         self.app.update(cx, |state, cx| {
             state.update_tile_geometry(note_id, geometry, cx);
         });

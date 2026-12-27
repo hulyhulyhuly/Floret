@@ -16,7 +16,9 @@ use floret_core::model::{
     CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, display_order,
 };
 use floret_core::search::{NoteDigest, SearchQuery, count_tags};
-use floret_core::storage::{DeleteMode, FsNoteStore, ImportedBoard, NoteStore as _, TileChange};
+use floret_core::storage::{
+    DeleteMode, DeletedNote, FsNoteStore, ImportedBoard, NoteStore as _, TileChange,
+};
 use floret_core::{CoreError, Result};
 use jiff::Timestamp;
 
@@ -743,11 +745,26 @@ impl NoteLibrary {
         })
     }
 
-    pub fn delete_note(&mut self, id: NoteId, mode: DeleteMode) -> Result<()> {
+    /// Deletes all of `ids`, or none. Returns what [`Self::undelete_notes`] needs, without
+    /// those that were gone already.
+    pub fn delete_notes(&mut self, ids: &[NoteId], mode: DeleteMode) -> Result<Vec<DeletedNote>> {
         self.ensure_writable()?;
-        self.store.delete(id, mode)?;
-        self.forget_note(id);
-        Ok(())
+        let deleted = self.store.delete_reversibly(ids, mode)?;
+        self.forget_notes(ids);
+        Ok(deleted)
+    }
+
+    pub fn undelete_notes(&mut self, deleted: &[DeletedNote]) -> Result<()> {
+        self.ensure_writable()?;
+        let notes = self.store.undelete(deleted)?;
+        self.notes
+            .retain(|known| notes.iter().all(|note| note.id != known.id));
+        for note in notes {
+            self.insert_sorted(note);
+        }
+        self.refresh_digests();
+        self.refresh_links();
+        self.refresh_categories()
     }
 
     /// Permanently deletes a note nobody wrote anything in; `Ok(false)` if it
@@ -767,7 +784,7 @@ impl NoteLibrary {
         });
         match deleted {
             Ok(()) => {
-                self.forget_note(id);
+                self.forget_notes(&[id]);
                 Ok(true)
             }
             Err(BlankDeleteError::HasContent) => Ok(false),
@@ -920,14 +937,17 @@ impl NoteLibrary {
         self.note(id).ok_or(CoreError::NoteNotFound(id))
     }
 
-    fn forget_note(&mut self, id: NoteId) {
-        self.notes.retain(|note| note.id != id);
-        self.pending.drop_note(id);
-        // As the store has done. The last one in the window has changed with that.
-        if let Some(last) = self.groups.leave(id)
-            && let Ok(note) = self.store.load(last.note)
-        {
-            self.cache_stored(note);
+    fn forget_notes(&mut self, ids: &[NoteId]) {
+        self.notes.retain(|note| !ids.contains(&note.id));
+        for id in ids {
+            self.pending.drop_note(*id);
+            // As the store has done. The last one in the window has changed with that.
+            if let Some(last) = self.groups.leave(*id)
+                && !ids.contains(&last.note)
+                && let Ok(note) = self.store.load(last.note)
+            {
+                self.cache_stored(note);
+            }
         }
         self.refresh_digests();
         self.refresh_links();
@@ -1129,7 +1149,11 @@ mod tests {
         busy(library.set_shaded(note.id, true).map(drop));
         busy(library.set_layer(note.id, NoteKind::Tile, false).map(drop));
         busy(library.toggle_task(note.id, 0, "- [ ] task").map(drop));
-        busy(library.delete_note(note.id, DeleteMode::Permanent));
+        busy(
+            library
+                .delete_notes(&[note.id], DeleteMode::Permanent)
+                .map(drop),
+        );
         busy(library.create_category("New").map(drop));
         busy(library.rename_category("Work", "Job").map(drop));
         busy(library.delete_category("Work").map(drop));
@@ -1491,7 +1515,7 @@ mod tests {
         assert!(library.keep_unsaved_body(elsewhere, "typed".to_owned()));
 
         library
-            .delete_note(here, DeleteMode::Permanent)
+            .delete_notes(&[here], DeleteMode::Permanent)
             .expect("delete");
         assert!(!library.keep_unsaved_body(here, "typed".to_owned()));
 
@@ -1578,7 +1602,7 @@ mod tests {
         assert!(!library.detach_tile(a, None).expect("nothing to do"));
 
         library
-            .delete_note(b, DeleteMode::Permanent)
+            .delete_notes(&[b], DeleteMode::Permanent)
             .expect("delete");
         as_stored(&library);
         assert_eq!(library.tile_members(b), []);
@@ -1825,7 +1849,7 @@ mod tests {
         assert_eq!(library.tags(), ["beta", "rust", "work"]);
 
         library
-            .delete_note(rust_open.id, DeleteMode::Permanent)
+            .delete_notes(&[rust_open.id], DeleteMode::Permanent)
             .expect("delete");
         assert_eq!(library.tags(), ["beta"]);
     }
@@ -1845,13 +1869,20 @@ mod tests {
             .expect("export");
         assert_eq!(std::fs::read_to_string(&dest).expect("read"), "- milk\n");
 
-        library
-            .delete_note(note.id, DeleteMode::Permanent)
+        let deleted = library
+            .delete_notes(&[note.id], DeleteMode::Permanent)
             .expect("delete");
         assert!(library.note(note.id).is_none());
         assert_matches!(
             library.update_body(note.id, "x"),
             Err(CoreError::NoteNotFound(_))
+        );
+
+        library.undelete_notes(&deleted).expect("undelete");
+        assert_eq!(library.note(note.id), Some(&note));
+        assert_eq!(
+            library.digest(note.id).map(|digest| &*digest.tags),
+            Some(&[][..])
         );
     }
 

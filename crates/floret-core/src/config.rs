@@ -178,6 +178,9 @@ pub struct AppConfig {
     /// Asks once a day whether there is a new version. Nothing is downloaded
     /// unless the user says so.
     pub check_for_updates: bool = true,
+    /// The main window shows notes as it did the last time.
+    pub remember_view_mode: bool = true,
+    /// How it shows them otherwise.
     pub default_view_mode: ViewMode = ViewMode::Split,
     /// See [`FONT_SIZE_RANGE`].
     pub font_size: u16 = 14,
@@ -228,6 +231,7 @@ pub struct AppConfig {
 
 /// The field naming the data folder, as listed in [`LoadedConfig::ignored`].
 pub const DATA_DIR_OVERRIDE: &str = "data_dir_override";
+const REMEMBER_VIEW_MODE: &str = "remember_view_mode";
 
 /// A loaded [`AppConfig`] and what could not be taken over from the file.
 #[derive(Debug, Clone, PartialEq)]
@@ -284,6 +288,14 @@ impl AppConfig {
             ));
         }
         fit_integer_settings(&mut input);
+        // Before there was this setting, a view other than the usual one was somebody's choice.
+        let chosen_view = input
+            .get("default_view_mode")
+            .and_then(|mode| ViewMode::deserialize(mode).ok())
+            .filter(|mode| *mode != ViewMode::Split);
+        if chosen_view.is_some() && !input.contains_key(REMEMBER_VIEW_MODE) {
+            input.insert(REMEMBER_VIEW_MODE.to_owned(), false.into());
+        }
 
         let (config, mut ignored) = over_defaults::<Self>(input)?;
         let sanitized = config.sanitized();
@@ -578,6 +590,7 @@ mod tests {
     fn defaults_match_the_documented_values() {
         let config = AppConfig::default();
         assert!(config.close_to_tray);
+        assert!(config.remember_view_mode);
         assert_eq!(config.default_view_mode, ViewMode::Split);
         assert_eq!(config.font_size, 14);
         assert_eq!(config.tab_indent_size, 2);
@@ -596,6 +609,20 @@ mod tests {
         assert_eq!(config.shortcuts, []);
         assert!((config.paper_tint - 1.0).abs() < f32::EPSILON);
         assert_eq!(config.sanitized(), config, "defaults are already sane");
+    }
+
+    #[test]
+    fn a_view_that_somebody_has_chosen_stays_the_first_one() {
+        let remembers = |text: &str| {
+            let config = AppConfig::parse(text.as_bytes()).expect("parse").config;
+            config.remember_view_mode
+        };
+        assert!(remembers("{}"));
+        assert!(remembers(r#"{"default_view_mode": "split"}"#));
+        assert!(!remembers(r#"{"default_view_mode": "edit"}"#));
+        assert!(remembers(
+            r#"{"default_view_mode": "edit", "remember_view_mode": true}"#
+        ));
     }
 
     #[test]
@@ -806,6 +833,7 @@ mod tests {
             }],
             close_to_tray: false,
             check_for_updates: false,
+            remember_view_mode: false,
             default_view_mode: ViewMode::Preview,
             font_size: 18,
             tab_indent_size: 4,

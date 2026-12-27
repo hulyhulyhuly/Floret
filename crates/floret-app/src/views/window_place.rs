@@ -1,0 +1,115 @@
+//! Where windows open: where they were, as long as that is on a display.
+
+use floret_core::model::NoteGeometry;
+use gpui_kit::{App, Bounds, DisplayId, Pixels, Window, point, px, size};
+
+/// Where a window opens that had the bounds `saved`, and on which display. `None` if its
+/// title bar, which is `bar_height` tall and which it is dragged by, is on none any more (a
+/// monitor was unplugged).
+pub(crate) fn place_again(
+    saved: Bounds<Pixels>,
+    bar_height: Pixels,
+    cx: &App,
+) -> Option<(Bounds<Pixels>, Option<DisplayId>)> {
+    let displays = cx.displays();
+    if displays.is_empty() {
+        return Some((saved, None));
+    }
+    let areas: Vec<_> = displays.iter().map(|display| display.bounds()).collect();
+    let (index, bounds) = place_on_display(saved, bar_height, &areas)?;
+    Some((bounds, Some(displays[index].id())))
+}
+
+/// Which of `displays` a window with the bounds `saved` belongs to, and its bounds there.
+/// `None` if its title bar is on none.
+///
+/// GPUI wants to know the display, and that the center of the window is on it.
+/// Otherwise, it opens a large window in the middle of the primary display. So a window
+/// that hangs over the edge by more than half comes back a little further in.
+fn place_on_display(
+    saved: Bounds<Pixels>,
+    bar_height: Pixels,
+    displays: &[Bounds<Pixels>],
+) -> Option<(usize, Bounds<Pixels>)> {
+    let bar = Bounds::new(saved.origin, size(saved.size.width, bar_height));
+    let with_bar = displays
+        .iter()
+        .position(|display| display.intersects(&bar))?;
+    let center = saved.center();
+    let index = displays
+        .iter()
+        .position(|display| display.contains(&center))
+        .unwrap_or(with_bar);
+    let display = displays[index];
+    // Off the very edge, which rounding to the pixels of the screen could cross.
+    let margin = point(px(1.), px(1.));
+    let inside = center
+        .max(&(display.origin + margin))
+        .min(&(display.bottom_right() - margin));
+    let bounds = Bounds::new(saved.origin + (inside - center), saved.size);
+    Some((index, bounds))
+}
+
+/// The bounds that `geometry` stands for.
+pub(crate) fn bounds_of(geometry: NoteGeometry) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(geometry.x), px(geometry.y)),
+        size(px(geometry.width), px(geometry.height)),
+    )
+}
+
+/// A window's current bounds in the form in which they are stored.
+///
+/// Uses the restorable bounds, the counterpart of
+/// `WindowOptions::window_bounds`. `Window::bounds` is not: on Windows a
+/// window with a custom title bar reports its client origin there, a few
+/// pixels above where the same bounds would place it, so a tile would creep
+/// upwards on every launch. Restorable bounds also skip maximization.
+pub(crate) fn window_geometry(window: &Window) -> NoteGeometry {
+    let bounds = window.window_bounds().get_bounds();
+    NoteGeometry {
+        x: f32::from(bounds.origin.x),
+        y: f32::from(bounds.origin.y),
+        width: f32::from(bounds.size.width),
+        height: f32::from(bounds.size.height),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_comes_back_to_the_display_it_was_on() {
+        let bounds =
+            |x, y, width, height| Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        // The primary one, and another on its left.
+        let displays = [
+            bounds(0., 0., 2560., 1700.),
+            bounds(-1920., 0., 1920., 1080.),
+        ];
+        let place = |saved| place_on_display(saved, px(34.), &displays);
+
+        for (index, saved) in [
+            (0, bounds(100., 100., 320., 240.)),
+            (1, bounds(-1500., 200., 320., 240.)),
+            // Over the edge between the two, most of it on the left or on the right.
+            (1, bounds(-200., 200., 320., 240.)),
+            (0, bounds(-100., 200., 320., 240.)),
+            // A bit of it is below the screen.
+            (0, bounds(100., 1600., 320., 180.)),
+        ] {
+            assert_eq!(place(saved), Some((index, saved)), "{saved:?}");
+        }
+
+        // More than half of it is below the screen, or beside it.
+        let low = bounds(100., 1650., 320., 240.);
+        assert_eq!(place(low), Some((0, bounds(100., 1579., 320., 240.))));
+        let left = bounds(-2200., 100., 320., 240.);
+        assert_eq!(place(left), Some((1, bounds(-2079., 100., 320., 240.))));
+
+        // On a monitor that is gone, or with a title bar that cannot be reached.
+        assert_eq!(place(bounds(3000., 100., 320., 240.)), None);
+        assert_eq!(place(bounds(100., -100., 320., 240.)), None);
+    }
+}

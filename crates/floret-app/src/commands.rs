@@ -132,7 +132,7 @@ fn route_window_requests(state: &Entity<AppState>, cx: &mut App) {
         | AppEvent::ConfigChanged
         | AppEvent::FlushEditors
         | AppEvent::RequestLinkPicker(_)
-        | AppEvent::Toast { .. } => {}
+        | AppEvent::Toast(_) => {}
     })
     .detach();
 }
@@ -183,6 +183,21 @@ fn should_quit_after_close(
         Some(WindowSlot::Main) => !(close_to_tray && tray_active),
         _ => !tray_active && no_windows_left,
     }
+}
+
+/// Whether to ask before the main window is closed: Floret would go on in the tray, and
+/// nobody has told the user yet.
+pub fn asks_to_keep_running(cx: &App) -> bool {
+    let state = FloretAppGlobal::state(cx).read(cx);
+    // On a Mac, that is what every app does, and the Dock shows it.
+    crate::keycaps::host_os(cx) != OperatingSystem::Mac
+        && !state.session().knows_tray
+        && !should_quit_after_close(
+            Some(WindowSlot::Main),
+            platform_runtime::tray_active(cx),
+            state.config().close_to_tray,
+            false,
+        )
 }
 
 /// Quits the app. Editors flush unsaved text in their `on_app_quit` hooks.
@@ -379,6 +394,7 @@ pub fn show_tag_in_main_window(tag: &str, cx: &mut App) {
     state.update(cx, |state, cx| {
         state.set_category_filter(CategoryFilter::All, cx);
         state.set_search_query(&toggle_tag_in_query("", tag), cx);
+        state.show_sidebar(true, cx);
     });
     views::main_window::open_or_focus_main_window(cx);
 }

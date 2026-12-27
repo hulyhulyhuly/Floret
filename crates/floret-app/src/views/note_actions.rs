@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::assets::Lucide;
 use crate::state::{AppEvent, FloretAppGlobal, TileLayer};
-use crate::text::{AppText, tr, tr_app, tr_fmt};
+use crate::text::{AppText, active_locale, tr, tr_app, tr_app_fmt, tr_fmt, trash_name};
 use crate::theme::ui_rems;
 use crate::views::color_editor::open_color_editor;
 use crate::views::color_palette::{ColorTarget, own_colors};
@@ -31,17 +31,40 @@ use crate::views::widgets::{
     color_dot, export_file_name, markdown_open_dialog, markdown_save_dialog,
 };
 
-/// Asks for confirmation, then moves the note to the trash.
-pub fn confirm_delete_note(id: NoteId, window: &mut Window, cx: &mut App) {
+/// Asks for confirmation, then moves the notes to the trash.
+pub fn confirm_delete_notes(ids: Vec<NoteId>, window: &mut Window, cx: &mut App) {
+    let state = FloretAppGlobal::state(cx);
+    // Unsaved text may also rename a note, and it is to come back with it.
+    state.update(cx, |state, cx| state.request_flush(cx));
+    window.defer(cx, move |window, cx| ask_to_delete(ids, window, cx));
+}
+
+fn ask_to_delete(ids: Vec<NoteId>, window: &mut Window, cx: &mut App) {
+    let state = FloretAppGlobal::state(cx);
+    let trash = trash_name(active_locale(cx));
+    let (title, hint) = if let [id] = ids[..] {
+        let Some(note) = state.read(cx).note(id) else {
+            return;
+        };
+        let title = note.display_title(tr(cx, TextKey::Untitled));
+        (
+            tr_app_fmt(cx, AppText::DeleteNoteQuestion, &[("title", &title)]),
+            AppText::DeletedNoteHint,
+        )
+    } else {
+        (
+            tr_app_fmt(cx, AppText::DeleteNotesQuestion, &[("count", &ids.len())]),
+            AppText::DeletedNotesHint,
+        )
+    };
     let question = Question {
-        title: tr(cx, TextKey::DeleteNote).into(),
-        description: tr(cx, TextKey::DeleteNoteConfirm).into(),
+        title: title.into(),
+        description: tr_app_fmt(cx, hint, &[("trash", &trash)]).into(),
         yes: tr(cx, TextKey::Delete),
         yes_variant: ButtonVariant::Danger,
     };
     question.ask(window, cx, move |cx| {
-        let state = FloretAppGlobal::state(cx);
-        state.update(cx, |state, cx| state.delete_note(id, cx));
+        state.update(cx, |state, cx| state.delete_notes(&ids, cx));
     });
 }
 
@@ -252,7 +275,7 @@ pub fn note_menu(
             PopupMenuItem::new(tr(cx, TextKey::DeleteNote))
                 .icon(Icon::new(Lucide::Trash))
                 .danger()
-                .on_click(move |_, window, cx| confirm_delete_note(id, window, cx)),
+                .on_click(move |_, window, cx| confirm_delete_notes(vec![id], window, cx)),
         )
 }
 

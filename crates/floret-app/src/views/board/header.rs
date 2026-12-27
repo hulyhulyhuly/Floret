@@ -16,7 +16,7 @@ use crate::actions::ShortcutId;
 use crate::assets::Lucide;
 use crate::open_board::HistoryStep;
 use crate::state::FloretAppGlobal;
-use crate::text::{AppText, tr, tr_app, tr_app_fmt};
+use crate::text::{AppText, active_locale, tr, tr_app, tr_app_fmt, trash_name};
 use crate::theme::ui_rems;
 use crate::views::note_actions::{TextPrompt, prompt_for_text};
 use crate::views::note_links::shortened;
@@ -77,7 +77,7 @@ impl BoardView {
                 tool(
                     "board-undo",
                     Lucide::Undo2,
-                    ShortcutId::BoardUndo.hint(tr_app(cx, AppText::UndoBoard), cx),
+                    ShortcutId::BoardUndo.hint(tr_app(cx, AppText::Undo), cx),
                 )
                 .disabled(!can_undo)
                 .on_click(cx.listener(|this, _, _, cx| this.step(HistoryStep::Undo, cx))),
@@ -218,7 +218,12 @@ impl BoardView {
             title: tr_app(cx, AppText::DeleteBoard)
                 .trim_end_matches('…')
                 .into(),
-            description: tr_app_fmt(cx, AppText::DeleteBoardConfirm, &[("name", &name)]).into(),
+            description: tr_app_fmt(
+                cx,
+                AppText::DeleteBoardConfirm,
+                &[("name", &name), ("trash", &trash_name(active_locale(cx)))],
+            )
+            .into(),
             yes: tr(cx, TextKey::Delete),
             yes_variant: ButtonVariant::Danger,
         };

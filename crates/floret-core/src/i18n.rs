@@ -199,7 +199,7 @@ text_catalog! {
     CopyMarkdown => "Copy Markdown", "複製 Markdown", "复制 Markdown";
     CopiedToClipboard => "Copied to clipboard", "已複製到剪貼簿", "已复制到剪贴板";
     DeleteNote => "Delete Note", "刪除筆記", "删除笔记";
-    DeleteNoteConfirm => "Delete this note?", "要刪除這則筆記嗎？", "要删除这条笔记吗？";
+
     WordCount => "Words", "字數", "字数";
     /// Placeholder: `{count}`.
     WordCountValue => "Words: {count}", "字數：{count}", "字数：{count}";

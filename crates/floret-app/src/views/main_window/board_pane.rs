@@ -10,7 +10,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, IntoElement as _,
-    ParentElement as _, Pixels, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Pixels, Styled as _, Subscription, Window, div,
 };
 
 use super::MainWindow;
@@ -64,7 +64,7 @@ impl MainWindow {
             self.editor.update(cx, |editor, cx| editor.flush(cx));
             let is_open = self.app.update(cx, |state, cx| {
                 let is_open = state.open_board(None, cx);
-                state.set_shows_board(is_open);
+                state.set_shows_board(is_open, cx);
                 is_open
             });
             if !is_open {
@@ -93,7 +93,8 @@ impl MainWindow {
     pub(super) fn leave_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.board.take() {
             pane.view.update(cx, |board, cx| board.close(cx));
-            self.app.update(cx, |state, _| state.set_shows_board(false));
+            self.app
+                .update(cx, |state, cx| state.set_shows_board(false, cx));
             // What had the focus may be gone with it.
             window.focus(&self.focus_handle, cx);
             cx.notify();
@@ -243,13 +244,6 @@ impl MainWindow {
         Some(panes.into_any_element())
     }
 
-    /// How wide everything next to the list of notes is.
-    fn workspace_width(&self, window: &Window, cx: &Context<Self>) -> Pixels {
-        let sizes = self.layout.read(cx).sizes();
-        let list = sizes.first().filter(|_| self.sidebar_visible);
-        window.viewport_size().width - list.copied().unwrap_or(px(0.))
-    }
-
     /// Takes the note next to the board away again. For the header of that note.
     pub(super) fn close_beside_button(&self, cx: &mut Context<Self>) -> Option<Button> {
         self.board.as_ref()?;
@@ -282,7 +276,7 @@ impl MainWindow {
 mod tests {
     use floret_core::config::AppConfig;
     use floret_core::storage::DeleteMode;
-    use gpui_kit::{Modifiers, TestAppContext, size};
+    use gpui_kit::{Modifiers, TestAppContext, px, size};
 
     use super::*;
     use crate::actions::{NewNote, SetEditMode};
@@ -326,7 +320,7 @@ mod tests {
         shown.click((100., 14.), Modifiers::none(), cx);
         shown.keys("enter", cx);
         assert_eq!(drawn(&shown, cx), (true, true));
-        for (width, has_room) in [(880., true), (760., false), (640., false)] {
+        for (width, has_room) in [(960., true), (760., false), (640., false)] {
             resize(shown.window, size(px(width), px(600.)), cx);
             assert_eq!(drawn(&shown, cx), (has_room, true), "{width}");
             let last = bounds(shown.window, "note-delete", cx).expect("drawn");

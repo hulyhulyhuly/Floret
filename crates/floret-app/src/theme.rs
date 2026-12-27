@@ -165,6 +165,11 @@ pub fn ui_rems(px_at_100: f32) -> Rems {
     rems(px_at_100 / BASE_REM)
 }
 
+/// What [`ui_rems`] makes `length` of, if the text size is `rem`.
+pub fn px_at_100(length: Pixels, rem: Pixels) -> f32 {
+    length / rem * BASE_REM
+}
+
 /// `px_at_100` at `scale`, in pixels: for the few sizes needed outside a
 /// window's layout, such as the bounds a window is opened with.
 pub fn scaled_px(px_at_100: f32, scale: f32) -> Pixels {

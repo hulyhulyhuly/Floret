@@ -11,6 +11,7 @@
 use std::fmt::{self, Write as _};
 
 use floret_core::i18n::{Locale, TextKey};
+use floret_platform::Os;
 use gpui_kit::App;
 
 macro_rules! app_text_catalog {
@@ -41,6 +42,7 @@ macro_rules! app_text_catalog {
 // key => English, Traditional Chinese (zh-TW), Simplified Chinese (zh-CN);
 app_text_catalog! {
     Save => "Save", "儲存", "保存";
+    Undo => "Undo", "復原", "撤销";
     TileBadge => "Tile", "磁貼", "磁贴";
     InsertImage => "Insert Image…", "插入圖片…", "插入图片…";
     PasteImage => "Paste Image", "貼上圖片", "粘贴图片";
@@ -76,7 +78,11 @@ app_text_catalog! {
     ImportFailed => "Couldn't import: {error}", "無法匯入：{error}", "无法导入：{error}";
     ExportedNote => "Exported to {path}", "已匯出至 {path}", "已导出到 {path}";
     ExportFailed => "Couldn't export: {error}", "無法匯出：{error}", "无法导出：{error}";
-    NoteMovedToTrash => "Note moved to the trash", "筆記已移至垃圾桶", "笔记已移至回收站";
+    // `{trash}` is what `trash_name` returns.
+    NoteMovedToTrash => "“{title}” is in the {trash}", "「{title}」已移至{trash}", "“{title}”已移至{trash}";
+    NotesMovedToTrash => "{count} notes are in the {trash}", "{count} 則筆記已移至{trash}", "{count} 条笔记已移至{trash}";
+    NoteIsBack => "“{title}” is back", "已復原「{title}」", "已恢复“{title}”";
+    NotesAreBack => "{count} notes are back", "已復原 {count} 則筆記", "已恢复 {count} 条笔记";
     DeleteFailed => "Couldn't delete: {error}", "無法刪除：{error}", "无法删除：{error}";
     ImageSaveFailed => "Couldn't save the image: {error}", "無法儲存圖片：{error}", "无法保存图片：{error}";
     UnsavedTextKept => "Couldn't save “{title}” yet. Its text is kept, and Floret keeps trying.", "暫時無法儲存「{title}」。文字已保留，Floret 會持續重試。", "暂时无法保存“{title}”。文字已保留，Floret 会持续重试。";
@@ -102,6 +108,23 @@ app_text_catalog! {
     NoEarlierVersions => "No earlier versions yet. Floret keeps one when this note's text changes.", "還沒有先前的版本。這則筆記的文字變更時，Floret 會自動保留。", "还没有先前的版本。这条笔记的文字更改时，Floret 会自动保留。";
     VersionsUnreadable => "Couldn't read the earlier versions: {error}", "無法讀取先前的版本：{error}", "无法读取先前的版本：{error}";
     RestoreVersion => "Restore This Version", "還原此版本", "恢复此版本";
+
+    // When the first tile is opened.
+    OfferAutostart => "Tiles come back after a restart if Floret starts with the computer.", "讓 Floret 隨電腦啟動，磁貼在重新開機後就會自動回來。", "让 Floret 随电脑启动，磁贴在重新开机后就会自动回来。";
+    TurnOnAutostart => "Turn On", "開啟", "开启";
+    AutostartIsOn => "Floret starts when you log in", "登入時會自動啟動 Floret", "登录时会自动启动 Floret";
+
+    // When the main window is closed for the first time.
+    KeepRunningQuestion => "Keep Floret running?", "要讓 Floret 繼續執行嗎？", "要让 Floret 继续运行吗？";
+    KeepRunningDetails => "Tiles and system-wide shortcuts need that. The Floret icon in the system tray brings this window back; it may be behind the ^ next to the clock. Floret does the same the next time. Change it in the settings under “{page}”.", "磁貼與全域快捷鍵都需要它在執行。點一下系統匣中的 Floret 圖示就能叫回這個視窗；圖示可能收在時鐘旁的 ^ 裡。之後也會照這次的選擇，可以在設定的「{page}」頁更改。", "磁贴与全局快捷键都需要它在运行。点击托盘中的 Floret 图标就能叫回这个窗口；图标可能收在时钟旁的 ^ 里。之后也会按这次的选择，可以在设置的“{page}”页更改。";
+    KeepRunning => "Keep Running", "繼續執行", "继续运行";
+    QuitFloret => "Quit Floret", "結束 Floret", "退出 Floret";
+
+    // Questions before notes are deleted.
+    DeleteNoteQuestion => "Delete “{title}”?", "要刪除「{title}」嗎？", "要删除“{title}”吗？";
+    DeleteNotesQuestion => "Delete {count} notes?", "要刪除 {count} 則筆記嗎？", "要删除 {count} 条笔记吗？";
+    DeletedNoteHint => "It goes to the {trash}, and can be restored from there.", "它會移至{trash}，可以從那裡還原。", "它会移至{trash}，可以从那里还原。";
+    DeletedNotesHint => "They go to the {trash}, and can be restored from there.", "它們會移至{trash}，可以從那裡還原。", "它们会移至{trash}，可以从那里还原。";
 
     // Tiles and quick notes.
     PinToDesktop => "Pin to Desktop", "釘選到桌面", "固定到桌面";
@@ -183,7 +206,7 @@ app_text_catalog! {
     NewBoard => "New Board…", "新增白板…", "新建白板…";
     RenameBoard => "Rename Board…", "重新命名白板…", "重命名白板…";
     DeleteBoard => "Delete Board…", "刪除白板…", "删除白板…";
-    DeleteBoardConfirm => "“{name}” goes to the trash. Its notes stay, and so do the links between them.", "「{name}」會移至垃圾桶。上面的筆記與它們之間的連結都會保留。", "“{name}”会移至回收站。上面的笔记和它们之间的链接都会保留。";
+    DeleteBoardConfirm => "“{name}” goes to the {trash}. Its notes stay, and so do the links between them.", "「{name}」會移至{trash}。上面的筆記與它們之間的連結都會保留。", "“{name}”会移至{trash}。上面的笔记和它们之间的链接都会保留。";
     BoardName => "Name of the board", "白板名稱", "白板名称";
     ExportBoard => "Export as JSON Canvas…", "匯出為 JSON Canvas…", "导出为 JSON Canvas…";
     ImportBoard => "Import JSON Canvas…", "匯入 JSON Canvas…", "导入 JSON Canvas…";
@@ -215,7 +238,6 @@ app_text_catalog! {
     BoardZoomIn => "Magnify", "放大白板", "放大白板";
     BoardZoomOut => "Shrink", "縮小白板", "缩小白板";
     BoardNaturalSize => "Natural Size", "原始大小", "原始大小";
-    UndoBoard => "Undo", "復原", "撤销";
     RedoBoard => "Redo", "重做", "重做";
     BoardCounts => "{notes} cards · {count} links", "{notes} 張卡片 · {count} 條連結", "{notes} 张卡片 · {count} 条链接";
     ShortcutGroupBoard => "Board", "白板", "白板";
@@ -273,6 +295,7 @@ app_text_catalog! {
     LaunchAtLoginHint => "Starts quietly in the tray and reopens your desktop tiles.", "登入後在系統匣中安靜啟動，並重新開啟桌面磁貼。", "登录后在托盘中静默启动，并重新打开桌面磁贴。";
     CloseToTrayHint => "Keep Floret running in the tray after closing the main window.", "關閉主視窗後，Floret 仍在系統匣中執行。", "关闭主窗口后，Floret 仍在托盘中运行。";
     NoTrayHint => "No system tray is available on this desktop.", "此桌面環境沒有可用的系統匣。", "此桌面环境没有可用的托盘。";
+    LastViewMode => "As Last Time", "與上次相同", "与上次相同";
     KeepLineBreaks => "Keep Line Breaks", "保留換行", "保留换行";
     KeepLineBreaksHint => "Every line you write is shown on its own. Turn this off to join the lines of a paragraph, as Markdown does elsewhere.", "寫成幾行，就顯示成幾行。關閉後會像一般 Markdown 一樣，把同一段的各行接在一起。", "写成几行，就显示成几行。关闭后会像一般 Markdown 一样，把同一段的各行接在一起。";
     TileOpacityHint => "Text stays fully opaque; only the paper becomes translucent.", "文字維持不透明，只有紙張背景會變得半透明。", "文字保持不透明，只有纸张背景会变得半透明。";
@@ -307,9 +330,9 @@ app_text_catalog! {
     MoveToOwnPlaceHint => "Puts settings and notes next to the program, in {path}, so that everything of Floret is in one place.", "把設定和筆記放到程式旁邊的 {path}，讓 Floret 的所有東西都在同一個地方。", "把设置和笔记放到程序旁边的 {path}，让 Floret 的所有内容都在同一个地方。";
     MoveNow => "Move…", "移動…", "移动…";
     MoveToOwnPlaceConfirm => "Move everything to Floret's folder?", "要全部移到 Floret 的資料夾嗎？", "要全部移到 Floret 的文件夹吗？";
-    MoveToOwnPlaceDetails => "From {from}\nto {to}\n\nFloret checks every file that it copies. The old ones go to the trash.", "從 {from}\n到 {to}\n\nFloret 會核對複製的每個檔案，舊檔案會移至垃圾桶。", "从 {from}\n到 {to}\n\nFloret 会核对复制的每个文件，旧文件会移至回收站。";
-    NotesStayInChosenFolder => "Your notes stay in {path}, the folder you chose for them.", "筆記會留在您選擇的資料夾 {path}。", "笔记会留在您选择的文件夹 {path}。";
-    CleanUnusedImagesHint => "Moves images that no note uses to the trash.", "將沒有任何筆記使用的圖片移至垃圾桶。", "将没有任何笔记使用的图片移至回收站。";
+    MoveToOwnPlaceDetails => "From {from}\nto {to}\n\nFloret checks every file that it copies. The old ones go to the {trash}.", "從 {from}\n到 {to}\n\nFloret 會核對複製的每個檔案，舊檔案會移至{trash}。", "从 {from}\n到 {to}\n\nFloret 会核对复制的每个文件，旧文件会移至{trash}。";
+    NotesStayInChosenFolder => "Your notes stay in {path}, the folder you chose for them.", "筆記會留在你選擇的資料夾 {path}。", "笔记会留在你选择的文件夹 {path}。";
+    CleanUnusedImagesHint => "Moves images that no note uses to the {trash}.", "將沒有任何筆記使用的圖片移至{trash}。", "将没有任何笔记使用的图片移至{trash}。";
 
     // Updates. Placeholders: `{version}`, `{size}`, `{percent}`, `{error}`.
     Updates => "Updates", "更新", "更新";
@@ -338,7 +361,7 @@ app_text_catalog! {
     OpenDownloadPage => "Open Download Page", "開啟下載頁面", "打开下载页面";
     TryAgain => "Try Again", "再試一次", "重试";
     CheckAutomatically => "Check Automatically", "自動檢查", "自动检查";
-    CheckAutomaticallyHint => "Asks GitHub once a day whether there is a new version. Floret downloads nothing until you choose to update.", "每天向 GitHub 詢問一次是否有新版本。在您選擇更新之前，Floret 不會下載任何東西。", "每天向 GitHub 询问一次是否有新版本。在您选择更新之前，Floret 不会下载任何内容。";
+    CheckAutomaticallyHint => "Asks GitHub once a day whether there is a new version. Floret downloads nothing until you choose to update.", "每天向 GitHub 詢問一次是否有新版本。在你選擇更新之前，Floret 不會下載任何東西。", "每天向 GitHub 询问一次是否有新版本。在你选择更新之前，Floret 不会下载任何内容。";
 
     // Appearance: theme, UI scale and fonts.
     ThemeHint => "Colors, corners and fonts of all windows, and the papers of notes.", "所有視窗的顏色、圓角與字型，以及筆記的紙張。", "所有窗口的颜色、圆角和字体，以及笔记的纸张。";
@@ -397,26 +420,39 @@ app_text_catalog! {
     CliMissing => "This copy of Floret has no command line program: {error}", "這份 Floret 沒有附帶命令列程式：{error}", "此 Floret 未附带命令行程序：{error}";
     IntegrationChecking => "Checking…", "正在檢查…", "正在检查…";
     CommandLine => "Command Line", "命令列", "命令行";
-    CommandLineHint => "Use your notes in a terminal and in scripts.", "在終端機和指令碼中使用您的筆記。", "在终端和脚本中使用您的笔记。";
+    CommandLineHint => "Use your notes in a terminal and in scripts.", "在終端機和指令碼中使用你的筆記。", "在终端和脚本中使用你的笔记。";
     CommandLineReady => "Ready: type floret-cli in a new terminal window.", "可以使用：在新的終端機視窗中輸入 floret-cli。", "可以使用：在新的终端窗口中输入 floret-cli。";
     CommandLineOther => "Terminals start another copy, which comes first on the PATH: {path}", "終端機會啟動 PATH 中順序在前的另一份程式：{path}", "终端会启动 PATH 中顺序在前的另一份程序：{path}";
-    CommandLineFolder => "The folder {folder} is not on the PATH of your shell yet.", "資料夾 {folder} 還不在您 shell 的 PATH 中。", "文件夹 {folder} 还不在您 shell 的 PATH 中。";
+    CommandLineFolder => "The folder {folder} is not on the PATH of your shell yet.", "資料夾 {folder} 還不在你 shell 的 PATH 中。", "文件夹 {folder} 还不在你 shell 的 PATH 中。";
     CommandLineNowhere => "Not on the PATH, so terminals can't find it.", "還不在 PATH 中，所以終端機找不到它。", "还不在 PATH 中，所以终端找不到它。";
     PathLineForFile => "Add this line to {file}, then open a new terminal window:", "將這一行加入 {file}，然後開啟新的終端機視窗：", "将这一行添加到 {file}，然后打开新的终端窗口：";
     PathLineOnce => "Run this once, then open a new terminal window:", "執行一次這個命令，然後開啟新的終端機視窗：", "运行一次此命令，然后打开新的终端窗口：";
     AddToPath => "Add", "加入", "添加";
     RemoveFromPath => "Remove", "移除", "移除";
     AiTools => "AI Tools (MCP)", "AI 工具（MCP）", "AI 工具（MCP）";
-    AiToolsHint => "A connected tool can search, read and change your notes. What it reads goes to the AI service it uses.", "連接後，工具可以搜尋、讀取和修改您的筆記。它讀取的內容會傳送到它所使用的 AI 服務。", "连接后，工具可以搜索、读取和修改您的笔记。它读取的内容会发送到它所使用的 AI 服务。";
+    AiToolsHint => "A connected tool can search, read and change your notes. What it reads goes to the AI service it uses.", "連接後，工具可以搜尋、讀取和修改你的筆記。它讀取的內容會傳送到它所使用的 AI 服務。", "连接后，工具可以搜索、读取和修改你的笔记。它读取的内容会发送到它所使用的 AI 服务。";
     ClientNotInstalled => "Not found on this computer.", "在這台電腦上找不到。", "在此电脑上未找到。";
     ClientNotConnected => "Not connected.", "尚未連接。", "尚未连接。";
-    ClientConnected => "Connected. New sessions can use your notes.", "已連接。新的工作階段可以使用您的筆記。", "已连接。新的会话可以使用您的笔记。";
+    ClientConnected => "Connected. New sessions can use your notes.", "已連接。新的工作階段可以使用你的筆記。", "已连接。新的会话可以使用你的笔记。";
     ClientElsewhere => "Connected to another program: {command}", "已連接到另一個程式：{command}", "已连接到另一个程序：{command}";
     Connect => "Connect", "連接", "连接";
     Disconnect => "Disconnect", "中斷連接", "断开连接";
     OtherAiTools => "Other Tools", "其他工具", "其他工具";
     OtherAiToolsHint => "Copies the configuration that most MCP clients take in their settings file.", "複製大多數 MCP 用戶端可以在設定檔中使用的內容。", "复制大多数 MCP 客户端可以在配置文件中使用的内容。";
     Copy => "Copy", "複製", "复制";
+}
+
+/// What the system calls the place where deleted files go.
+pub fn trash_name(locale: Locale) -> &'static str {
+    match (Os::current(), locale) {
+        (Os::Windows, Locale::English) => "Recycle Bin",
+        (Os::Windows, Locale::TraditionalChinese) => "資源回收筒",
+        (Os::MacOs, Locale::English) => "Trash",
+        (Os::MacOs, Locale::SimplifiedChinese) => "废纸篓",
+        (Os::Linux, Locale::English) => "trash",
+        (Os::MacOs | Os::Linux, Locale::TraditionalChinese) => "垃圾桶",
+        (Os::Windows | Os::Linux, Locale::SimplifiedChinese) => "回收站",
+    }
 }
 
 /// The locale the UI currently shows. Falls back to English before the app
@@ -483,6 +519,19 @@ mod tests {
         for key in AppText::ALL {
             for locale in Locale::ALL {
                 assert!(!key.get(locale).trim().is_empty(), "{key:?} / {locale:?}");
+            }
+        }
+    }
+
+    /// The formal word for "you" would read as if somebody else had written it.
+    #[test]
+    fn everybody_is_addressed_alike() {
+        for locale in Locale::ALL {
+            for key in AppText::ALL {
+                assert!(!key.get(locale).contains('您'), "{key:?} / {locale:?}");
+            }
+            for key in TextKey::ALL {
+                assert!(!locale.tr(*key).contains('您'), "{key:?} / {locale:?}");
             }
         }
     }

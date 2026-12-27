@@ -144,7 +144,7 @@ mod tests {
     use gpui_kit::{TestAppContext, px, size};
 
     use crate::test_app::{TestApp, bounds, resize};
-    use crate::views::main_window::MIN_SIZE;
+    use crate::views::main_window::layout::MIN_SIZE;
 
     #[gpui_kit::test]
     fn a_long_category_leaves_the_note_actions_in_the_window(cx: &mut TestAppContext) {

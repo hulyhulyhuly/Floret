@@ -16,6 +16,7 @@ use gpui_kit::{
 use super::MainWindow;
 use crate::actions::SaveNote;
 use crate::assets::Lucide;
+use crate::state::Toast;
 use crate::text::{AppText, tr, tr_app, tr_fmt};
 use crate::theme::ui_rems;
 use crate::views::editor::SaveStatus;
@@ -24,22 +25,19 @@ use crate::views::note_links::{LinkPlace, linked_note_items};
 
 /// How long a toast stays in the status bar.
 const TOAST_DURATION: Duration = Duration::from_millis(3500);
-
-pub(super) struct Toast {
-    message: SharedString,
-    is_error: bool,
-}
+/// One with a button has to be read, and the pointer has to get there.
+const OFFER_DURATION: Duration = Duration::from_secs(10);
 
 impl MainWindow {
-    pub(super) fn show_toast(
-        &mut self,
-        message: SharedString,
-        is_error: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.toast = Some(Toast { message, is_error });
+    pub(super) fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
+        let duration = if toast.action.is_some() {
+            OFFER_DURATION
+        } else {
+            TOAST_DURATION
+        };
+        self.toast = Some(toast);
         self.toast_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(TOAST_DURATION).await;
+            cx.background_executor().timer(duration).await;
             this.update(cx, |this, cx| {
                 this.toast = None;
                 cx.notify();
@@ -135,6 +133,23 @@ impl MainWindow {
                             cx.notify();
                         })),
                 )
+                .when_some(toast.action, |this, action| {
+                    let button = Button::new("toast-action")
+                        .label(tr_app(cx, action.label()))
+                        .outline()
+                        .xsmall()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toast = None;
+                            this.app.update(cx, |state, cx| state.act(action, cx));
+                            cx.notify();
+                        }));
+                    this.child(
+                        div()
+                            .debug_selector(|| "toast-action".into())
+                            .flex_none()
+                            .child(button),
+                    )
+                })
             })
             .children(crate::views::updates::status_bar_hint(cx))
             .child(match self.board_counts(cx) {

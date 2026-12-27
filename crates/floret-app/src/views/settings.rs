@@ -43,7 +43,7 @@ use crate::assets::Lucide;
 use crate::integrations::Integrations;
 use crate::keymap::{self, Command};
 use crate::state::{AppEvent, AppState, FloretAppGlobal, WindowSlot};
-use crate::text::{AppText, tr, tr_app, tr_app_fmt, tr_fmt};
+use crate::text::{AppText, active_locale, tr, tr_app, tr_app_fmt, tr_fmt, trash_name};
 use crate::theme::ui_rems;
 use crate::updates::Updates;
 use crate::views::color_palette::{ColorTarget, PRESET_COLUMNS, Swatches};
@@ -121,6 +121,8 @@ const SHORTCUT_ROW_WIDTH: f32 = 480.;
 
 /// Value of the "follow the OS" language choice in the language dropdown.
 const SYSTEM_LOCALE: &str = "system";
+/// Instead of a [`view_mode_value`].
+const LAST_VIEW_MODE: &str = "last";
 
 pub struct SettingsView {
     app: Entity<AppState>,
@@ -280,8 +282,8 @@ impl SettingsView {
                 sync_slider(&self.ui_scale, scale, window, cx);
                 self.sync_font_selects(window, cx);
             }
-            AppEvent::Toast { message, is_error } if window.is_window_active() => {
-                show_window_toast(message.clone(), *is_error, window, cx);
+            AppEvent::Toast(toast) if window.is_window_active() => {
+                show_window_toast(toast.clone(), window, cx);
             }
             _ => {}
         }
@@ -545,10 +547,15 @@ impl SettingsView {
     fn editor_page(&self, cx: &App) -> SettingPage {
         let defaults = AppConfig::default();
         let auto_save = self.app.read(cx).config().auto_save;
-        let modes: Vec<(SharedString, SharedString)> = ViewMode::ALL
-            .into_iter()
-            .map(|mode| (view_mode_value(mode).into(), tr(cx, mode.into()).into()))
-            .collect();
+        let mut modes: Vec<(SharedString, SharedString)> = vec![(
+            LAST_VIEW_MODE.into(),
+            tr_app(cx, AppText::LastViewMode).into(),
+        )];
+        modes.extend(
+            ViewMode::ALL
+                .into_iter()
+                .map(|mode| (view_mode_value(mode).into(), tr(cx, mode.into()).into())),
+        );
         SettingPage::new(tr(cx, TextKey::SettingsEditor))
             .icon(Icon::new(Lucide::PencilLine))
             .group(
@@ -557,17 +564,26 @@ impl SettingsView {
                         tr(cx, TextKey::DefaultViewMode),
                         SettingField::dropdown(
                             modes,
-                            |cx| read_config(cx, |c| view_mode_value(c.default_view_mode).into()),
+                            |cx| {
+                                read_config(cx, |c| {
+                                    if c.remember_view_mode {
+                                        LAST_VIEW_MODE.into()
+                                    } else {
+                                        view_mode_value(c.default_view_mode).into()
+                                    }
+                                })
+                            },
                             |value, cx| {
-                                if let Some(mode) = ViewMode::ALL
+                                let mode = ViewMode::ALL
                                     .into_iter()
-                                    .find(|mode| view_mode_value(*mode) == value.as_ref())
-                                {
-                                    update_config(cx, |c| c.default_view_mode = mode);
-                                }
+                                    .find(|mode| view_mode_value(*mode) == value.as_ref());
+                                update_config(cx, |c| {
+                                    c.remember_view_mode = mode.is_none();
+                                    c.default_view_mode = mode.unwrap_or_default();
+                                });
                             },
                         )
-                        .default_value(view_mode_value(defaults.default_view_mode)),
+                        .default_value(LAST_VIEW_MODE),
                     ))
                     .item(switch_item(
                         tr(cx, TextKey::AutoSave),
@@ -876,7 +892,11 @@ impl SettingsView {
                                     })
                             }),
                         )
-                        .description(tr_app(cx, AppText::CleanUnusedImagesHint)),
+                        .description(tr_app_fmt(
+                            cx,
+                            AppText::CleanUnusedImagesHint,
+                            &[("trash", &trash_name(active_locale(cx)))],
+                        )),
                     ),
             )
     }
@@ -958,8 +978,9 @@ fn confirm_move_to_own_place(window: &mut Window, cx: &mut App) {
         state.dirs().config_dir.display(),
         place.config_dir.display(),
     );
-    let paths: [(&str, &dyn Display); 2] = [("from", &from), ("to", &to)];
-    let mut description = tr_app_fmt(cx, AppText::MoveToOwnPlaceDetails, &paths);
+    let trash = trash_name(state.locale());
+    let args: [(&str, &dyn Display); 3] = [("from", &from), ("to", &to), ("trash", &trash)];
+    let mut description = tr_app_fmt(cx, AppText::MoveToOwnPlaceDetails, &args);
     if state.has_chosen_folder() {
         let folder = state.store().data_dir().display();
         let stay = tr_app_fmt(cx, AppText::NotesStayInChosenFolder, &[("path", &folder)]);

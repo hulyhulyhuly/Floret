@@ -1256,41 +1256,52 @@ impl FsNoteStore {
     }
 
     pub(super) fn delete_unlocked(&self, id: NoteId, mode: DeleteMode) -> Result<()> {
-        let note_path = self.note_path(id);
-        let meta_path = self.meta_path(id);
-        let exists = note_path
-            .try_exists()
-            .map_err(|e| CoreError::io(&note_path, e))?;
-        if !exists {
-            if let Err(error) = remove_if_exists(&meta_path) {
-                tracing::warn!(path = %meta_path.display(), %error, "could not remove orphaned sidecar");
-            }
-            return Err(CoreError::NoteNotFound(id));
+        let result = self.ensure_note_exists_unlocked(id);
+        if matches!(result, Err(CoreError::NoteNotFound(_)))
+            && let Err(error) = remove_if_exists(&self.meta_path(id))
+        {
+            tracing::warn!(%id, %error, "could not remove an orphaned sidecar");
         }
-        // Read before the note is gone, and with it its place in a group.
+        result?;
+        self.delete_all_unlocked(&[id], mode)
+    }
+
+    /// Deletes notes, which have to exist.
+    pub(super) fn delete_all_unlocked(&self, ids: &[NoteId], mode: DeleteMode) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        // Read before the notes are gone, and with them their places in groups.
         let groups = self.tile_groups_unlocked();
         match mode {
-            DeleteMode::Trash => self.trash_note_unlocked(id, move_to_trash)?,
-            DeleteMode::Permanent => remove_file(&note_path, mode)?,
+            DeleteMode::Trash => self.trash_notes_unlocked(ids, move_to_trash)?,
+            DeleteMode::Permanent => {
+                let mut paths = ids.iter().map(|id| self.note_path(*id));
+                paths.try_for_each(|path| remove_file(&path, mode))?;
+            }
         }
         // The history goes with the note: whoever deletes a text for good
         // must not find older copies of it later.
-        for path in self.files_of(id) {
+        for path in ids.iter().flat_map(|id| self.files_of(*id)) {
             if let Err(error) = remove_if_exists(&path) {
                 tracing::warn!(path = %path.display(), %error, "note deleted but a file belonging to it could not be removed");
             }
         }
-        self.own_edits.lock().remove(&id);
-        // A file that still names the note does no harm; see `tile_groups_unlocked`.
+        self.own_edits.lock().retain(|id, _| !ids.contains(id));
+        // A file that still names the notes does no harm; see `tile_groups_unlocked`.
         let left = groups.and_then(|stored| {
             let mut groups = stored.clone();
-            if let Some(last) = groups.leave(id) {
-                self.leave_window_unlocked(last)?;
+            for id in ids {
+                if let Some(last) = groups.leave(*id)
+                    && !ids.contains(&last.note)
+                {
+                    self.leave_window_unlocked(last)?;
+                }
             }
             self.write_tile_groups_unlocked(&stored, &groups)
         });
         if let Err(error) = left {
-            tracing::warn!(%id, %error, "note deleted but still named in the tile groups");
+            tracing::warn!(%error, "notes deleted but still named in the tile groups");
         }
         Ok(())
     }

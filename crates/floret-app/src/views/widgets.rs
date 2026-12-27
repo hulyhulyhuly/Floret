@@ -3,16 +3,19 @@
 use floret_core::markdown::TaskProgress;
 use floret_core::model::NoteColor;
 use floret_core::storage::IMAGE_EXTENSIONS;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Div, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Rems,
+    App, Context, Div, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Rems,
     SharedString, Styled as _, Window, div, img, px,
 };
 use jiff::civil::Date;
 use jiff::{Timestamp, ZonedDateTime};
 
 use crate::assets::Lucide;
+use crate::state::{FloretAppGlobal, Toast};
 use crate::text::{AppText, tr_app, tr_app_fmt};
 use crate::theme::{NotePalette, brand_mark_path, note_palette_for, ui_rems};
 use crate::views::TITLE_BAR_HEIGHT_AT_100;
@@ -100,17 +103,26 @@ pub(crate) fn title_bar_separator(palette: &NotePalette) -> Div {
 
 /// Shows an app toast in `window` (the main window has its own status-bar
 /// toasts; other windows use the component notification layer).
-pub(crate) fn show_window_toast(
-    message: SharedString,
-    is_error: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let notification = if is_error {
-        Notification::error(message)
+pub(crate) fn show_window_toast(toast: Toast, window: &mut Window, cx: &mut App) {
+    let notification = if toast.is_error {
+        Notification::error(toast.message)
     } else {
-        Notification::success(message)
+        Notification::success(toast.message)
     };
+    let notification = notification.when_some(toast.action, |notification, action| {
+        let button = move |_: &mut Notification, _: &mut Window, cx: &mut Context<Notification>| {
+            let on_click = cx.listener(move |notification, _, window, cx| {
+                notification.dismiss(window, cx);
+                let state = FloretAppGlobal::state(cx);
+                state.update(cx, |state, cx| state.act(action, cx));
+            });
+            Button::new("toast-action")
+                .label(tr_app(cx, action.label()))
+                .on_click(on_click)
+        };
+        // One with a button would stay until somebody closes it.
+        notification.action(button).autohide(true)
+    });
     window.push_notification(notification, cx);
 }
 

@@ -24,7 +24,7 @@ use super::app_dirs::is_empty_folder;
 use super::migrate::{CopyLog, DATA_DIRS, DATA_FILES, migrate_data_dir, remove_even_if_read_only};
 use super::{
     AppDirs, DeleteMode, FsNoteStore, LOCK_FILE_NAME, MOVED_MARKER_FILE_NAME, OWN_FOLDER_NAME,
-    is_same_folder, is_temp_file_name, moved_to,
+    is_same_folder, is_temp_file_name, move_to_trash, moved_to,
 };
 use crate::config::AppConfig;
 use crate::error::{CoreError, Result};
@@ -204,11 +204,7 @@ fn library_paths(dirs: &AppDirs) -> impl Iterator<Item = PathBuf> {
 
 fn remove_all(paths: &[PathBuf], mode: DeleteMode) -> Result<()> {
     match mode {
-        DeleteMode::Trash if paths.is_empty() => Ok(()),
-        DeleteMode::Trash => trash::delete_all(paths).map_err(|source| CoreError::Trash {
-            path: paths[0].clone(),
-            source,
-        }),
+        DeleteMode::Trash => move_to_trash(paths),
         DeleteMode::Permanent => {
             // One that is in use is no reason to keep the others.
             let mut result = Ok(());

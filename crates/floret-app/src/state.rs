@@ -6,6 +6,10 @@
 //! one-off reactions such as toasts. Requests to open windows are events too,
 //! so views never depend on each other; [`crate::commands`] routes them.
 
+mod deleting;
+mod session;
+mod toasts;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -18,8 +22,9 @@ use floret_core::groups::{GroupId, GroupLayout, Side, TileGroup};
 use floret_core::i18n::{Locale, TextKey};
 use floret_core::links::{FoundNote, LinkDirection, LinkTarget, LinkedNote, LinkedPair};
 use floret_core::model::{CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, ViewMode};
+use floret_core::session::Session;
 use floret_core::storage::{
-    AppDirs, CopiedAppDirs, DeleteMode, FsNoteStore, WriterHold, clear_left_app_dirs,
+    AppDirs, CopiedAppDirs, DeleteMode, DeletedNote, FsNoteStore, WriterHold, clear_left_app_dirs,
     delete_app_dirs, is_same_folder,
 };
 use floret_core::{CoreError, Result};
@@ -29,6 +34,7 @@ use gpui_kit::{
 };
 use jiff::Timestamp;
 
+pub use self::toasts::{Toast, ToastAction};
 use crate::library::{CategoryFilter, Found, NoteLibrary};
 use crate::open_board::HistoryStep;
 use crate::text::{AppText, format_template};
@@ -62,11 +68,8 @@ pub enum AppEvent {
     /// folder is copied). Subscribers run before work deferred after the
     /// request, so `cx.defer` after [`AppState::request_flush`] sees it done.
     FlushEditors,
-    /// A transient message for the user; the main window shows it.
-    Toast {
-        message: SharedString,
-        is_error: bool,
-    },
+    /// The main window shows it, and any other one while it is active.
+    Toast(Toast),
     /// The library now reads another data folder (it moved, or the setting
     /// changed). The old folder's tiles are closing; the new one's should
     /// open, which [`crate::commands`] does.
@@ -489,6 +492,12 @@ pub struct AppState {
     /// Messages from the start (e.g. about a damaged settings file), and
     /// whether they are errors, for the main window to show once it exists.
     startup_notices: Vec<(SharedString, bool)>,
+    session: Session,
+    session_save: Option<Task<()>>,
+    /// What was deleted last, as long as that can be taken back.
+    deleted: Vec<DeletedNote>,
+    /// The active note as it was made, if the user has not left it since.
+    new_note: Option<Note>,
     pub windows: WindowRegistry,
 }
 
@@ -496,8 +505,11 @@ impl EventEmitter<AppEvent> for AppState {}
 
 impl AppState {
     pub fn new(dirs: AppDirs, config: AppConfig, locale: Locale, library: NoteLibrary) -> Self {
-        let view_mode = config.default_view_mode;
-        let active_note_id = library.notes().first().map(|note| note.id);
+        let session = Session::load(&dirs.session_file());
+        let view_mode = session::first_view(&config, &session);
+        let last_note = session.active_note.filter(|id| library.note(*id).is_some());
+        let active_note_id = last_note.or_else(|| library.notes().first().map(|note| note.id));
+        let shows_board = session.shows_board && config.board_view;
         let mut state = Self {
             dirs,
             own_place: None,
@@ -506,7 +518,7 @@ impl AppState {
             library,
             active_note_id,
             view_mode,
-            shows_board: false,
+            shows_board,
             is_active_note_wanted: false,
             search_query: String::new(),
             category_filter: CategoryFilter::All,
@@ -516,6 +528,10 @@ impl AppState {
             pending_retry: None,
             front_save: None,
             startup_notices: Vec::new(),
+            session,
+            session_save: None,
+            deleted: Vec::new(),
+            new_note: None,
             windows: WindowRegistry::default(),
         };
         state.refresh_visible();
@@ -675,10 +691,20 @@ impl AppState {
 
     pub fn set_active_note(&mut self, id: Option<NoteId>, cx: &mut Context<Self>) {
         let id = id.filter(|id| self.note(*id).is_some());
-        if self.active_note_id != id {
-            self.active_note_id = id;
-            cx.emit(AppEvent::ActiveNoteChanged(id));
-            cx.notify();
+        if self.active_note_id == id {
+            return;
+        }
+        self.active_note_id = id;
+        cx.emit(AppEvent::ActiveNoteChanged(id));
+        cx.notify();
+        self.remember_what_is_shown(cx);
+        if let Some(left) = self.new_note.take() {
+            // The editor saves first what was written there.
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                this.update(cx, |state, cx| state.discard_if_unused(&left, cx))
+                    .ok();
+            });
         }
     }
 
@@ -698,6 +724,7 @@ impl AppState {
         if self.view_mode != mode {
             self.view_mode = mode;
             cx.notify();
+            self.remember_what_is_shown(cx);
         }
     }
 
@@ -738,12 +765,19 @@ impl AppState {
     }
 
     /// Creates a note in the current category, clears the search so it is
-    /// visible, and selects it: the main window's "New note".
+    /// visible, and selects it: the main window's "New note". It is gone again if nothing
+    /// is done with it before the user leaves it.
     pub fn create_and_select_note(&mut self, cx: &mut Context<Self>) -> Option<NoteId> {
         let id = self.create_note(None, None, cx)?;
         self.set_search_query("", cx);
-        self.set_active_note(Some(id), cx);
+        self.select_new_note(id, cx);
         Some(id)
+    }
+
+    /// Selects a note that was just made, as [`Self::create_and_select_note`] does.
+    pub fn select_new_note(&mut self, id: NoteId, cx: &mut Context<Self>) {
+        self.set_active_note(Some(id), cx);
+        self.new_note = self.note(id).cloned();
     }
 
     /// Saves an edited body. Errors are returned, not toasted: the editor
@@ -1129,37 +1163,6 @@ impl AppState {
         true
     }
 
-    /// Moves a note to the OS trash and closes its tile.
-    pub fn delete_note(&mut self, id: NoteId, cx: &mut Context<Self>) -> bool {
-        let next = self.neighbor_of(id);
-        let places = self.window_places();
-        if let Err(error) = self.library.delete_note(id, DELETED) {
-            self.toast_error(AppText::DeleteFailed, &error, cx);
-            return false;
-        }
-        self.arrange_windows(&places, &[], cx);
-        if self.active_note_id == Some(id) {
-            self.set_active_note(next, cx);
-        }
-        self.notes_changed(cx);
-        self.toast(self.text(AppText::NoteMovedToTrash), false, cx);
-        true
-    }
-
-    /// Removes a note nobody wrote anything in (e.g. a quick note closed
-    /// right away) without a trip through the trash or a toast.
-    pub fn discard_note_if_blank(&mut self, id: NoteId, cx: &mut Context<Self>) {
-        if self.note(id).is_none() {
-            return;
-        }
-        let places = self.window_places();
-        let result = self.library.delete_note_if_blank(id);
-        if matches!(result, Ok(true)) {
-            self.arrange_windows(&places, &[], cx);
-        }
-        self.apply(result, cx);
-    }
-
     // ----- Boards ----------------------------------------------------------
 
     /// Whether the main window shows the board, or did so when it was closed.
@@ -1167,8 +1170,9 @@ impl AppState {
         self.shows_board
     }
 
-    pub fn set_shows_board(&mut self, shows_board: bool) {
+    pub fn set_shows_board(&mut self, shows_board: bool, cx: &mut Context<Self>) {
         self.shows_board = shows_board;
+        self.remember_what_is_shown(cx);
     }
 
     /// The board that the main window shows, if it shows one.
@@ -1761,6 +1765,7 @@ impl AppState {
     /// makes the last attempt to write text that closed editors left behind.
     pub fn prepare_to_quit(&mut self) {
         self.abandon_migration();
+        self.save_session();
         self.save_tile_fronts();
         self.library.save_pending();
         if self.library.has_pending() {
@@ -1877,21 +1882,6 @@ impl AppState {
         std::mem::take(&mut self.startup_notices)
     }
 
-    // ----- Messages and window requests ----------------------------------
-
-    pub fn toast(
-        &mut self,
-        message: impl Into<SharedString>,
-        is_error: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let message = message.into();
-        if is_error {
-            tracing::warn!(%message, "error toast");
-        }
-        cx.emit(AppEvent::Toast { message, is_error });
-    }
-
     pub fn request(&mut self, event: AppEvent, cx: &mut Context<Self>) {
         cx.emit(event);
     }
@@ -1912,6 +1902,8 @@ impl AppState {
         let keep = self.active_note_id.filter(|id| library.note(*id).is_some());
         let board = self.board().map(|board| board.id);
         self.library = library;
+        self.deleted.clear();
+        self.new_note = None;
         if board.is_some() {
             self.open_board(board, cx);
         }
@@ -1920,16 +1912,6 @@ impl AppState {
         let next = keep.or_else(|| self.library.notes().first().map(|note| note.id));
         self.set_active_note(next, cx);
         cx.emit(AppEvent::LibraryReplaced);
-    }
-
-    /// The note to select after `id` disappears: the next visible one, else
-    /// the previous one.
-    fn neighbor_of(&self, id: NoteId) -> Option<NoteId> {
-        let ids = &self.found.ids;
-        let index = ids.iter().position(|v| *v == id)?;
-        ids.get(index + 1)
-            .or_else(|| index.checked_sub(1).and_then(|i| ids.get(i)))
-            .copied()
     }
 
     fn refresh_visible(&mut self) {
@@ -2214,8 +2196,8 @@ mod tests {
         let _subscription = cx.update(|cx| {
             let toasts = Rc::clone(&toasts);
             cx.subscribe(&app.state, move |_, event: &AppEvent, _| {
-                if let AppEvent::Toast { message, .. } = event {
-                    toasts.borrow_mut().push(message.to_string());
+                if let AppEvent::Toast(toast) = event {
+                    toasts.borrow_mut().push(toast.message.to_string());
                 }
             })
         });

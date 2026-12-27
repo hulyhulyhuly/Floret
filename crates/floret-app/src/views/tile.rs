@@ -86,6 +86,7 @@ use crate::views::widgets::{
     empty_state, show_window_toast, task_progress_badge, title_bar, title_bar_controls,
     title_bar_row, title_bar_separator,
 };
+use crate::views::window_place::{place_again, window_geometry};
 use crate::views::{
     TITLE_BAR_HEIGHT_AT_100, TITLE_BAR_START_PADDING, note_actions, open_in_slot_with,
     title_bar_window_options,
@@ -299,6 +300,9 @@ fn open_tile(note_id: NoteId, activate: bool, cx: &mut App) {
         let config = state.config();
         (frame, *first, config.tile_opacity, config.ui_scale)
     };
+    if activate {
+        state.update(cx, |state, cx| state.offer_autostart(cx));
+    }
     let geometry = frame.geometry.sanitized();
     let shaded = frame.shaded;
     let initial_size = tile_window_size(geometry, shaded, scale);
@@ -379,62 +383,8 @@ fn tile_place(
     cx: &App,
 ) -> (Bounds<Pixels>, Option<DisplayId>) {
     let saved = Bounds::new(point(px(geometry.x), px(geometry.y)), tile_size);
-    let displays = cx.displays();
-    if displays.is_empty() {
-        return (saved, None);
-    }
-    let areas: Vec<_> = displays.iter().map(|display| display.bounds()).collect();
-    match place_on_display(saved, header_height, &areas) {
-        Some((index, bounds)) => (bounds, Some(displays[index].id())),
-        None => (Bounds::centered(None, tile_size, cx), None),
-    }
-}
-
-/// Which of `displays` a tile with the bounds `saved` belongs to, and its bounds there.
-/// `None` if its header (`header_height` tall), which it is dragged by, is on none.
-///
-/// GPUI wants to know the display, and that the center of the window is on it.
-/// Otherwise, it opens a large window in the middle of the primary display. So a tile
-/// that hangs over the edge by more than half comes back a little further in.
-fn place_on_display(
-    saved: Bounds<Pixels>,
-    header_height: Pixels,
-    displays: &[Bounds<Pixels>],
-) -> Option<(usize, Bounds<Pixels>)> {
-    let header = Bounds::new(saved.origin, size(saved.size.width, header_height));
-    let with_header = displays
-        .iter()
-        .position(|display| display.intersects(&header))?;
-    let center = saved.center();
-    let index = displays
-        .iter()
-        .position(|display| display.contains(&center))
-        .unwrap_or(with_header);
-    let display = displays[index];
-    // Off the very edge, which rounding to the pixels of the screen could cross.
-    let margin = point(px(1.), px(1.));
-    let inside = center
-        .max(&(display.origin + margin))
-        .min(&(display.bottom_right() - margin));
-    let bounds = Bounds::new(saved.origin + (inside - center), saved.size);
-    Some((index, bounds))
-}
-
-/// A window's current bounds in the form tiles persist them.
-///
-/// Uses the restorable bounds, the counterpart of
-/// `WindowOptions::window_bounds`. `Window::bounds` is not: on Windows a
-/// window with a custom title bar reports its client origin there, a few
-/// pixels above where the same bounds would place it, so a tile would creep
-/// upwards on every launch. Restorable bounds also skip maximization.
-pub(crate) fn window_geometry(window: &Window) -> NoteGeometry {
-    let bounds = window.window_bounds().get_bounds();
-    NoteGeometry {
-        x: f32::from(bounds.origin.x),
-        y: f32::from(bounds.origin.y),
-        width: f32::from(bounds.size.width),
-        height: f32::from(bounds.size.height),
-    }
+    place_again(saved, header_height, cx)
+        .unwrap_or_else(|| (Bounds::centered(None, tile_size, cx), None))
 }
 
 fn is_translucent(opacity: f32) -> bool {
@@ -828,8 +778,8 @@ impl TileView {
                 self.sync_window(window, cx);
                 cx.notify();
             }
-            AppEvent::Toast { message, is_error } if window.is_window_active() => {
-                show_window_toast(message.clone(), *is_error, window, cx);
+            AppEvent::Toast(toast) if window.is_window_active() => {
+                show_window_toast(toast.clone(), window, cx);
             }
             _ => {}
         }
@@ -1207,7 +1157,7 @@ impl TileView {
     }
 
     fn on_delete(&mut self, _: &DeleteActiveNote, window: &mut Window, cx: &mut Context<Self>) {
-        note_actions::confirm_delete_note(self.note_id, window, cx);
+        note_actions::confirm_delete_notes(vec![self.note_id], window, cx);
     }
 
     fn on_set_color(&mut self, action: &SetNoteColor, _: &mut Window, cx: &mut Context<Self>) {
@@ -1745,40 +1695,6 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(app.body_on_disk(app.notes[0]), "typed some text");
         assert!(!tile.read_with(cx, |tile, _| tile.is_editing()));
-    }
-
-    #[test]
-    fn a_tile_comes_back_to_the_display_it_was_on() {
-        let bounds =
-            |x, y, width, height| Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
-        // The primary one, and another on its left.
-        let displays = [
-            bounds(0., 0., 2560., 1700.),
-            bounds(-1920., 0., 1920., 1080.),
-        ];
-        let place = |saved| place_on_display(saved, px(34.), &displays);
-
-        for (index, saved) in [
-            (0, bounds(100., 100., 320., 240.)),
-            (1, bounds(-1500., 200., 320., 240.)),
-            // Over the edge between the two, most of it on the left or on the right.
-            (1, bounds(-200., 200., 320., 240.)),
-            (0, bounds(-100., 200., 320., 240.)),
-            // A bit of it is below the screen.
-            (0, bounds(100., 1600., 320., 180.)),
-        ] {
-            assert_eq!(place(saved), Some((index, saved)), "{saved:?}");
-        }
-
-        // More than half of it is below the screen, or beside it.
-        let low = bounds(100., 1650., 320., 240.);
-        assert_eq!(place(low), Some((0, bounds(100., 1579., 320., 240.))));
-        let left = bounds(-2200., 100., 320., 240.);
-        assert_eq!(place(left), Some((1, bounds(-2079., 100., 320., 240.))));
-
-        // On a monitor that is gone, or with a header that cannot be reached.
-        assert_eq!(place(bounds(3000., 100., 320., 240.)), None);
-        assert_eq!(place(bounds(100., -100., 320., 240.)), None);
     }
 
     #[test]

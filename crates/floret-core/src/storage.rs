@@ -357,15 +357,18 @@ fn sync_dir(dir: &Path) {
 pub fn remove_file(path: &Path, mode: DeleteMode) -> Result<()> {
     tracing::debug!(path = %path.display(), ?mode, "removing file");
     match mode {
-        DeleteMode::Trash => move_to_trash(path),
+        DeleteMode::Trash => move_to_trash(&[path.to_owned()]),
         DeleteMode::Permanent => std::fs::remove_file(path).map_err(|e| CoreError::io(path, e)),
     }
 }
 
-/// Moves a file or a folder to the trash of the system.
-fn move_to_trash(path: &Path) -> Result<()> {
-    trash::delete(path).map_err(|source| CoreError::Trash {
-        path: path.to_owned(),
+/// Moves files and folders to the trash of the system.
+fn move_to_trash(paths: &[PathBuf]) -> Result<()> {
+    let Some(first) = paths.first() else {
+        return Ok(());
+    };
+    trash::delete_all(paths).map_err(|source| CoreError::Trash {
+        path: first.clone(),
         source,
     })
 }

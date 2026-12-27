@@ -10,8 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::fs_store::note_id_from_file_name;
 use super::{
-    DELETED_DIR_NAME, DeleteMode, FsNoteStore, NoteStore as _, create_folder, file_stem_for,
-    write_atomic,
+    DELETED_DIR_NAME, DeleteMode, FsNoteStore, create_folder, file_stem_for, write_atomic,
 };
 use crate::error::{CoreError, Result};
 use crate::model::{Note, NoteId};
@@ -35,60 +34,76 @@ impl FsNoteStore {
         self.data_dir().join(DELETED_DIR_NAME)
     }
 
-    /// Deletes a note as [`NoteStore::delete`](super::NoteStore::delete) does, and returns
-    /// what [`Self::undelete`] needs.
-    pub fn delete_reversibly(&self, id: NoteId, mode: DeleteMode) -> Result<DeletedNote> {
+    /// Deletes notes as [`NoteStore::delete`](super::NoteStore::delete) does, all of them or
+    /// none, and returns what [`Self::undelete`] needs. Those that are gone already are left
+    /// out.
+    pub fn delete_reversibly(&self, ids: &[NoteId], mode: DeleteMode) -> Result<Vec<DeletedNote>> {
         let _guard = self.write_guard()?;
-        let mut files = [const { None }; 4];
-        for (path, content) in self.files_of(id).iter().zip(&mut files) {
-            *content = match std::fs::read(path) {
-                Ok(bytes) => Some(bytes),
-                Err(e) if e.kind() == ErrorKind::NotFound => None,
-                Err(e) => return Err(CoreError::io(path, e)),
-            };
+        let mut deleted = Vec::new();
+        for id in ids {
+            let mut files = [const { None }; 4];
+            for (path, content) in self.files_of(*id).iter().zip(&mut files) {
+                *content = match std::fs::read(path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(e) if e.kind() == ErrorKind::NotFound => None,
+                    Err(e) => return Err(CoreError::io(path, e)),
+                };
+            }
+            if let [.., Some(_)] = files {
+                deleted.push(DeletedNote { id: *id, files });
+            }
         }
-        self.delete_unlocked(id, mode)?;
-        Ok(DeletedNote { id, files })
+        let ids: Vec<_> = deleted.iter().map(DeletedNote::id).collect();
+        self.delete_all_unlocked(&ids, mode)?;
+        Ok(deleted)
     }
 
-    /// Brings a deleted note back, as it was. If it is there again already, that one stays.
-    pub fn undelete(&self, deleted: &DeletedNote) -> Result<Note> {
-        {
-            let _guard = self.write_guard()?;
-            if !self.note_path(deleted.id).exists() {
-                for (path, content) in self.files_of(deleted.id).iter().zip(&deleted.files) {
+    /// Brings deleted notes back, as they were. One that is there again already stays as it
+    /// is.
+    pub fn undelete(&self, deleted: &[DeletedNote]) -> Result<Vec<Note>> {
+        let _guard = self.write_guard()?;
+        let undelete = |DeletedNote { id, files }: &DeletedNote| {
+            if !self.note_path(*id).exists() {
+                for (path, content) in self.files_of(*id).iter().zip(files) {
                     if let Some(content) = content {
                         write_atomic(path, content)?;
                     }
                 }
             }
-        }
-        self.load(deleted.id)
+            self.load_unlocked(*id)
+        };
+        deleted.iter().map(undelete).collect()
     }
 
-    /// Lets `trash` take the folder with the files of a note. If it does not, they go back
-    /// to their places.
-    pub(super) fn trash_note_unlocked(
+    /// Lets `trash` take a folder for each of the notes `ids`, with all of its files. If it
+    /// does not, they go back to their places.
+    pub(super) fn trash_notes_unlocked(
         &self,
-        id: NoteId,
-        trash: impl FnOnce(&Path) -> Result<()>,
+        ids: &[NoteId],
+        trash: impl FnOnce(&[PathBuf]) -> Result<()>,
     ) -> Result<()> {
-        let title = self
-            .load_unlocked(id)
-            .map_or_default(|note| note.display_title(""));
         let deleted_dir = self.deleted_dir();
-        let folder = create_folder(&deleted_dir, &file_stem_for(&title))?;
-        let taken = self
-            .files_of(id)
+        let mut folders = Vec::new();
+        let taken = ids
             .iter()
-            // The text first: whatever happens in between, a folder that has it is a note.
-            .rev()
-            .try_for_each(|path| move_into(path, &folder))
-            .and_then(|()| trash(&folder));
-        if taken.is_err()
-            && let Err(error) = self.take_back_unlocked(&folder)
-        {
-            tracing::error!(%id, %error, "a note that could not be deleted is not back in its place");
+            .try_for_each(|id| {
+                let title = self
+                    .load_unlocked(*id)
+                    .map_or_default(|note| note.display_title(""));
+                let folder = create_folder(&deleted_dir, &file_stem_for(&title))?;
+                folders.push(folder.clone());
+                // The text first: whatever happens in between, a folder that has it is a
+                // note.
+                let mut files = self.files_of(*id).into_iter().rev();
+                files.try_for_each(|path| move_into(&path, &folder))
+            })
+            .and_then(|()| trash(&folders));
+        if taken.is_err() {
+            for folder in folders.iter().filter(|folder| folder.exists()) {
+                if let Err(error) = self.take_back_unlocked(folder) {
+                    tracing::error!(path = %folder.display(), %error, "a note that could not be deleted is not back in its place");
+                }
+            }
         }
         // Not if there is something else in it.
         let _ = std::fs::remove_dir(&deleted_dir);
@@ -164,12 +179,13 @@ fn move_file(from: &Path, to: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
+    use std::slice;
 
     use tempfile::TempDir;
 
     use super::*;
     use crate::model::NoteColor;
+    use crate::storage::NoteStore as _;
 
     /// A store with a note that has everything a note can have. Next to it is room for a
     /// stand-in for the trash.
@@ -190,14 +206,16 @@ mod tests {
         dir.path().join("trash")
     }
 
-    /// Moves the note into the stand-in for the trash.
-    fn trash(dir: &TempDir, store: &FsNoteStore, id: NoteId) {
+    /// Moves notes into the stand-in for the trash.
+    fn trash(dir: &TempDir, store: &FsNoteStore, ids: &[NoteId]) {
         let trash = trash_of(dir);
         store
-            .trash_note_unlocked(id, |folder| {
-                let name = folder.file_name().expect("a name").to_owned();
+            .trash_notes_unlocked(ids, |folders| {
                 std::fs::create_dir_all(&trash).expect("the trash");
-                std::fs::rename(folder, trash.join(name)).expect("into the trash");
+                for folder in folders {
+                    let name = folder.file_name().expect("a name");
+                    std::fs::rename(folder, trash.join(name)).expect("into the trash");
+                }
                 Ok(())
             })
             .expect("delete");
@@ -214,16 +232,21 @@ mod tests {
     }
 
     #[test]
-    fn the_trash_has_a_folder_named_like_the_note() {
+    fn the_trash_has_a_folder_named_like_each_note() {
         let (dir, store, note) = store();
-        trash(&dir, &store, note.id);
-        assert_matches!(store.load(note.id), Err(CoreError::NoteNotFound(_)));
+        let other = Note::new("milk- and eggs");
+        store.save(&other).expect("save");
+        trash(&dir, &store, &[note.id, other.id]);
+        assert_eq!(store.list().expect("list"), []);
         assert!(!store.deleted_dir().exists());
         assert!(store.files_of(note.id).iter().all(|path| !path.exists()));
 
-        let folder = trash_of(&dir).join("Milk- and eggs");
-        let count = std::fs::read_dir(folder).expect("the folder").count();
-        assert_eq!(count, 3, "the text, its sidecar and its history");
+        let count = |name: &str| {
+            let folder = std::fs::read_dir(trash_of(&dir).join(name));
+            folder.expect("the folder").count()
+        };
+        assert_eq!(count("Milk- and eggs"), 3, "text, sidecar and history");
+        assert!(count("milk- and eggs 2") == 2 || count("milk- and eggs") == 2);
     }
 
     #[test]
@@ -232,7 +255,7 @@ mod tests {
         let before = store.load(note.id).expect("load");
         let versions = store.versions(note.id).expect("versions");
         assert_eq!(versions.len(), 1);
-        trash(&dir, &store, note.id);
+        trash(&dir, &store, &[note.id]);
         assert_eq!(store.list().expect("list"), []);
 
         put_back(&dir, &store);
@@ -245,7 +268,7 @@ mod tests {
     #[test]
     fn a_note_that_is_there_again_gets_a_neighbor() {
         let (dir, store, note) = store();
-        trash(&dir, &store, note.id);
+        trash(&dir, &store, &[note.id]);
         let mut again = note;
         again.set_body("something else");
         store.save(&again).expect("save");
@@ -261,7 +284,7 @@ mod tests {
     fn a_note_that_the_trash_does_not_take_stays() {
         let (_dir, store, note) = store();
         let before = store.load(note.id).expect("load");
-        let refused = store.trash_note_unlocked(note.id, |_| {
+        let refused = store.trash_notes_unlocked(&[note.id], |_| {
             Err(CoreError::InvalidBoard("there is no trash here"))
         });
         assert!(refused.is_err());
@@ -275,23 +298,24 @@ mod tests {
         let (_dir, store, note) = store();
         let before = store.load(note.id).expect("load");
         let deleted = store
-            .delete_reversibly(note.id, DeleteMode::Permanent)
+            .delete_reversibly(&[note.id, NoteId::new()], DeleteMode::Permanent)
             .expect("delete");
-        assert_eq!(deleted.id(), note.id);
+        assert_eq!(
+            deleted.iter().map(DeletedNote::id).collect::<Vec<_>>(),
+            [note.id]
+        );
         assert_eq!(store.list().expect("list"), []);
-        assert_eq!(store.undelete(&deleted).expect("undo"), before);
+        assert_eq!(
+            store.undelete(&deleted).expect("undo"),
+            slice::from_ref(&before)
+        );
         assert_eq!(store.versions(note.id).expect("versions").len(), 1);
 
         // Once is enough.
         let mut edited = before;
         edited.set_body("edited");
         store.save(&edited).expect("save");
-        assert_eq!(store.undelete(&deleted).expect("again").body, "edited");
-
-        assert_matches!(
-            store.delete_reversibly(NoteId::new(), DeleteMode::Permanent),
-            Err(CoreError::NoteNotFound(_))
-        );
+        assert_eq!(store.undelete(&deleted).expect("again")[0].body, "edited");
     }
 
     #[test]

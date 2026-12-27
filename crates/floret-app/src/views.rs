@@ -29,6 +29,7 @@ pub(crate) mod tile_links;
 pub(crate) mod tile_placement;
 pub(crate) mod updates;
 pub(crate) mod widgets;
+mod window_place;
 
 use std::time::Duration;
 
@@ -86,7 +87,10 @@ pub(crate) fn open_in_slot_with<V: Render + 'static>(
     if options.icon.is_none() {
         options.icon = crate::assets::brand_window_icon(cx.theme().is_dark());
     }
-    let wanted = options.window_bounds.map(|bounds| bounds.get_bounds().size);
+    let wanted = match options.window_bounds {
+        Some(WindowBounds::Windowed(bounds)) => Some(bounds.size),
+        _ => None,
+    };
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
         if let Some(wanted) = wanted {
             insist_on_size(wanted, window);

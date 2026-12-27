@@ -537,7 +537,7 @@ shortcut_table! {
     BoardRemove => Shortcut::new(Scope::Board, Local(AppText::RemoveFromBoard), &["delete", "backspace"], unit::<RemoveSelection>),
     BoardSelectAll => Shortcut::new(Scope::Board, Local(AppText::SelectAllCards), &["secondary-a"], unit::<SelectAll>),
     BoardClear => Shortcut::new(Scope::Board, Local(AppText::ClearSelection), &["escape"], unit::<ClearSelection>),
-    BoardUndo => Shortcut::new(Scope::Board, Local(AppText::UndoBoard), &["secondary-z"], unit::<UndoBoardChange>),
+    BoardUndo => Shortcut::new(Scope::Board, Local(AppText::Undo), &["secondary-z"], unit::<UndoBoardChange>),
     BoardRedo => Shortcut::new(Scope::Board, Local(AppText::RedoBoard), &["secondary-shift-z", "secondary-y"], unit::<RedoBoardChange>),
     BoardMagnify => Shortcut::new(Scope::Board, Local(AppText::BoardZoomIn), &["+", "="], unit::<MagnifyBoard>),
     BoardShrink => Shortcut::new(Scope::Board, Local(AppText::BoardZoomOut), &["-"], unit::<ShrinkBoard>),
