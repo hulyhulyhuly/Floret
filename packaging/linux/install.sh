@@ -8,13 +8,14 @@ app_id=dev.floret.Floret
 
 usage() {
     cat <<'EOF'
-Usage: install.sh [--prefix DIR] [--uninstall]
+Usage: install.sh [--prefix DIR] [--uninstall | --purge]
 
 Installs Floret for the current user, without root rights.
 
 Options:
   --prefix DIR  Install below DIR instead of ~/.local
   --uninstall   Remove Floret from there; notes and settings are kept
+  --purge       Remove Floret with all notes and settings; asks first
   -h, --help    Show this help
 EOF
 }
@@ -96,6 +97,17 @@ install_floret() {
 
 uninstall_floret() {
     quit_floret
+    kept=" Your notes and settings are kept."
+    if $purge; then
+        # First, because whoever says no may want to keep the program, too. The
+        # question does not end up in the variable: it is on stderr.
+        deleted=$("$bin/floret-cli" setup data delete) || fail "nothing is removed"
+        echo "$deleted"
+        case $deleted in
+            Deleted*) kept= ;;
+            *) fail "nothing is removed" ;;
+        esac
+    fi
     if [ -x "$bin/floret-cli" ]; then
         # Versions before 1.0 do not know these.
         "$bin/floret-cli" setup mcp remove >/dev/null 2>&1 || true
@@ -112,11 +124,12 @@ uninstall_floret() {
     rm -rf "$prefix"/.floret-update-*
     rm -rf "$doc"
     refresh_desktop
-    echo "Floret is removed from $prefix. Your notes and settings are kept."
+    echo "Floret is removed from $prefix.$kept"
 }
 
 prefix=
 action=install
+purge=false
 while [ $# -gt 0 ]; do
     case $1 in
         --prefix)
@@ -126,6 +139,10 @@ while [ $# -gt 0 ]; do
             ;;
         --prefix=*) prefix=${1#--prefix=} ;;
         --uninstall) action=uninstall ;;
+        --purge)
+            action=uninstall
+            purge=true
+            ;;
         -h | --help)
             usage
             exit 0

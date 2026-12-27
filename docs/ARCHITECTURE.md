@@ -109,7 +109,7 @@ compiled only once.
 | Module | Responsibility |
 | --- | --- |
 | `model` | `NoteId` (UUIDv7, so ids sort by creation time), `Note`, `NoteColor` (one of twelve ready-made paper colors, stored by name, or any other, stored as `#rrggbb`), `NoteKind` (`Sticky` / `Tile`), `ViewMode` (`Edit` / `Split` / `Preview`), `NoteGeometry` (sanitized so NaN or negative sizes never reach disk), `CategoryName`, `search_notes` and `display_order`. |
-| `storage` | `AppDirs` (platform folders, or everything under one root), the `NoteStore` trait, `InMemoryNoteStore` for tests, `FsNoteStore` (production), `write_atomic`, `remove_file` with `DeleteMode::{Trash, Permanent}`, and `migrate_data_dir`. |
+| `storage` | `AppDirs` ([where a copy keeps its data](#where-a-copy-keeps-its-data)), the `NoteStore` trait, `InMemoryNoteStore` for tests, `FsNoteStore` (production), `write_atomic`, `remove_file` with `DeleteMode::{Trash, Permanent}`, `migrate_data_dir` for the notes alone, and `relocate`, which moves or deletes settings and notes together. |
 | `config` | `AppConfig` persisted as JSON. Every field is `#[serde(default)]`, so older files keep loading. `schema_version` tracks the format. Values are clamped (`sanitized`) on load, and fields are read one by one, so an invalid value resets only itself (the GUI backs the file up first). A file that is not a JSON object, or a non-string `data_dir_override`, is an error, never a silent reset. |
 | `search` | `SearchQuery` (the search syntax shared by the sidebar, the CLI and the MCP server), `extract_tags` and `collect_tags` for inline `#tag` and front matter `tags:`, and `toggle_tag_in_query`. |
 | `fuzzy` | `fuzzy_score`, the dependency-free subsequence matcher behind the command palette. |
@@ -120,6 +120,41 @@ compiled only once.
 | `markdown` | `parse_options()` (GFM plus front matter), `derive_title`, `excerpt`, `word_count` (CJK-aware), `list_tasks`, `task_progress`, `toggle_task_checkbox` (a byte-exact edit), `extract_local_images`, and the `format` submodule behind the editor toolbar (`apply_format`, `FormatAction`). |
 | `i18n` | `Locale` (`en`, `zh-TW`, `zh-CN`) and `TextKey`, a compile-time translation table in which every key must name all three translations or the crate does not build. Tags match `gpui-component`'s own locale keys. |
 | `error` | `CoreError`, which carries the offending path for every I/O and JSON failure. |
+
+### Where a copy keeps its data
+
+`AppDirs::resolve` answers this for the app, `floret-cli` and the MCP server alike. The
+first of these places counts:
+
+1. `config/` and `data/` below `--home` or `FLORET_HOME`.
+2. Windows: the folder `data` next to the program (`OWN_FOLDER_NAME`), if settings or
+   notes are in it.
+3. The platform's folder, if settings or notes are in it. On Windows, Floret 1.0 has put
+   them there.
+4. Windows: `data` next to the program, to begin a library there. This is for copies that
+   `cargo xtask` has packaged; any other is somewhere in `target`, and needs an empty
+   folder `data` as a sign that somebody wants it. It must be possible to write there,
+   nothing else may be in it, and the program must not be below the temp folder, where
+   archive programs put what they start from inside an archive.
+5. The platform's folder.
+
+So an update never makes anybody's notes disappear, and asking changes nothing on the disk.
+
+Settings and notes are together in `data`, as they are in `%APPDATA%\floret`, so
+`relocate` can bring both there in one step: it copies them into a work folder next to the
+new place, compares every file, and renames the folder. Before that, the old place counts,
+and afterwards the new one, also if the program is ended at any moment. Then the old place
+gets the mark `.floret-moved` for processes that still use it, and its files go to the
+trash. A day later the app deletes the mark when it starts (`finish_move`). Until then, a
+copy that has no folder of its own follows it.
+
+Notes in a folder that the user has chosen (`data_dir_override`) never move and are never
+deleted with the rest.
+
+An update replaces the files around `data`. No package may contain a file or a folder of
+this name, because the updater of Floret 1.0 would put it in the place of the user's and
+delete that one; a test in `xtask` looks after it. Newer versions of the updater skip it
+(`USER_FOLDER`).
 
 ### On-disk layout
 
@@ -271,12 +306,15 @@ one data folder at the same time. There is no server: each process opens its own
    the source, so writers elsewhere wait and then fail with `busy`. Once the
    new folder is in use, the old one gets a `.floret-moved` marker naming the
    new location, and every later operation on it fails with `DataDirMoved`.
-   A caller that takes the folder from the settings finds the new one by
+   A caller that was not told which folder to use finds the new one by
    trying again: `floret-cli mcp` does so by itself, any other command reports
    `busy` (exit `5`, `retryable: true`). One started with `--data-dir` would only
    find the old folder again, and an MCP server started with `--home` does not
    read the settings again; both get a non-retryable `io` error with `moved_to`
-   instead.
+   instead. So does an MCP server if another copy of Floret has taken the library
+   into its own folder, because it would find none and begin an empty one.
+   After a library has been deleted, operations of processes that had it open fail,
+   too, and do not begin it again.
 8. **Tile flags are edge-triggered.** A reload opens or closes tiles only
    for notes whose `tile_open` changed since the previous snapshot, so tiles
    hidden with "hide notes" stay hidden.
@@ -494,7 +532,7 @@ package, with `floret-cli` next to `floret`:
 
 | System | Layout | What is replaced |
 | --- | --- | --- |
-| Windows | All files in one folder | Each file and folder of the package |
+| Windows | All files in one folder | Each file and folder of the package, but never [`data`](#where-a-copy-keeps-its-data) |
 | macOS | `Floret.app` | The whole bundle |
 | Linux | `bin/` and `share/` below a prefix such as `~/.local` | Each file of the package, except an installed menu entry, which has the full path of the program in it. `install.sh` goes to `share/doc/floret`, as when it installs. |
 
@@ -518,8 +556,12 @@ The module `layout` is the one list of what a package contains and what it is ca
 The updater and the release workflow rely on it. `packaging/` has what goes with it:
 the Windows installer (`windows/floret.iss`) and `linux/install.sh`, which also
 decides what a Linux installation looks like. Whatever replaces or removes a copy
-makes it save and quit first (`floret --quit`), and nothing deletes notes or
-settings.
+makes it save and quit first (`floret --quit`).
+
+Notes and settings stay unless the user says otherwise. The Windows installer offers to
+move those of Floret 1.0, its uninstaller asks whether to delete them, and `install.sh
+--purge` does, too. None of them touches a file of the library: they run `floret-cli setup
+data`, so that only `floret-core` has to know what belongs to it.
 
 ## `floret-mcp`: the MCP server
 
@@ -673,10 +715,11 @@ flowchart LR
    fails, Floret logs a warning and starts anyway: two windows are better than
    none.
 4. Start GPUI with `FloretAssets` and run `start()`:
-   `gpui_kit::init` → key bindings → `AppDirs` (or `--home` / `FLORET_HOME`) → config →
+   `gpui_kit::init` → `AppDirs` (or `--home` / `FLORET_HOME`) → config → key bindings →
    locale → `FsNoteStore` and `NoteLibrary` → the welcome note on first run →
    component locale and theme → repair the autostart entry if enabled →
-   `AppState` global → `commands::install` → `platform_runtime::install` and
+   `finish_move` in the background → `AppState` global → `commands::install` →
+   `platform_runtime::install` and
    the event pump → `integrations::install` → `updates::install` (which finds out
    where this copy is installed, before an update can move it) and
    `updates::run_in_background` → restore open tiles → open the main window unless the start
@@ -713,6 +756,7 @@ flowchart LR
 | --- | --- |
 | GPUI through `gpui-kit` instead of a WebView shell | Native text rendering, low memory, and no browser engine to ship or patch. The facade pins one coherent GPUI and `gpui-component` pair. |
 | Plain Markdown files and JSON sidecars instead of SQLite | Notes stay useful without Floret, diff cleanly and survive partial corruption one file at a time. |
+| Settings and notes next to the program on Windows | Programs have a folder of their own there, which the user has chosen. With everything in it, Floret can go to another drive, be backed up and be removed as a whole. On macOS and Linux they do not, and a file inside of `Floret.app` would break its signature. |
 | Advisory lock file plus best-effort IPC instead of a daemon | Notes stay plain files usable without Floret running; correctness rests on locking and on-disk read-modify-write, and notifications only shorten how long the GUI shows stale data. |
 | Replacing files in place instead of running an installer | One way for all three systems, also for the zip and a copy built with `cargo xtask install`. It can be undone if it fails, and needs no window of its own. |
 | Signed update manifest | An installed copy accepts only what the release key has signed, so an update does not depend on trusting the server or the connection. |
@@ -802,7 +846,8 @@ A sketch of the change:
   with a program that is running, a download that is cut off and a failure halfway.
 - `xtask`: arguments, names and contents of the packages, and replacing files. The
   release workflow tries out the packages themselves; for Windows,
-  `.github/scripts/test-windows-packages.ps1` installs and uninstalls them.
+  `.github/scripts/test-windows-packages.ps1` installs and uninstalls them, and looks
+  after the notes meanwhile.
 - `floret-cli`: argument and output handling, plus `tests/cli.rs`, which runs
   the binary against temporary libraries and a test primary instance, and drives
   `floret-cli mcp` over its stdin and stdout. `tests/setup.rs` does the same for

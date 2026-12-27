@@ -221,6 +221,13 @@ fn uninstall_windows(dir: Option<PathBuf>) -> anyhow::Result<()> {
     }
     // Fails if there are other files, which are not ours to delete.
     let _ = std::fs::remove_dir(&dir);
+    let user_folder = dir.join(floret_update::USER_FOLDER);
+    if user_folder.exists() {
+        println!(
+            "Your notes and settings are still in {}.",
+            user_folder.display()
+        );
+    }
     Ok(())
 }
 

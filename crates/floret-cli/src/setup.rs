@@ -1,5 +1,8 @@
 //! `setup`: makes this `floret-cli` available to the user's terminal and AI
-//! tools. Needs no library, and neither opens nor creates one.
+//! tools. That needs no library, and neither opens nor creates one. [`data`] is
+//! about the folder that the library is in.
+
+pub mod data;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -11,23 +14,13 @@ use floret_platform::command_line::{CommandLine, CommandLineStatus, Reach};
 use floret_platform::environment::{UserEnvironment, bundled_cli};
 use serde_json::{Value, json};
 
-use crate::args::{McpSetup, PathAction, PathSetup, SetupCommand};
+use crate::args::{McpSetup, PathAction, PathSetup};
 use crate::error::{CliError, CliResult, ErrorKind};
 use crate::output::Report;
 
-pub fn run(command: SetupCommand) -> CliResult<Report> {
-    match command {
-        SetupCommand::Path(setup) => setup_path(setup),
-        SetupCommand::Mcp(McpSetup::Add(args)) => setup_mcp(McpAction::Add, &args.clients()),
-        SetupCommand::Mcp(McpSetup::Remove(args)) => setup_mcp(McpAction::Remove, &args.clients()),
-        SetupCommand::Mcp(McpSetup::Status(args)) => setup_mcp(McpAction::Status, &args.clients()),
-        SetupCommand::Mcp(McpSetup::Config) => mcp_config(),
-    }
-}
-
 // ----- path ------------------------------------------------------------
 
-fn setup_path(setup: PathSetup) -> CliResult<Report> {
+pub fn path(setup: PathSetup) -> CliResult<Report> {
     let program = bundled_cli()?;
     let environment = UserEnvironment {
         registry_key: setup.environment_key,
@@ -124,6 +117,15 @@ enum McpAction {
 }
 
 type ClientResult = (AiClient, CliResult<ClientChange>);
+
+pub fn mcp(command: McpSetup) -> CliResult<Report> {
+    match command {
+        McpSetup::Add(args) => setup_mcp(McpAction::Add, &args.clients()),
+        McpSetup::Remove(args) => setup_mcp(McpAction::Remove, &args.clients()),
+        McpSetup::Status(args) => setup_mcp(McpAction::Status, &args.clients()),
+        McpSetup::Config => mcp_config(),
+    }
+}
 
 /// `named` is empty if the user leaves the choice to us.
 fn setup_mcp(action: McpAction, named: &[AiClient]) -> CliResult<Report> {

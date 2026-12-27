@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 pub use semver::Version;
 
-pub use self::install::{Installation, NotReplaceable, PreparedUpdate, work_folders};
+pub use self::install::{Installation, NotReplaceable, PreparedUpdate, USER_FOLDER, work_folders};
 pub use self::source::{Release, Source, Transfer};
 
 /// Where Floret is developed and released.

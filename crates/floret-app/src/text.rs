@@ -79,6 +79,8 @@ app_text_catalog! {
     HotkeyUnavailable => "Shortcut {shortcut} is unavailable: {error}", "快捷鍵 {shortcut} 無法使用：{error}", "快捷键 {shortcut} 不可用：{error}";
     LaunchAtLoginFailed => "Couldn't change Launch at Login: {error}", "無法變更登入時自動啟動：{error}", "无法更改开机自动启动：{error}";
     MigrateDataDone => "Notes now live in {path}", "筆記已移至 {path}", "笔记已移至 {path}";
+    MoveToOwnPlaceDone => "Moved to {path}", "已移到 {path}", "已移到 {path}";
+    OldPlaceNotCleared => "The old files in {path} couldn't be removed: {error}", "無法移除 {path} 裡的舊檔案：{error}", "无法移除 {path} 中的旧文件：{error}";
     MigrateDataFailed => "Couldn't move the data folder: {error}", "無法移動資料目錄：{error}", "无法移动数据文件夹：{error}";
     MigratingData => "Moving notes to {path}… Changes are saved when the move is done.", "正在將筆記移至 {path}…完成後才會儲存變更。", "正在将笔记移至 {path}…完成后才会保存更改。";
     OpenDataFolderFailed => "Couldn't open the data folder: {error}", "無法開啟資料目錄：{error}", "无法打开数据文件夹：{error}";
@@ -292,6 +294,12 @@ app_text_catalog! {
     ChooseFolder => "Choose Folder…", "選擇資料夾…", "选择文件夹…";
     CleanNow => "Clean Up", "立即清除", "立即清理";
     MigrateDataHint => "Copies everything into an empty folder and switches to it. The old folder is kept.", "將所有資料複製到空的資料夾並切換過去，舊資料夾會保留。", "将所有数据复制到空文件夹并切换过去，旧文件夹会保留。";
+    MoveToOwnPlace => "Move to Floret's Folder", "移到 Floret 的資料夾", "移到 Floret 的文件夹";
+    MoveToOwnPlaceHint => "Puts settings and notes next to the program, in {path}, so that everything of Floret is in one place.", "把設定和筆記放到程式旁邊的 {path}，讓 Floret 的所有東西都在同一個地方。", "把设置和笔记放到程序旁边的 {path}，让 Floret 的所有内容都在同一个地方。";
+    MoveNow => "Move…", "移動…", "移动…";
+    MoveToOwnPlaceConfirm => "Move everything to Floret's folder?", "要全部移到 Floret 的資料夾嗎？", "要全部移到 Floret 的文件夹吗？";
+    MoveToOwnPlaceDetails => "From {from}\nto {to}\n\nFloret checks every file that it copies. The old ones go to the trash.", "從 {from}\n到 {to}\n\nFloret 會核對複製的每個檔案，舊檔案會移至垃圾桶。", "从 {from}\n到 {to}\n\nFloret 会核对复制的每个文件，旧文件会移至回收站。";
+    NotesStayInChosenFolder => "Your notes stay in {path}, the folder you chose for them.", "筆記會留在您選擇的資料夾 {path}。", "笔记会留在您选择的文件夹 {path}。";
     CleanUnusedImagesHint => "Moves images that no note uses to the trash.", "將沒有任何筆記使用的圖片移至垃圾桶。", "将没有任何笔记使用的图片移至回收站。";
 
     // Updates. Placeholders: `{version}`, `{size}`, `{percent}`, `{error}`.

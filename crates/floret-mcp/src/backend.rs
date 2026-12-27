@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::nonpoison::RwLock;
 
@@ -23,7 +23,7 @@ use floret_core::links::LinkGraph;
 use floret_core::model::{CategoryName, Note, NoteColor, NoteId, display_order};
 use floret_core::search::SearchQuery;
 use floret_core::storage::{
-    AppDirs, DeleteMode, FsNoteStore, MAX_IMPORT_BYTES, NoteStore as _, TileChange,
+    AppDirs, DeleteMode, FsNoteStore, MAX_IMPORT_BYTES, NOTES_DIR_NAME, NoteStore as _, TileChange,
 };
 use jiff::Timestamp;
 
@@ -95,7 +95,7 @@ where
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServiceOptions {
     /// Folder holding Floret's `config/` and `data/`, as `FLORET_HOME` does.
-    /// `None`: `FLORET_HOME`, else the platform folders.
+    /// `None`: as [`AppDirs::resolve`] finds them.
     pub home: Option<PathBuf>,
     /// Notes folder to use, ignoring the one in the settings.
     pub data_dir: Option<PathBuf>,
@@ -174,19 +174,22 @@ pub struct AppendText {
     pub if_unmodified_since: Option<Timestamp>,
 }
 
-/// The open library. Replaced as a whole when the settings move it.
+/// The open library. Replaced as a whole when it moves.
 struct Library {
     store: FsNoteStore,
+    config_path: PathBuf,
     default_note_color: NoteColor,
 }
+
+/// Finds the folders with settings and notes.
+type FindDirs = Box<dyn Fn() -> Result<AppDirs, CoreError> + Send + Sync>;
 
 /// Reads and changes one Floret library; see the [module docs](self).
 pub struct McpService {
     library: RwLock<Arc<Library>>,
-    config_path: PathBuf,
-    /// The folders whose settings chose the data folder, read again if the
-    /// library moves. `None` when the caller pinned a location.
-    follow: Option<AppDirs>,
+    /// Asked again if the library moves, on its own or with the settings. `None`
+    /// when the caller pinned a location.
+    find_dirs: Option<FindDirs>,
     read_only: bool,
     delete_mode: DeleteMode,
     notifier: Box<dyn NoteNotifier>,
@@ -196,7 +199,7 @@ impl fmt::Debug for McpService {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("McpService")
             .field("data_dir", &self.data_dir())
-            .field("config_path", &self.config_path)
+            .field("config_path", &self.config_path())
             .field("read_only", &self.read_only)
             .field("delete_mode", &self.delete_mode)
             .finish_non_exhaustive()
@@ -205,22 +208,27 @@ impl fmt::Debug for McpService {
 
 impl McpService {
     /// Opens the library the Floret app uses: folders from `options.home`,
-    /// else `FLORET_HOME`, else the platform folders; then the notes folder
-    /// from the settings, unless `options.data_dir` overrides it.
+    /// else those of [`AppDirs::resolve`]; then the notes folder from the
+    /// settings, unless `options.data_dir` overrides it.
     ///
     /// With an explicit `data_dir`, an unreadable settings file only costs
     /// the default note color; without one it is an error, because the
     /// settings decide which folder is the library.
     pub fn open(options: &ServiceOptions) -> ServiceResult<Self> {
-        let dirs = match &options.home {
-            Some(root) => AppDirs::rooted_at(root),
-            None => AppDirs::resolve()?,
-        };
-        let follow = options.home.is_none() && options.data_dir.is_none();
-        Self::open_in(dirs, options, follow)
+        match &options.home {
+            Some(root) => Self::open_in(&AppDirs::rooted_at(root), options),
+            None if options.data_dir.is_some() => Self::open_in(&AppDirs::resolve()?, options),
+            None => Self::open_following(Box::new(AppDirs::resolve), options),
+        }
     }
 
-    fn open_in(dirs: AppDirs, options: &ServiceOptions, follow: bool) -> ServiceResult<Self> {
+    fn open_following(find_dirs: FindDirs, options: &ServiceOptions) -> ServiceResult<Self> {
+        let mut service = Self::open_in(&find_dirs()?, options)?;
+        service.find_dirs = Some(find_dirs);
+        Ok(service)
+    }
+
+    fn open_in(dirs: &AppDirs, options: &ServiceOptions) -> ServiceResult<Self> {
         let config_path = dirs.config_file();
         let (config, data_dir) = match &options.data_dir {
             Some(dir) => {
@@ -232,14 +240,12 @@ impl McpService {
             }
             None => {
                 let config = AppConfig::load(&config_path)?;
-                let data_dir = config.effective_data_dir(&dirs);
+                let data_dir = config.effective_data_dir(dirs);
                 (config, data_dir)
             }
         };
         let store = FsNoteStore::open(&data_dir)?;
-        let mut service = Self::new(store, config_path, &config).with_read_only(options.read_only);
-        service.follow = follow.then_some(dirs);
-        Ok(service)
+        Ok(Self::new(store, config_path, &config).with_read_only(options.read_only))
     }
 
     /// A service over an open store. `config_path` is only reported by
@@ -248,10 +254,10 @@ impl McpService {
         Self {
             library: RwLock::new(Arc::new(Library {
                 store,
+                config_path,
                 default_note_color: config.default_note_color,
             })),
-            config_path,
-            follow: None,
+            find_dirs: None,
             read_only: false,
             delete_mode: DeleteMode::Trash,
             notifier: Box::new(NoopNotifier),
@@ -288,8 +294,9 @@ impl McpService {
         self.library().store.data_dir().to_path_buf()
     }
 
-    pub fn config_path(&self) -> &Path {
-        &self.config_path
+    /// The settings file in use, which changes if the settings move.
+    pub fn config_path(&self) -> PathBuf {
+        self.library().config_path.clone()
     }
 
     // ----- Reading -----------------------------------------------------
@@ -306,7 +313,7 @@ impl McpService {
         })?;
         Ok(Info {
             version: floret_core::VERSION,
-            config_path: self.config_path.display().to_string(),
+            config_path: self.config_path().display().to_string(),
             data_dir,
             note_count: notes.len(),
             category_count: categories.len(),
@@ -734,8 +741,8 @@ impl McpService {
         Arc::clone(&self.library.read())
     }
 
-    /// Runs `op` on the open library. If the library moved and the settings
-    /// say where to, reopens it there and runs `op` once more.
+    /// Runs `op` on the open library. If the library moved and can be found
+    /// again, reopens it there and runs `op` once more.
     ///
     /// `op` must be a single store change, or only reads: the store refuses a
     /// moved folder before touching it, so running that again is safe.
@@ -749,18 +756,27 @@ impl McpService {
         }
     }
 
-    /// The library where the settings now put it; `None` if this service
-    /// does not follow them or they cannot be used.
+    /// The library where it is now; `None` if this service does not follow it
+    /// or it cannot be opened.
     fn reopen(&self) -> Option<Arc<Library>> {
-        let dirs = self.follow.as_ref()?;
-        let reopened = AppConfig::load(&dirs.config_file()).and_then(|config| {
-            Ok(Library {
-                store: FsNoteStore::open(config.effective_data_dir(dirs))?,
+        let find_dirs = self.find_dirs.as_ref()?;
+        let reopened = find_dirs().and_then(|dirs| {
+            let config_path = dirs.config_file();
+            let config = AppConfig::load(&config_path)?;
+            let data_dir = config.effective_data_dir(&dirs);
+            // Another copy of Floret has taken it. Opening would begin an empty one, and
+            // the agent would believe that all notes are gone.
+            if !data_dir.join(NOTES_DIR_NAME).is_dir() {
+                return Ok(None);
+            }
+            Ok(Some(Library {
+                store: FsNoteStore::open(data_dir)?,
+                config_path,
                 default_note_color: config.default_note_color,
-            })
+            }))
         });
         let library = match reopened {
-            Ok(library) => Arc::new(library),
+            Ok(library) => Arc::new(library?),
             Err(error) => {
                 tracing::warn!(%error, "cannot reopen the moved library");
                 return None;
@@ -912,11 +928,12 @@ pub fn append_body(body: &str, addition: &str, separator: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::nonpoison::Mutex;
 
     use floret_core::links::{LinkDirection, LinkOrigin, MAX_LABEL_CHARS};
     use floret_core::model::NoteKind;
-    use floret_core::storage::{MOVED_MARKER_FILE_NAME, migrate_data_dir};
+    use floret_core::storage::{MOVED_MARKER_FILE_NAME, migrate_data_dir, move_app_dirs};
     use jiff::SignedDuration;
     use tempfile::TempDir;
 
@@ -1432,6 +1449,13 @@ mod tests {
         );
     }
 
+    /// A service that finds its library through the settings in `dirs`.
+    fn following(dirs: &AppDirs) -> McpService {
+        let dirs = dirs.clone();
+        let find = Box::new(move || Ok(dirs.clone()));
+        McpService::open_following(find, &ServiceOptions::default()).expect("open")
+    }
+
     /// Moves a library as the app does: copy, point the settings at the
     /// copy, leave the marker behind.
     fn move_library(dirs: &AppDirs, from: &Path, to: &Path) {
@@ -1453,8 +1477,7 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let target = tempfile::tempdir().expect("target");
         let dirs = AppDirs::rooted_at(home.path());
-        let service =
-            McpService::open_in(dirs.clone(), &ServiceOptions::default(), true).expect("open");
+        let service = following(&dirs);
         let note = create(&service, "before move");
         let new_dir = target.path().join("library");
         move_library(&dirs, &service.data_dir(), &new_dir);
@@ -1475,6 +1498,65 @@ mod tests {
             NoteColor::Pink
         );
         assert_eq!(service.info().expect("info").note_count, 2);
+    }
+
+    #[test]
+    fn settings_that_move_with_the_library_are_followed() {
+        let root = tempfile::tempdir().expect("root");
+        let old = AppDirs::together_in(root.path().join("old"));
+        let new = AppDirs::together_in(root.path().join("new"));
+        AppConfig {
+            default_note_color: NoteColor::Pink,
+            ..AppConfig::default()
+        }
+        .save(&old.config_file())
+        .expect("save config");
+        let places = [new.clone(), old.clone()];
+        let find = move || {
+            let found = places.iter().find(|dirs| dirs.config_file().exists());
+            Ok(found.expect("one of them").clone())
+        };
+        let service =
+            McpService::open_following(Box::new(find), &ServiceOptions::default()).expect("open");
+        let note = create(&service, "before move");
+        assert_eq!(service.config_path(), old.config_file());
+
+        move_app_dirs(&old, &new, DeleteMode::Permanent).expect("move");
+        let found = service.get_note(&note.summary.id).expect("found again");
+        assert_eq!(found.body, "before move");
+        assert_eq!(service.config_path(), new.config_file());
+        assert_eq!(service.data_dir(), new.data_dir);
+        let created = create(&service, "after move");
+        assert_eq!(created.summary.color, NoteColor::Pink);
+    }
+
+    #[test]
+    fn no_new_library_takes_the_place_of_one_that_moved() {
+        // This copy would begin one, either in its own folder or in the old place.
+        for new_place in ["own", "old"] {
+            let root = tempfile::tempdir().expect("root");
+            let place = |name: &str| AppDirs::together_in(root.path().join(name));
+            let (old, taken) = (place("old"), place("another copy"));
+            AppConfig::default()
+                .save(&old.config_file())
+                .expect("save config");
+            let places = [old.clone(), place(new_place)];
+            let find = move || {
+                let [old, new] = &places;
+                let is_there = old.config_file().exists();
+                Ok(if is_there { old } else { new }.clone())
+            };
+            let service = McpService::open_following(Box::new(find), &ServiceOptions::default())
+                .expect("open");
+            create(&service, "before move");
+            move_app_dirs(&old, &taken, DeleteMode::Permanent).expect("move");
+
+            let error = service
+                .list_notes(&NoteFilter::default())
+                .expect_err("it is somewhere else");
+            assert!(error.is_library_moved(), "{error}");
+            assert!(!place(new_place).notes_dir().exists());
+        }
     }
 
     #[test]
@@ -1526,7 +1608,7 @@ mod tests {
     fn following_settings_that_still_name_the_old_folder_is_a_final_error() {
         let home = tempfile::tempdir().expect("home");
         let dirs = AppDirs::rooted_at(home.path());
-        let service = McpService::open_in(dirs, &ServiceOptions::default(), true).expect("open");
+        let service = following(&dirs);
         std::fs::write(
             service.data_dir().join(MOVED_MARKER_FILE_NAME),
             "/new/library\n",

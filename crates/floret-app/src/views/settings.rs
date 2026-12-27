@@ -10,6 +10,7 @@
 //! also applies its side effects (locale, theme, launch at login, global
 //! shortcuts, data folder). Pages offer "reset" for options with a default.
 
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -757,6 +758,26 @@ impl SettingsView {
         })
     }
 
+    /// Offers to move everything into the folder next to the program, if it is elsewhere.
+    fn own_place_item(&self, cx: &App) -> Option<SettingItem> {
+        let state = self.app.read(cx);
+        let path = state.own_place()?.config_dir.display();
+        let hint = tr_app_fmt(cx, AppText::MoveToOwnPlaceHint, &[("path", &path)]);
+        let is_busy = state.is_migrating() || self.cleaning_images;
+        let button = SettingField::render(move |_, _, cx| {
+            Button::new("move-to-own-place")
+                .debug_selector(|| "move-to-own-place".into())
+                .icon(Lucide::FolderInput)
+                .label(tr_app(cx, AppText::MoveNow))
+                .outline()
+                .small()
+                .disabled(is_busy)
+                .on_click(|_, window, cx| confirm_move_to_own_place(window, cx))
+        });
+        let item = SettingItem::new(tr_app(cx, AppText::MoveToOwnPlace), button);
+        Some(item.description(hint))
+    }
+
     fn storage_page(&self, cx: &mut Context<Self>) -> SettingPage {
         let data_dir = self.app.read(cx).store().data_dir().to_path_buf();
         let shown_dir: SharedString = data_dir.display().to_string().into();
@@ -807,6 +828,7 @@ impl SettingsView {
                         .layout(WIDE_FIELD)
                         .description(tr_app(cx, AppText::DataDirectoryHint)),
                     )
+                    .items(self.own_place_item(cx))
                     .item(
                         SettingItem::new(
                             tr_app(cx, AppText::MigrateDataDirectory),
@@ -915,6 +937,35 @@ fn confirm_migration(target: PathBuf, window: &mut Window, cx: &mut App) {
         FloretAppGlobal::state(cx).update(cx, |state, cx| {
             state.start_data_dir_migration(target, cx);
         });
+    });
+}
+
+fn confirm_move_to_own_place(window: &mut Window, cx: &mut App) {
+    let state = FloretAppGlobal::state(cx).read(cx);
+    let Some(place) = state.own_place() else {
+        return;
+    };
+    let (from, to) = (
+        state.dirs().config_dir.display(),
+        place.config_dir.display(),
+    );
+    let paths: [(&str, &dyn Display); 2] = [("from", &from), ("to", &to)];
+    let mut description = tr_app_fmt(cx, AppText::MoveToOwnPlaceDetails, &paths);
+    if state.has_chosen_folder() {
+        let folder = state.store().data_dir().display();
+        let stay = tr_app_fmt(cx, AppText::NotesStayInChosenFolder, &[("path", &folder)]);
+        description.push_str("\n\n");
+        description.push_str(&stay);
+    }
+    let question = Question {
+        title: tr_app(cx, AppText::MoveToOwnPlaceConfirm).into(),
+        description: description.into(),
+        yes: tr_app(cx, AppText::MoveToOwnPlace),
+        yes_variant: ButtonVariant::Primary,
+    };
+    question.ask(window, cx, |cx| {
+        let state = FloretAppGlobal::state(cx);
+        state.update(cx, |state, cx| state.start_move_to_own_place(cx));
     });
 }
 
@@ -1084,6 +1135,7 @@ const fn view_mode_value(mode: ViewMode) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use floret_core::storage::AppDirs;
     use gpui_kit::{TestAppContext, px};
 
     use super::*;
@@ -1094,9 +1146,14 @@ mod tests {
     #[gpui_kit::test]
     fn fields_stay_in_the_window(cx: &mut TestAppContext) {
         let app = TestApp::start(&["existing"], cx);
+        app.state.update(cx, |state, _| {
+            let folder = r"C:\Users\Somebody\AppData\Local\Programs\Floret\data";
+            state.set_own_place(Some(AppDirs::together_in(folder)));
+        });
         for (page, selectors) in [
             (SettingsPage::Appearance, &["percent", "font-reset"][..]),
             (SettingsPage::Tiles, &["percent"][..]),
+            (SettingsPage::Storage, &["move-to-own-place"][..]),
             // The rows with the most keys, and the one with the longest.
             (
                 SettingsPage::Shortcuts,
