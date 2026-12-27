@@ -14,6 +14,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use floret_core::config::{AppConfig, ZoomStep, ui_scale_percent};
 use floret_core::i18n::{Locale, TextKey};
+use floret_core::links::{FoundNote, LinkDirection, LinkTarget, LinkedNote};
 use floret_core::model::{CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, ViewMode};
 use floret_core::storage::{AppDirs, DeleteMode, FsNoteStore, WriterHold};
 use floret_core::{CoreError, Result};
@@ -62,10 +63,21 @@ pub enum AppEvent {
     /// open, which [`crate::commands`] does.
     LibraryReplaced,
     RequestOpenTile(NoteId),
+    /// Let the user choose what to link this note to, in the main window.
+    RequestLinkPicker(NoteId),
     RequestOpenQuickNote,
     RequestOpenSettings,
     RequestOpenAbout,
     RequestOpenMain,
+}
+
+/// What has become of a link that the user wanted to make or to take back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkChange {
+    Made,
+    Removed,
+    /// It is still there: it is in the text of the note, where only an edit removes it.
+    InText,
 }
 
 /// The global holding the app state entity.
@@ -406,6 +418,21 @@ impl AppState {
         self.library.note(id)
     }
 
+    /// Every note that is linked with `id`, as seen from there.
+    pub fn linked_with(&self, id: NoteId) -> &[LinkedNote] {
+        self.library.linked_with(id)
+    }
+
+    /// The note that a link in the text of `source` leads to.
+    pub fn find_linked(&self, target: &LinkTarget, source: NoteId) -> FoundNote {
+        self.library.find_linked(target, source)
+    }
+
+    /// Changes whenever [`Self::find_linked`] may answer something else than before.
+    pub fn links_version(&self) -> u64 {
+        self.library.links_version()
+    }
+
     pub fn active_note_id(&self) -> Option<NoteId> {
         self.active_note_id
     }
@@ -639,6 +666,53 @@ impl AppState {
         let (kind, on_top) = layer.note_fields();
         let result = self.library.set_layer(id, kind, on_top);
         self.apply(result, cx);
+    }
+
+    /// Links `source` to `target`, or takes that link back.
+    ///
+    /// Returns what has become of it, or `None` if nothing has.
+    pub fn toggle_note_link(
+        &mut self,
+        source: NoteId,
+        target: NoteId,
+        cx: &mut Context<Self>,
+    ) -> Option<LinkChange> {
+        let change = self.next_link_change(source, target);
+        let result = match change {
+            LinkChange::Made => self.library.link_notes(source, target),
+            LinkChange::Removed => self.library.unlink_notes(source, target),
+            LinkChange::InText => return Some(change),
+        };
+        if !self.report(result, cx)? {
+            return None;
+        }
+        self.notes_changed(cx);
+        let is_still_there = change == LinkChange::Removed && self.links_to(source, target);
+        Some(if is_still_there {
+            LinkChange::InText
+        } else {
+            change
+        })
+    }
+
+    /// What [`Self::toggle_note_link`] would do.
+    pub fn next_link_change(&self, source: NoteId, target: NoteId) -> LinkChange {
+        let is_stored = self
+            .note(source)
+            .is_some_and(|note| note.is_linked_to(target));
+        if is_stored {
+            LinkChange::Removed
+        } else if self.links_to(source, target) {
+            LinkChange::InText
+        } else {
+            LinkChange::Made
+        }
+    }
+
+    /// Whether `source` links to `target`, in its text or not.
+    pub fn links_to(&self, source: NoteId, target: NoteId) -> bool {
+        let mut linked = self.linked_with(source).iter();
+        linked.any(|linked| linked.id == target && linked.direction != LinkDirection::Incoming)
     }
 
     /// Stores a tile's window bounds. Geometry is not shown anywhere, so
@@ -1298,7 +1372,7 @@ impl AppState {
         key.get(self.locale)
     }
 
-    fn text_fmt(&self, key: AppText, args: &[(&str, &dyn fmt::Display)]) -> String {
+    pub fn text_fmt(&self, key: AppText, args: &[(&str, &dyn fmt::Display)]) -> String {
         format_template(self.text(key), args)
     }
 }
@@ -1767,12 +1841,16 @@ mod tests {
             desktop_layer: false,
             skip_taskbar: false,
             click_through: false,
+            window_at: false,
+            placement: false,
         };
         let all = WindowCapabilities {
             always_on_top: true,
             desktop_layer: true,
             skip_taskbar: true,
             click_through: true,
+            window_at: true,
+            placement: true,
         };
         for layer in [
             TileLayer::Normal,
