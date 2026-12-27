@@ -22,6 +22,7 @@ use crate::error::{CoreError, Result};
 pub const OWN_FOLDER_NAME: &str = "data";
 
 const CONFIG_FILE_NAME: &str = "config.json";
+const SESSION_FILE_NAME: &str = "session.json";
 
 /// Compiled into what `cargo xtask` packages and installs, which has a folder of its own.
 /// A program that Cargo has built is somewhere in `target`, and that is no place for notes.
@@ -150,6 +151,11 @@ impl AppDirs {
 
     pub fn config_file(&self) -> PathBuf {
         self.config_dir.join(CONFIG_FILE_NAME)
+    }
+
+    /// For a [`Session`](crate::session::Session).
+    pub fn session_file(&self) -> PathBuf {
+        self.config_dir.join(SESSION_FILE_NAME)
     }
 
     pub fn notes_dir(&self) -> PathBuf {

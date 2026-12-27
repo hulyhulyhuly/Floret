@@ -19,8 +19,8 @@ use super::{
     CATEGORIES_FILE_NAME, DeleteMode, HISTORY_DIR_NAME, IMAGE_EXTENSIONS, IMAGES_DIR_NAME,
     LOCK_FILE_NAME, MAX_IMAGE_BYTES, MAX_IMPORT_BYTES, META_DIR_NAME, MOVED_MARKER_FILE_NAME,
     NOTES_DIR_NAME, NoteStore, NoteVersion, SEEDED_MARKER_FILE_NAME, TILE_GROUPS_FILE_NAME,
-    deserialize_leniently, history, is_temp_file_name, json_keeping_unknown_fields, moved_to,
-    remove_file, set_aside_corrupt, strip_bom, tile_groups, write_atomic,
+    deserialize_leniently, history, is_temp_file_name, json_keeping_unknown_fields, move_to_trash,
+    moved_to, remove_file, set_aside_corrupt, strip_bom, tile_groups, write_atomic,
 };
 use crate::error::{CoreError, Result};
 use crate::groups::{GroupLayout, LastMember, Side, TileGroups, place_outside};
@@ -278,6 +278,7 @@ impl FsNoteStore {
         for dir in &dirs {
             sweep_stale_temp_files(dir);
         }
+        store.look_for_deleted_notes();
         Ok(store)
     }
 
@@ -328,6 +329,17 @@ impl FsNoteStore {
 
     fn corrupt_meta_path(&self, id: NoteId) -> PathBuf {
         self.meta_dir().join(format!("{id}.json.corrupt"))
+    }
+
+    /// Where everything is that belongs to a note, if there is any of it. The text comes
+    /// last: only with it, there is a note.
+    pub(super) fn files_of(&self, id: NoteId) -> [PathBuf; 4] {
+        [
+            self.meta_path(id),
+            self.corrupt_meta_path(id),
+            self.history_path(id),
+            self.note_path(id),
+        ]
     }
 
     fn categories_file(&self) -> PathBuf {
@@ -407,6 +419,7 @@ impl FsNoteStore {
     /// Every note, with the ones that exist but could not be read kept apart
     /// instead of left out as in [`NoteStore::list`].
     pub fn list_all(&self) -> Result<NoteListing> {
+        self.look_for_deleted_notes();
         let _guard = self.read_guard()?;
         let mut listing = NoteListing::default();
         for id in self.note_ids_unlocked()? {
@@ -421,6 +434,14 @@ impl FsNoteStore {
             }
         }
         Ok(listing)
+    }
+
+    /// Takes notes back that somebody has restored from the trash. That it fails is no
+    /// reason not to show the others.
+    fn look_for_deleted_notes(&self) {
+        if let Err(error) = self.take_back_deleted() {
+            tracing::warn!(%error, "cannot look for notes from the trash");
+        }
     }
 
     // ----- Atomic updates ----------------------------------------------
@@ -770,13 +791,17 @@ impl FsNoteStore {
     /// `category` (`""` for uncategorized). The content is kept verbatim
     /// apart from a UTF-8 byte-order mark. If the content yields no title,
     /// the file name becomes the title override. Files over
-    /// [`MAX_IMPORT_BYTES`] fail with [`CoreError::TooLarge`].
+    /// [`MAX_IMPORT_BYTES`] fail with [`CoreError::TooLarge`]. Images come along if they are
+    /// where [`Self::export_notes`] puts them.
     pub fn import_markdown_file(&self, path: &Path, category: &str) -> Result<Note> {
         let category = normalize_category(category)?;
         let mut note = note_from_file(path)?;
         note.category = category
             .as_ref()
             .map_or_default(|name| name.as_str().to_owned());
+        if let Some(folder) = path.parent() {
+            self.take_images(&note.body, folder);
+        }
 
         let _guard = self.write_guard()?;
         self.write_note_unlocked(&note, category.as_ref())?;
@@ -1009,7 +1034,7 @@ impl FsNoteStore {
         }
     }
 
-    fn load_unlocked(&self, id: NoteId) -> Result<Note> {
+    pub(super) fn load_unlocked(&self, id: NoteId) -> Result<Note> {
         let body = self.read_body_unlocked(id)?;
         let meta = self.read_meta_unlocked(id)?;
         let times = FileTimes::of(&self.note_path(id));
@@ -1244,10 +1269,13 @@ impl FsNoteStore {
         }
         // Read before the note is gone, and with it its place in a group.
         let groups = self.tile_groups_unlocked();
-        remove_file(&note_path, mode)?;
+        match mode {
+            DeleteMode::Trash => self.trash_note_unlocked(id, move_to_trash)?,
+            DeleteMode::Permanent => remove_file(&note_path, mode)?,
+        }
         // The history goes with the note: whoever deletes a text for good
         // must not find older copies of it later.
-        for path in [meta_path, self.corrupt_meta_path(id), self.history_path(id)] {
+        for path in self.files_of(id) {
             if let Err(error) = remove_if_exists(&path) {
                 tracing::warn!(path = %path.display(), %error, "note deleted but a file belonging to it could not be removed");
             }
@@ -1332,8 +1360,8 @@ impl NoteStore for FsNoteStore {
         self.write_note_unlocked(note, category.as_ref())
     }
 
-    /// Removes the note file according to `mode`, and its sidecar and history
-    /// permanently (a note restored from the trash self-heals without them).
+    /// Removes a note with its sidecar and its history. From the trash, all of it can come
+    /// back; see [`FsNoteStore::take_back_deleted`].
     fn delete(&self, id: NoteId, mode: DeleteMode) -> Result<()> {
         let _guard = self.write_guard()?;
         self.delete_unlocked(id, mode)
@@ -1575,7 +1603,7 @@ fn decode_body(path: &Path, bytes: Vec<u8>) -> Result<String> {
 
 /// Only the canonical lowercase, hyphenated UUID maps back to the same file
 /// name, so other spellings are not treated as notes.
-fn note_id_from_file_name(name: &OsStr) -> Option<NoteId> {
+pub(super) fn note_id_from_file_name(name: &OsStr) -> Option<NoteId> {
     let stem = name.to_str()?.strip_suffix(".md")?;
     let id: NoteId = stem.parse().ok()?;
     (id.to_string() == stem).then_some(id)

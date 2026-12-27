@@ -3,6 +3,7 @@
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -284,13 +285,7 @@ impl AppConfig {
         }
         fit_integer_settings(&mut input);
 
-        // Starting from the serialized defaults covers every field, present
-        // and future, without listing them here.
-        let mut merged = serde_json::to_value(Self::default())?;
-        let mut ignored = Vec::new();
-        overlay(&mut merged, &mut Vec::new(), input, &mut ignored);
-
-        let config = serde_json::from_value::<Self>(merged)?;
+        let (config, mut ignored) = over_defaults::<Self>(input)?;
         let sanitized = config.sanitized();
         if config.data_dir_override.is_some() && sanitized.data_dir_override.is_none() {
             // Dropped for being relative. The library then opens elsewhere,
@@ -417,11 +412,32 @@ fn fit_integer_settings(input: &mut Map<String, Value>) {
     }
 }
 
+/// Reads a JSON object field by field: one that makes no sense has its default. Returns the
+/// dotted names of those, too.
+pub(crate) fn parse_leniently<T>(bytes: &[u8]) -> serde_json::Result<(T, Vec<String>)>
+where
+    T: Default + Serialize + DeserializeOwned,
+{
+    over_defaults(serde_json::from_slice(strip_bom(bytes))?)
+}
+
+fn over_defaults<T>(input: Map<String, Value>) -> serde_json::Result<(T, Vec<String>)>
+where
+    T: Default + Serialize + DeserializeOwned,
+{
+    // Starting from the serialized defaults covers every field, present
+    // and future, without listing them here.
+    let mut merged = serde_json::to_value(T::default())?;
+    let mut ignored = Vec::new();
+    overlay::<T>(&mut merged, &mut Vec::new(), input, &mut ignored);
+    Ok((serde_json::from_value(merged)?, ignored))
+}
+
 /// Copies the values of `input` into the object at `path` inside `config`, one
-/// key at a time, keeping each only if the result still deserializes. Objects
+/// key at a time, keeping each only if the result is still a `T`. Objects
 /// such as `hotkeys` are merged the same way, so one bad entry does not take
 /// its neighbors with it. Unknown keys are skipped.
-fn overlay(
+fn overlay<T: DeserializeOwned>(
     config: &mut Value,
     path: &mut Vec<String>,
     input: Map<String, Value>,
@@ -437,14 +453,14 @@ fn overlay(
         let problem = match (slot(config, path).map(|s| s.is_object()), value) {
             (None, _) => None,
             (Some(true), Value::Object(inner)) => {
-                overlay(config, path, inner, ignored);
+                overlay::<T>(config, path, inner, ignored);
                 None
             }
             // Serde would also read a struct from an array, by position.
             (Some(true), _) => Some("expected an object".to_owned()),
             (Some(false), value) => {
                 let previous = slot(config, path).map(|s| std::mem::replace(s, value));
-                match AppConfig::deserialize(&*config) {
+                match T::deserialize(&*config) {
                     Ok(_) => None,
                     Err(error) => {
                         if let (Some(slot), Some(previous)) = (slot(config, path), previous) {
@@ -474,6 +490,11 @@ pub fn sanitize_ui_scale(scale: f32) -> f32 {
     }
     let clamped = scale.clamp(*UI_SCALE_RANGE.start(), *UI_SCALE_RANGE.end());
     (clamped * 100.).round() / 100.
+}
+
+/// A length that something on the screen can have.
+pub(crate) fn sanitize_length(length: f32) -> Option<f32> {
+    (length.is_finite() && length > 0.).then_some(length)
 }
 
 /// `scale` in whole percent, as shown to the user (`1.25` → `125`).

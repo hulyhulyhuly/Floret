@@ -133,14 +133,17 @@ impl CopiedAppDirs {
     }
 }
 
-/// The settings and what the app has kept of damaged ones.
+/// The settings, what the app has kept of damaged ones, and what it remembers of the last
+/// time.
 fn config_files(dirs: &AppDirs) -> Result<Vec<PathBuf>> {
     let config_file = dirs.config_file();
     let name = config_file.file_name().unwrap_or_default();
+    let session_file = dirs.session_file();
     let belongs_to_it = |other: &OsStr| {
         let rest = other.to_str().zip(name.to_str());
         rest.and_then(|(other, name)| other.strip_prefix(name))
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(".corrupt-"))
+            || session_file.file_name() == Some(other)
     };
     let entries = match std::fs::read_dir(&dirs.config_dir) {
         Ok(entries) => entries,
@@ -370,6 +373,7 @@ mod tests {
         config.save(&old.config_file()).expect("save settings");
         let kept = old.config_dir.join("config.json.corrupt-1");
         std::fs::write(kept, "{").expect("write");
+        std::fs::write(old.session_file(), "{}").expect("write");
         let store = FsNoteStore::open(&old.data_dir).expect("open");
         let note = Note::new("# Move me");
         store.save(&note).expect("save");

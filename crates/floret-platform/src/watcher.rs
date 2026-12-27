@@ -12,7 +12,9 @@
 //! - `categories.json` and `tile_groups.json` at the root
 //!
 //! Creating, removing or renaming `notes/`, `meta/` or `boards/` itself also
-//! counts, so swapping a whole directory in (restoring a backup) is noticed.
+//! counts, so swapping a whole directory in (restoring a backup) is noticed. So
+//! does anything that appears in `deleted/`: the trash of the system puts notes
+//! back there.
 //!
 //! Lock files (`.floret.lock`), migration markers (`.floret-moved`), first-run
 //! markers (`.seeded`), atomic-write temp files (`*.tmp`, `.floret-*`),
@@ -497,7 +499,8 @@ fn is_relevant_event(canonical_root: &Path, raw_root: &Path, event: &notify::Eve
     let may_swap_directory = is_entry_change(event.kind);
     event.paths.iter().any(|path| {
         [canonical_root, raw_root].into_iter().any(|root| {
-            is_relevant_path(root, path) || (may_swap_directory && is_tracked_dir(root, path))
+            is_relevant_path(root, path)
+                || (may_swap_directory && (is_tracked_dir(root, path) || is_restored(root, path)))
         })
     })
 }
@@ -545,6 +548,15 @@ fn is_fatal_error(canonical_root: &Path, raw_root: &Path, error: &notify::Error)
 fn is_tracked_dir(root: &Path, path: &Path) -> bool {
     matches_under(root, path, |segments| {
         matches!(segments, ["notes" | "meta" | "boards"])
+    })
+}
+
+/// Whether `path` is where a note from the trash of the system comes back to.
+/// `<root>/deleted` itself counts, too: what is put into a folder that is new may be there
+/// before that is watched.
+fn is_restored(root: &Path, path: &Path) -> bool {
+    matches_under(root, path, |segments| {
+        matches!(segments, ["deleted"] | ["deleted", _])
     })
 }
 
@@ -961,6 +973,22 @@ mod tests {
         // Rescan events have no paths and must always trigger a reload.
         let rescan = notify::Event::new(EventKind::Other).set_flag(Flag::Rescan);
         assert!(is_relevant_event(root, root, &rescan));
+    }
+
+    #[test]
+    fn a_note_that_comes_back_from_the_trash_counts() {
+        let root = Path::new("/data/floret");
+        let counts = |kind: EventKind, path: &str| {
+            let event = notify::Event::new(kind).add_path(PathBuf::from(path));
+            is_relevant_event(root, root, &event)
+        };
+        let created = EventKind::Create(CreateKind::Folder);
+        assert!(counts(created, "/data/floret/deleted"));
+        assert!(counts(created, "/data/floret/deleted/Milk"));
+        assert!(!counts(created, "/data/floret/deleted/Milk/abc.md"));
+        assert!(!counts(created, "/data/floret/other/Milk"));
+        let modified = EventKind::Modify(ModifyKind::Data(DataChange::Content));
+        assert!(!counts(modified, "/data/floret/deleted/Milk"));
     }
 
     #[test]

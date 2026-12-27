@@ -22,6 +22,7 @@ pub mod links;
 pub mod markdown;
 pub mod model;
 pub mod search;
+pub mod session;
 pub mod storage;
 pub mod time;
 pub mod url;
