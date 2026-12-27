@@ -75,12 +75,21 @@ impl BoardView {
             );
             self.refresh(cx);
         } else {
-            self.show_whole_cards(notes, cx);
+            self.store_moves(cx);
+            let steps = self.app.read(cx).board_steps();
+            self.show_whole_cards(notes, steps, cx);
         }
     }
 
-    pub(super) fn show_whole_cards(&mut self, notes: &[NoteId], cx: &mut Context<Self>) {
-        self.store_moves(cx);
+    /// Makes cards as large as their notes, in one step for "undo" with everything that was
+    /// done to the board since there were so many `steps`.
+    pub(super) fn show_whole_cards(
+        &mut self,
+        notes: &[NoteId],
+        steps: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.steps_before_fitting = steps;
         let longest_line = f32::from(self.app.read(cx).config().font_size) * MAX_LINE;
         for note in notes {
             let card = self.scene.card(*note);
@@ -229,6 +238,9 @@ impl BoardView {
             },
             cx,
         );
+        let steps = self.steps_before_fitting;
+        self.app
+            .update(cx, |state, _| state.join_board_steps(steps));
         if let [(_, area)] = fitted[..] {
             self.bring_into_sight(area, cx);
         }

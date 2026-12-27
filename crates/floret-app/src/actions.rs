@@ -127,6 +127,8 @@ gpui_kit::actions!(
         CloseNoteBesideBoard,
         /// Choose notes to put on the board.
         AddNotesToBoard,
+        /// Make a note of what is on the clipboard, and put it on the board.
+        PasteOnBoard,
         /// Edit the note of the card that is selected, or name the frame or the link.
         OpenSelection,
         /// Take what is selected off the board, or remove the link.
@@ -540,6 +542,7 @@ shortcut_table! {
     // The board.
     BoardOpen => Shortcut::new(Scope::Board, Local(AppText::EditCard), &["enter"], unit::<OpenSelection>),
     BoardAdd => Shortcut::new(Scope::Board, Local(AppText::AddNotesToBoard), &["a"], unit::<AddNotesToBoard>),
+    BoardPaste => Shortcut::new(Scope::Board, Local(AppText::PasteOnBoard), &["secondary-v"], unit::<PasteOnBoard>),
     BoardNext => Shortcut::new(Scope::Board, Local(AppText::NextCard), &["tab"], unit::<SelectNextCard>),
     BoardPrevious => Shortcut::new(Scope::Board, Local(AppText::PreviousCard), &["shift-tab"], unit::<SelectPreviousCard>),
     BoardMove => Shortcut::new(Scope::Board, Local(AppText::MoveCards), ARROW_KEYS, |index| Box::new(MoveSelection { towards: ARROWS[index], is_far: false })).series(),
@@ -665,7 +668,7 @@ mod tests {
             QuickNoteDiscard
             EditorSave Bold Italic Strikethrough InlineCode Link Heading BulletList OrderedList
             TaskList Blockquote CodeBlock InsertImage PasteImage
-            BoardOpen BoardAdd BoardNext BoardPrevious BoardMove BoardMoveFar BoardFrame
+            BoardOpen BoardAdd BoardPaste BoardNext BoardPrevious BoardMove BoardMoveFar BoardFrame
             BoardRemove BoardSelectAll BoardClear BoardUndo BoardRedo BoardMagnify BoardShrink
             BoardNaturalSize BoardFit";
         let mut expected: Vec<&str> = NAMES.split_whitespace().collect();

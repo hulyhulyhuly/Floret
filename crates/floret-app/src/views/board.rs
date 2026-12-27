@@ -8,8 +8,8 @@
 //!
 //! What is drawn ([`picture`]) hears nothing of the pointer. One surface on top of it
 //! does, and asks the [`Scene`] what is there ([`drag`]), and the texts of the cards what in
-//! them ([`spots`]). What can be done to the board is in [`changes`] and [`fitting`], and the
-//! ways there are keys (below), the [`header`] and [`menus`].
+//! them ([`spots`]). What can be done to the board is in [`changes`], [`fitting`] and
+//! [`pasting`], and the ways there are keys (below), the [`header`] and [`menus`].
 //!
 //! The [main window](crate::views::main_window) shows the board, and next to it the note
 //! that is being edited.
@@ -21,6 +21,7 @@ mod drag;
 mod fitting;
 mod header;
 mod menus;
+mod pasting;
 mod picture;
 mod scaled;
 mod scene;
@@ -116,8 +117,10 @@ pub(crate) struct BoardView {
     used_spot: Option<CardSpot>,
     /// Where things are on their way to another place, which is not stored yet.
     moves: Moves,
-    /// The cards whose notes are being measured.
+    /// The cards whose notes are being measured, and how many changes there were to the board
+    /// before those that belong together with their new sizes.
     fittings: Vec<Fitting>,
+    steps_before_fitting: usize,
     /// How high cards are that follow their notes, as far as that has been worked out.
     heights: HashMap<NoteId, f32>,
     /// What the menu was opened for, and at which point of the board.
@@ -165,6 +168,7 @@ impl BoardView {
             used_spot: None,
             moves: Moves::default(),
             fittings: Vec::new(),
+            steps_before_fitting: 0,
             heights: HashMap::new(),
             menu_target: (Target::Board, (0., 0.)),
             focus_handle: cx.focus_handle(),
@@ -401,6 +405,11 @@ impl BoardView {
         }
     }
 
+    /// The notes whose cards are selected.
+    pub fn selected_notes(&self) -> &[NoteId] {
+        &self.selection.cards
+    }
+
     /// Selects the card of a note and brings it into sight. `false` if it has none.
     pub fn show_note(&mut self, note: NoteId, cx: &mut Context<Self>) -> bool {
         let Some(area) = self.scene.card(note) else {
@@ -557,6 +566,7 @@ impl Render for BoardView {
             .on_action(cx.listener(|_, _: &AddNotesToBoard, _, cx| {
                 cx.emit(BoardEvent::ChooseNotes);
             }))
+            .on_action(cx.listener(Self::on_paste))
             .on_action(cx.listener(|this, _: &FrameSelection, window, cx| {
                 this.frame_selection(window, cx);
             }))

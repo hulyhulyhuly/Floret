@@ -786,6 +786,17 @@ impl AppState {
         Some(note.id)
     }
 
+    /// Creates a note with a text that is there already, for example on the clipboard, like
+    /// [`Self::create_note`] does.
+    pub fn create_note_of(&mut self, body: &str, cx: &mut Context<Self>) -> Option<NoteId> {
+        let category = self.category_filter.category_for_new_note().to_owned();
+        let color = self.config.default_note_color;
+        let result = self.library.create_note(body, &category, color);
+        let note = self.report(result, cx)?;
+        self.notes_changed(cx);
+        Some(note.id)
+    }
+
     /// Creates a note in the current category, clears the search so it is
     /// visible, and selects it: the main window's "New note". It is gone again if nothing
     /// is done with it before the user leaves it.

@@ -935,14 +935,19 @@ impl Render for MainWindow {
                 ),
             )
             .child(status_bar)
-            .child(render_drop_hint(cx))
+            .child(render_drop_hint(self.board.is_some(), cx))
             .children(self.palette.as_ref().map(PaletteOverlay::element))
     }
 }
 
 /// Says what becomes of files, over the whole window while some are dragged across it.
-fn render_drop_hint(cx: &App) -> impl IntoElement + use<> {
+fn render_drop_hint(is_board_shown: bool, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
+    let hint = if is_board_shown {
+        AppText::DropFilesOnBoard
+    } else {
+        AppText::DropFiles
+    };
     div()
         .absolute()
         .inset_0()
@@ -962,7 +967,7 @@ fn render_drop_hint(cx: &App) -> impl IntoElement + use<> {
                 .border_color(theme.primary)
                 .bg(theme.background.opacity(0.85))
                 .child(Icon::new(Lucide::Download).size(ui_rems(32.)))
-                .child(tr_app(cx, AppText::DropFiles)),
+                .child(tr_app(cx, hint)),
         )
 }
 

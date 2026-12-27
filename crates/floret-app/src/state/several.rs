@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use floret_core::i18n::TextKey;
 use floret_core::model::{Note, NoteColor, NoteId};
 use floret_core::{CoreError, Result};
-use gpui_kit::{AppContext as _, Context};
+use gpui_kit::{AppContext as _, Context, Task};
 
 use super::AppState;
 use crate::text::AppText;
@@ -77,18 +77,37 @@ impl AppState {
 
     // ----- Files ---------------------------------------------------------------
 
-    /// Imports texts and images into the current category, and selects the first of the new
-    /// notes.
-    pub fn import_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    /// [`Self::import_files`], and selects the first of the new notes.
+    pub fn import_and_show(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) -> Task<()> {
+        let imported = self.import_files(paths, cx);
+        cx.spawn(async move |this, cx| {
+            let notes = imported.await;
+            this.update(cx, |state, cx| {
+                if let Some(first) = notes.first() {
+                    state.set_search_query("", cx);
+                    state.set_active_note(Some(*first), cx);
+                    state.want_active_note(cx);
+                }
+            })
+            .ok();
+        })
+    }
+
+    /// Imports texts and images into the current category. The answer is what the new notes
+    /// are.
+    pub fn import_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Task<Vec<NoteId>> {
         if self.is_migrating() {
             self.toast_error(AppText::ImportFailed, &CoreError::DataDirBusy, cx);
-            return;
+            return Task::ready(Vec::new());
         }
         let category = self.category_filter.category_for_new_note().to_owned();
         if let [path] = &paths[..] {
             let result = self.library.import_file(path, &category);
-            self.finish_import(vec![result], cx);
-            return;
+            return Task::ready(self.finish_import(vec![result], cx));
         }
         // There may be a lot of them.
         let store = self.shared_store();
@@ -98,16 +117,20 @@ impl AppState {
         });
         cx.spawn(async move |this, cx| {
             let results = imported.await;
-            this.update(cx, |state, cx| {
+            let notes = this.update(cx, |state, cx| {
                 state.reload_from_disk(cx);
-                state.finish_import(results, cx);
-            })
-            .ok();
+                state.finish_import(results, cx)
+            });
+            notes.unwrap_or_default()
         })
-        .detach();
     }
 
-    fn finish_import(&mut self, results: Vec<Result<Note>>, cx: &mut Context<Self>) {
+    /// Tells what has become of the files.
+    fn finish_import(
+        &mut self,
+        results: Vec<Result<Note>>,
+        cx: &mut Context<Self>,
+    ) -> Vec<NoteId> {
         let count = results.len();
         let (mut notes, mut failure) = (Vec::with_capacity(count), None);
         for result in results {
@@ -116,11 +139,8 @@ impl AppState {
                 Err(error) => failure = failure.or(Some(error)),
             }
         }
-        if let Some(first) = notes.first() {
+        if !notes.is_empty() {
             self.notes_changed(cx);
-            self.set_search_query("", cx);
-            self.set_active_note(Some(first.id), cx);
-            self.want_active_note(cx);
         }
         match (failure, &notes[..]) {
             (Some(error), []) => self.toast_error(AppText::ImportFailed, &error, cx),
@@ -146,6 +166,7 @@ impl AppState {
                 self.toast(message, false, cx);
             }
         }
+        notes.into_iter().map(|note| note.id).collect()
     }
 
     /// Writes notes as Markdown files into a new folder in `into`.
@@ -253,7 +274,8 @@ mod tests {
         let import = |paths: &[PathBuf], cx: &mut TestAppContext| {
             let paths = paths.to_vec();
             app.state
-                .update(cx, |state, cx| state.import_files(paths, cx));
+                .update(cx, |state, cx| state.import_and_show(paths, cx))
+                .detach();
             cx.run_until_parked();
         };
         import(&files, cx);

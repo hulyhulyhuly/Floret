@@ -17,7 +17,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Empty, FocusHandle,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Empty, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement as _, KeyDownEvent, Modifiers, ParentElement as _, Pixels,
     ScrollStrategy, StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window,
     div, point, px, uniform_list,
@@ -222,10 +222,18 @@ impl MainWindow {
         }
     }
 
-    /// The notes that a command is for: those selected in the list while that has the focus,
-    /// or else the one that is open.
+    /// The notes that a command is for: those selected in the list or on the board while that
+    /// has the focus, or else the one that is open.
     pub(super) fn commanded(&self, window: &Window, cx: &App) -> Vec<NoteId> {
         let state = self.app.read(cx);
+        if let Some(board) = self.board_view()
+            && board.focus_handle(cx).is_focused(window)
+        {
+            let selected = board.read(cx).selected_notes();
+            if !selected.is_empty() {
+                return selected.to_vec();
+            }
+        }
         if self.note_list.focus.is_focused(window) {
             let selected = self.note_list.selection.in_order(state.visible_note_ids());
             if !selected.is_empty() {

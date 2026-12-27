@@ -407,7 +407,9 @@ pub fn show_tag_in_main_window(tag: &str, cx: &mut App) {
 /// Imports files that were picked, dropped, passed on the command line or forwarded by a
 /// second launch as notes, and shows the main window with the first of them.
 pub fn open_files(paths: Vec<std::path::PathBuf>, cx: &mut App) {
-    FloretAppGlobal::state(cx).update(cx, |state, cx| state.import_files(paths, cx));
+    FloretAppGlobal::state(cx)
+        .update(cx, |state, cx| state.import_and_show(paths, cx))
+        .detach();
     views::main_window::open_or_focus_main_window(cx);
 }
 

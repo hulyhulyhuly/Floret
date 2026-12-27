@@ -8,17 +8,17 @@ use floret_core::storage::DeleteMode;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::text::CaretAffinity;
 use gpui_kit::{
-    AppContext as _, Bounds, Modifiers, MouseButton, MouseDownEvent, Pixels, TestAppContext,
-    VisualTestContext, point,
+    AppContext as _, Bounds, ClipboardItem, Image, ImageFormat, Modifiers, MouseButton,
+    MouseDownEvent, Pixels, TestAppContext, VisualTestContext, point,
 };
 
 use super::GRID;
 use super::cards::{MAX_SMALL_TEXTS, MIN_TILE_ZOOM};
 use super::scene::Selection;
 use super::testing::{Shown, card_at};
-use crate::actions::CloseNoteBesideBoard;
+use crate::actions::{CloseNoteBesideBoard, TogglePinNote};
 use crate::open_board::HistoryStep;
-use crate::test_app::{bounds, close, press};
+use crate::test_app::{bounds, close, drop_files, press};
 
 const NONE: Modifiers = Modifiers {
     control: false,
@@ -841,6 +841,88 @@ fn the_card_whose_note_is_edited_stays_in_sight(cx: &mut TestAppContext) {
     let after = shown.sight(cx);
     assert!(after.width < before.width);
     assert!(after.encloses(area));
+}
+
+// ----- Pasting and dropping --------------------------------------------------
+
+/// The note that has been put on the board last, and where it is.
+fn newest(shown: &Shown, cx: &TestAppContext) -> (String, Area) {
+    let card = *shown.board(cx).cards().last().expect("a card");
+    (shown.app.body_on_disk(card.note), card.area)
+}
+
+#[gpui_kit::test]
+fn what_is_pasted_becomes_a_card_at_the_pointer(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    // The pointer is where it was clicked last.
+    shown.click((600., 300.), NONE, cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("Copied\r\n\r\ntext".into()));
+    shown.keys("secondary-v", cx);
+    let (text, area) = newest(&shown, cx);
+    assert_eq!(text, "Copied\n\ntext");
+    assert!(area.contains((600., 300.)), "{area:?}");
+    let selected = shown.view(cx).read_with(cx, |view, _| view.single_card());
+    assert_eq!(selected, Some(shown.board(cx).cards()[1].note));
+
+    // It can be read, and does not cover the last one.
+    shown.keys("secondary-v", cx);
+    let (_, next) = newest(&shown, cx);
+    assert!(!next.overlaps(area), "{next:?} {area:?}");
+    shown.keys("secondary-z", cx);
+    assert_eq!(shown.board(cx).cards().len(), 2);
+}
+
+#[gpui_kit::test]
+fn a_pasted_image_can_be_seen_as_a_whole(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    let image = Image::from_bytes(ImageFormat::Png, b"no real one".to_vec());
+    cx.write_to_clipboard(ClipboardItem::new_image(&image));
+    shown.call(|view, _, cx| view.paste((600., 300.), cx), cx);
+    shown.rest(cx);
+    let (text, _) = newest(&shown, cx);
+    assert!(text.starts_with("![](images/"), "{text}");
+    let whole = |cx: &mut TestAppContext| {
+        let view = shown.view(cx);
+        view.read_with(cx, |view, _| view.scene.whole.len())
+    };
+    assert_eq!(whole(cx), 1);
+    shown.keys("secondary-z", cx);
+    assert_eq!(shown.board(cx).cards().len(), 1, "all of it in one step");
+}
+
+#[gpui_kit::test]
+fn dropped_files_become_cards(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    let folder = tempfile::tempdir().expect("temp dir");
+    let files = ["# Alpha", "# Beta"].map(|text| {
+        let path = folder.path().join(format!("{}.md", &text[2..]));
+        std::fs::write(&path, text).expect("written");
+        path
+    });
+    let place = shown.spot((600., 300.), cx);
+    drop_files(shown.window, &files[..1], place, cx);
+    let (text, area) = newest(&shown, cx);
+    assert_eq!(text, "# Alpha");
+    assert!(area.contains((600., 300.)), "{area:?}");
+
+    drop_files(shown.window, &files, place, cx);
+    let board = shown.board(cx);
+    assert_eq!(board.cards().len(), 4);
+    let areas: Vec<_> = board.cards().iter().map(|card| card.area).collect();
+    for (index, area) in areas.iter().enumerate() {
+        assert!(areas[index + 1..].iter().all(|other| !area.overlaps(*other)));
+    }
+    assert!(shown.sight(cx).width > 900., "no note is shown beside it");
+}
+
+#[gpui_kit::test]
+fn a_shortcut_is_about_all_cards_that_are_selected(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two", "three"], &PLACES, cx);
+    shown.click(on_title(shown.area(0, cx)), NONE, cx);
+    shown.click(on_title(shown.area(1, cx)), SHIFT, cx);
+    shown.act(TogglePinNote, cx);
+    let pinned = shown.app.notes.iter().map(|id| shown.app.on_disk(*id).pinned);
+    assert_eq!(pinned.collect::<Vec<_>>(), [true, true, false]);
 }
 
 // ----- Together with the rest of the app -------------------------------------

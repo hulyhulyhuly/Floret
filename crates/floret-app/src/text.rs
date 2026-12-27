@@ -73,6 +73,7 @@ app_text_catalog! {
     // The list of notes. Placeholders: `{count}`.
     NotesSelected => "{count} notes", "{count} 則筆記", "{count} 条笔记";
     DropFiles => "Drop files to import them, or images to put them into the note", "放開以匯入檔案，或將圖片放進筆記", "松开以导入文件，或将图片放进笔记";
+    DropFilesOnBoard => "Drop files to put them on the board as notes", "放開以將檔案做成白板上的筆記", "松开以将文件做成白板上的笔记";
     ShowSection => "Show", "展開", "展开";
     HideSection => "Hide", "收合", "折叠";
 
@@ -248,6 +249,8 @@ app_text_catalog! {
     NewNoteHere => "New Note Here", "在這裡新增筆記", "在这里新建笔记";
     TakeOffBoard => "Take off the Board", "從白板移除", "从白板移除";
     TidyUpBoard => "Tidy Up", "自動排列", "自动排列";
+    PasteOnBoard => "Paste as a Note", "貼上為筆記", "粘贴为笔记";
+    NothingToPaste => "There is nothing on the clipboard that a note could be made of.", "剪貼簿中沒有可以做成筆記的內容。", "剪贴板中没有可以做成笔记的内容。";
     FrameSelection => "Frame the Selection", "框起選取的卡片", "框起选中的卡片";
     NewFrame => "New Frame", "新增框架", "新建框架";
     RenameFrame => "Rename Frame…", "重新命名框架…", "重命名框架…";

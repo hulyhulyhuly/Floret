@@ -481,6 +481,7 @@ impl BoardView {
             .on_pinch(cx.listener(Self::on_pinched))
             .drag_over::<DraggedNotes>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(cx.listener(Self::on_notes_dropped))
+            .on_drop(cx.listener(Self::on_files_dropped))
             .context_menu(move |menu, window, cx| match view.upgrade() {
                 Some(view) => super::menus::board_menu(menu, &view, window, cx),
                 None => menu,

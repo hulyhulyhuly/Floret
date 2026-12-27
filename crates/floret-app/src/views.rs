@@ -6,6 +6,7 @@
 
 pub mod about;
 mod board;
+mod clipboard;
 pub(crate) mod color_editor;
 pub(crate) mod color_orb;
 pub(crate) mod color_palette;
