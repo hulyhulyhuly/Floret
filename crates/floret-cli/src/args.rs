@@ -248,6 +248,9 @@ pub enum NoteCommand {
         body_only: bool,
     },
     /// Create a note
+    ///
+    /// Without --body, --body-file or --stdin, its body is the text that is
+    /// piped in, if there is any.
     Create(CreateArgs),
     /// Change a note's title, body, category, color or pin
     Update(UpdateArgs),
@@ -336,6 +339,12 @@ pub struct BodySource {
     /// Read the Markdown body from standard input
     #[arg(long)]
     pub stdin: bool,
+}
+
+impl BodySource {
+    pub const fn is_given(&self) -> bool {
+        self.body.is_some() || self.body_file.is_some() || self.stdin
+    }
 }
 
 #[derive(Debug, Args)]
