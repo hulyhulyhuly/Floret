@@ -24,6 +24,8 @@ The section of a version is also the text of its release on GitHub.
 - *Settings → Appearance → Paper Tint* makes the paper of all notes paler or stronger.
 - `floret-cli`, the AI tools and the search take the new colors, too, and any other
   one by its code: `--color "#7c3aed"`, `color:#7c3aed`.
+- On Windows and Linux, text fields also know Ctrl+Insert for copying, Shift+Insert for
+  pasting, and Shift+Delete for cutting.
 
 ### Changed
 
