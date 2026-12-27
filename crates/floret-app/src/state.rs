@@ -18,7 +18,10 @@ use floret_core::groups::{GroupId, GroupLayout, Side, TileGroup};
 use floret_core::i18n::{Locale, TextKey};
 use floret_core::links::{FoundNote, LinkDirection, LinkTarget, LinkedNote, LinkedPair};
 use floret_core::model::{CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, ViewMode};
-use floret_core::storage::{AppDirs, DeleteMode, FsNoteStore, WriterHold};
+use floret_core::storage::{
+    AppDirs, CopiedAppDirs, DeleteMode, FsNoteStore, WriterHold, clear_left_app_dirs,
+    delete_app_dirs, is_same_folder,
+};
 use floret_core::{CoreError, Result};
 use floret_platform::window_ext::{WindowCapabilities, WindowLayer};
 use gpui_kit::{
@@ -457,6 +460,9 @@ impl TileFrame {
 /// Notes, configuration and UI selection shared by every window.
 pub struct AppState {
     dirs: AppDirs,
+    /// The folder next to the program, if everything can still move there; see
+    /// [`AppDirs::own_place`].
+    own_place: Option<AppDirs>,
     config: AppConfig,
     locale: Locale,
     library: NoteLibrary,
@@ -494,6 +500,7 @@ impl AppState {
         let active_note_id = library.notes().first().map(|note| note.id);
         let mut state = Self {
             dirs,
+            own_place: None,
             config,
             locale,
             library,
@@ -530,6 +537,27 @@ impl AppState {
     /// The folder the data is being moved to, while that is in progress.
     pub fn migration_target(&self) -> Option<&Path> {
         self.migration.as_deref()
+    }
+
+    /// Where the settings are, and the notes, too, unless the user has chosen a folder for
+    /// them.
+    pub const fn dirs(&self) -> &AppDirs {
+        &self.dirs
+    }
+
+    /// Where [`Self::start_move_to_own_place`] would bring everything.
+    pub const fn own_place(&self) -> Option<&AppDirs> {
+        self.own_place.as_ref()
+    }
+
+    pub fn set_own_place(&mut self, place: Option<AppDirs>) {
+        self.own_place = place;
+    }
+
+    /// Whether the notes are in a folder that the user has chosen, and do not move with the
+    /// settings.
+    pub fn has_chosen_folder(&self) -> bool {
+        !is_same_folder(self.store().data_dir(), &self.dirs.data_dir)
     }
 
     pub fn locale(&self) -> Locale {
@@ -1513,6 +1541,41 @@ impl AppState {
     /// stay unsaved in their editors, which write them into the new folder
     /// once it is in use (or back into the old one if the copy fails).
     pub fn start_data_dir_migration(&mut self, target: PathBuf, cx: &mut Context<Self>) {
+        self.start_copy(
+            target.clone(),
+            cx,
+            move |source, _| {
+                floret_core::storage::migrate_data_dir(source, &target).map(|()| target)
+            },
+            |state, target, hold, cx| state.switch_to_copy(&target, hold, cx),
+        );
+    }
+
+    /// Moves settings and notes into the folder next to the program, in the same way as
+    /// [`Self::start_data_dir_migration`]. The old files go to the trash. Notes in a folder
+    /// that the user has chosen stay there.
+    pub fn start_move_to_own_place(&mut self, cx: &mut Context<Self>) {
+        let Some(place) = self.own_place.clone() else {
+            return;
+        };
+        self.start_copy(
+            place.data_dir.clone(),
+            cx,
+            move |_, dirs| CopiedAppDirs::new(dirs, &place),
+            Self::switch_to_own_place,
+        );
+    }
+
+    /// Saves what the editors have, runs `copy` in the background, with the folders of the
+    /// notes and of the app, and goes on with `switch`, which returns whether another library
+    /// is in use now.
+    fn start_copy<T: Send + 'static>(
+        &mut self,
+        target: PathBuf,
+        cx: &mut Context<Self>,
+        copy: impl FnOnce(&Path, &AppDirs) -> Result<T> + Send + 'static,
+        switch: impl FnOnce(&mut Self, T, WriterHold, &mut Context<Self>) -> bool + 'static,
+    ) {
         if self.is_migrating() {
             return;
         }
@@ -1521,12 +1584,18 @@ impl AppState {
         // Deferred work runs after the `FlushEditors` subscribers, so the
         // copy includes what they saved.
         cx.defer(move |cx| {
-            this.update(cx, |state, cx| state.copy_data_dir(target, cx))
+            this.update(cx, |state, cx| state.run_copy(target, cx, copy, switch))
                 .ok();
         });
     }
 
-    fn copy_data_dir(&mut self, target: PathBuf, cx: &mut Context<Self>) {
+    fn run_copy<T: Send + 'static>(
+        &mut self,
+        target: PathBuf,
+        cx: &mut Context<Self>,
+        copy: impl FnOnce(&Path, &AppDirs) -> Result<T> + Send + 'static,
+        switch: impl FnOnce(&mut Self, T, WriterHold, &mut Context<Self>) -> bool + 'static,
+    ) {
         if self.is_migrating() {
             return;
         }
@@ -1541,30 +1610,35 @@ impl AppState {
                 return;
             }
         };
-        self.migration = Some(target.clone());
+        let source = self.store().data_dir().to_path_buf();
+        tracing::info!(from = %source.display(), to = %target.display(), "moving the data folder");
+        self.migration = Some(target);
         self.migration_hold = Some(hold);
         self.library.set_read_only(true);
         cx.notify();
-        let source = self.store().data_dir().to_path_buf();
-        tracing::info!(from = %source.display(), to = %target.display(), "moving the data folder");
-        let copy = cx.background_executor().spawn(async move {
-            floret_core::storage::migrate_data_dir(&source, &target).map(|()| target)
-        });
+        let dirs = self.dirs.clone();
+        let copy = cx
+            .background_executor()
+            .spawn(async move { copy(&source, &dirs) });
         cx.spawn(async move |this, cx| {
             let result = copy.await;
-            this.update(cx, |state, cx| state.finish_migration(result, cx))
+            this.update(cx, |state, cx| state.finish_migration(result, switch, cx))
                 .ok();
         })
         .detach();
     }
 
-    fn finish_migration(&mut self, result: Result<PathBuf>, cx: &mut Context<Self>) {
-        if self.migration.take().is_none() {
+    fn finish_migration<T>(
+        &mut self,
+        result: Result<T>,
+        switch: impl FnOnce(&mut Self, T, WriterHold, &mut Context<Self>) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(_), Some(hold)) = (self.migration.take(), self.migration_hold.take()) else {
             return; // Abandoned while quitting.
-        }
-        let hold = self.migration_hold.take();
+        };
         let moved = match result {
-            Ok(target) => self.switch_to_copy(&target, hold, cx),
+            Ok(copy) => switch(self, copy, hold, cx),
             Err(error) => {
                 drop(hold);
                 self.toast_error(AppText::MigrateDataFailed, &error, cx);
@@ -1589,26 +1663,95 @@ impl AppState {
     /// Makes the finished copy at `target` the data folder. The old library
     /// is still read-only and `hold` still keeps other processes from writing
     /// there, so nothing lands in the folder being left behind.
-    fn switch_to_copy(
-        &mut self,
-        target: &Path,
-        hold: Option<WriterHold>,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn switch_to_copy(&mut self, target: &Path, hold: WriterHold, cx: &mut Context<Self>) -> bool {
         let mut config = self.config.clone();
         config.data_dir_override = Some(target.to_path_buf());
         if !self.save_config(&config, cx) {
             return false;
         }
-        if let Some(hold) = hold
-            && let Err(error) = hold.mark_moved(target)
-        {
+        if let Err(error) = hold.mark_moved(target) {
             tracing::warn!(%error, "could not mark the old data folder as moved");
         }
         let path = target.display();
         let message = self.text_fmt(AppText::MigrateDataDone, &[("path", &path)]);
         self.toast(message, false, cx);
         true
+    }
+
+    /// Goes on with the settings and notes next to the program, as
+    /// [`Self::switch_to_copy`] does with notes alone.
+    fn switch_to_own_place(
+        &mut self,
+        copied: CopiedAppDirs,
+        hold: WriterHold,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let has_notes = copied.has_notes();
+        let mut config = self.config.clone();
+        if has_notes {
+            config.data_dir_override = None;
+        }
+        let opened = copied.put_in_place().and_then(|place| {
+            let library = has_notes
+                .then(|| open_library(&config, &place))
+                .transpose()
+                .inspect_err(|_| {
+                    // Or the next start would find it.
+                    if let Err(error) = delete_app_dirs(&place) {
+                        tracing::error!(%error, "could not remove a copy that is of no use");
+                    }
+                })?;
+            Ok((place, library))
+        });
+        let (place, library) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                drop(hold);
+                self.toast_error(AppText::MigrateDataFailed, &error, cx);
+                return false;
+            }
+        };
+
+        let left = std::mem::replace(&mut self.dirs, place);
+        self.own_place = None;
+        self.config = config;
+        // They may have changed since the copy was made.
+        if let Err(error) = self.config.save(&self.dirs.config_file()) {
+            self.toast_error(AppText::SettingsSaveFailed, &error, cx);
+        }
+        if let Some(library) = library {
+            if let Err(error) = hold.mark_moved(&self.dirs.data_dir) {
+                tracing::warn!(%error, "could not mark the old data folder as moved");
+            }
+            self.replace_library(library, cx);
+        }
+        let path = self.dirs.config_dir.display().to_string();
+        let message = self.text_fmt(AppText::MoveToOwnPlaceDone, &[("path", &path)]);
+        self.toast(message, false, cx);
+        cx.emit(AppEvent::ConfigChanged);
+        self.clear_left_place(left, cx);
+        has_notes
+    }
+
+    /// Removes the old files in the background. If the app ends before that is done,
+    /// [`floret_core::storage::finish_move`] does it with the next start.
+    fn clear_left_place(&self, left: AppDirs, cx: &mut Context<Self>) {
+        let folder = left.config_dir.display().to_string();
+        let clearing = cx
+            .background_executor()
+            .spawn(async move { clear_left_app_dirs(&left, DELETED) });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = clearing.await {
+                this.update(cx, |state, cx| {
+                    let args: [(&str, &dyn fmt::Display); 2] =
+                        [("path", &folder), ("error", &error)];
+                    let message = state.text_fmt(AppText::OldPlaceNotCleared, &args);
+                    state.toast(message, true, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Prepares for the editors' final saves, which run after this, and
@@ -2300,6 +2443,118 @@ mod tests {
         assert_eq!(stored.body, "typed");
         assert!(!stored.tile_open);
         assert_eq!(shown_tiles(&app, cx), [kept_open]);
+    }
+
+    /// The app with a folder next to the program that everything can move to.
+    fn with_own_place(
+        bodies: &[&str],
+        folder: &Path,
+        cx: &mut TestAppContext,
+    ) -> (TestApp, AppDirs) {
+        let app = TestApp::start(bodies, cx);
+        let place = AppDirs::together_in(folder.join("Floret").join("data"));
+        app.state.update(cx, |state, _| {
+            state.set_own_place(Some(place.clone()));
+        });
+        (app, place)
+    }
+
+    fn set_font_size(size: u16, app: &TestApp, cx: &mut TestAppContext) {
+        app.state.update(cx, |state, cx| {
+            let config = AppConfig {
+                font_size: size,
+                ..state.config().clone()
+            };
+            assert!(state.save_config(&config, cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn everything_moves_to_the_folder_of_the_program(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let (app, place) = with_own_place(&["on the desktop"], folder.path(), cx);
+        let note = app.notes[0];
+        open_tile(&app, note, cx);
+        let old = app.state.read_with(cx, |state, _| state.dirs().clone());
+
+        app.state
+            .update(cx, |state, cx| state.start_move_to_own_place(cx));
+        assert!(app.state.read_with(cx, |state, _| state.is_migrating()));
+        set_font_size(21, &app, cx);
+        cx.run_until_parked();
+
+        app.state.read_with(cx, |state, _| {
+            assert_eq!(state.dirs(), &place);
+            assert_eq!(state.store().data_dir(), place.data_dir);
+            assert_eq!(state.own_place(), None);
+            assert!(!state.is_migrating() && !state.has_chosen_folder());
+        });
+        assert_eq!(shown_tiles(&app, cx), [note]);
+        let saved = AppConfig::load(&place.config_file()).expect("settings");
+        assert_eq!(saved.font_size, 21, "changed while the copy was made");
+        assert!(!old.config_file().exists() && !old.notes_dir().exists());
+
+        // And it goes on from there.
+        set_font_size(22, &app, cx);
+        app.state.update(cx, |state, cx| {
+            state.update_note_body(note, "moved", cx).expect("save");
+        });
+        let saved = AppConfig::load(&place.config_file()).expect("settings");
+        assert_eq!(saved.font_size, 22);
+        let store = FsNoteStore::open(&place.data_dir).expect("open");
+        assert_eq!(store.load(note).expect("load").body, "moved");
+        assert!(!old.config_file().exists());
+    }
+
+    #[gpui_kit::test]
+    fn notes_in_a_chosen_folder_do_not_move_with_the_settings(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let (app, place) = with_own_place(&["mine"], folder.path(), cx);
+        let chosen = folder.path().join("chosen");
+        app.state.update(cx, |state, cx| {
+            state.start_data_dir_migration(chosen.clone(), cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            app.state
+                .read_with(cx, |state, _| state.has_chosen_folder())
+        );
+
+        app.state
+            .update(cx, |state, cx| state.start_move_to_own_place(cx));
+        cx.run_until_parked();
+        let saved = AppConfig::load(&place.config_file()).expect("settings");
+        assert_eq!(saved.effective_data_dir(&place), chosen);
+        app.state.update(cx, |state, cx| {
+            assert_eq!(state.dirs(), &place);
+            assert_eq!(state.store().data_dir(), chosen);
+            state
+                .update_note_body(app.notes[0], "still mine", cx)
+                .expect("save");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn quitting_during_a_move_leaves_everything_where_it_was(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let (app, place) = with_own_place(&["note"], folder.path(), cx);
+        app.state
+            .update(cx, |state, cx| state.start_move_to_own_place(cx));
+        app.state.update(cx, |state, cx| {
+            assert!(state.is_migrating());
+            state.prepare_to_quit();
+            // The last thing that an editor does.
+            state
+                .update_note_body(app.notes[0], "typed at the end", cx)
+                .expect("save");
+        });
+        cx.run_until_parked();
+        let old = app.state.read_with(cx, |state, _| state.dirs().clone());
+        assert_ne!(old, place);
+        assert!(!place.data_dir.exists());
+        let store = FsNoteStore::open(&old.data_dir).expect("open");
+        let stored = store.load(app.notes[0]).expect("load");
+        assert_eq!(stored.body, "typed at the end");
     }
 
     #[gpui_kit::test]

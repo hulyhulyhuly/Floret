@@ -22,15 +22,16 @@
 //! [`CoreError::DataDirMoved`], so a process that opened the store before the
 //! move (e.g. `floret-cli`) can never write into the abandoned copy.
 
+mod app_dirs;
 mod boards;
 mod fs_store;
 mod history;
 mod migrate;
+mod relocate;
 mod tile_groups;
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::nonpoison::RwLock;
 
@@ -38,6 +39,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize as _, Deserializer, Serialize};
 use serde_json::Value;
 
+pub use self::app_dirs::{AppDirs, OWN_FOLDER_NAME};
 pub use self::boards::ImportedBoard;
 pub use self::fs_store::{
     FsNoteStore, NoteListing, TileChange, UnreadableNote, WriterHold, is_safe_image_file_name,
@@ -45,6 +47,9 @@ pub use self::fs_store::{
 };
 pub use self::history::NoteVersion;
 pub use self::migrate::migrate_data_dir;
+pub use self::relocate::{
+    CopiedAppDirs, clear_left_app_dirs, delete_app_dirs, finish_move, move_app_dirs,
+};
 use crate::error::{CoreError, Result};
 use crate::model::{Note, NoteId};
 
@@ -90,77 +95,6 @@ pub const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
 /// matching both is an in-flight or crashed write, never user data.
 pub(crate) const TEMP_FILE_PREFIX: &str = ".floret-";
 pub(crate) const TEMP_FILE_SUFFIX: &str = ".tmp";
-
-/// Resolved on-disk locations for configuration and user data.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppDirs {
-    pub config_dir: PathBuf,
-    pub data_dir: PathBuf,
-}
-
-impl AppDirs {
-    /// The folders every Floret binary uses: everything under `$FLORET_HOME`
-    /// ([`HOME_ENV`]) when it is set and non-empty, else
-    /// [`Self::from_platform`].
-    ///
-    /// The GUI and `floret-cli` both resolve through here (and then through
-    /// [`crate::config::AppConfig::effective_data_dir`]), so they always
-    /// agree on where the library lives.
-    pub fn resolve() -> Result<Self> {
-        Self::resolve_with_home(std::env::var_os(HOME_ENV).as_deref())
-    }
-
-    /// [`Self::resolve`] with the value of `$FLORET_HOME` passed in, so the
-    /// rule is testable without touching the process environment.
-    pub fn resolve_with_home(home: Option<&OsStr>) -> Result<Self> {
-        match home {
-            Some(root) if !root.is_empty() => Ok(Self::rooted_at(root)),
-            _ => Self::from_platform(),
-        }
-    }
-
-    /// Platform-conventional locations:
-    /// - Windows: `%APPDATA%\floret` for both config and data
-    /// - macOS: `~/Library/Application Support/floret` for both
-    /// - Linux: `$XDG_CONFIG_HOME/floret` and `$XDG_DATA_HOME/floret`
-    pub fn from_platform() -> Result<Self> {
-        let config = dirs::config_dir().ok_or(CoreError::MissingPlatformDir("config"))?;
-        let data = dirs::data_dir().ok_or(CoreError::MissingPlatformDir("data"))?;
-        Ok(Self {
-            config_dir: config.join(crate::APP_ID),
-            data_dir: data.join(crate::APP_ID),
-        })
-    }
-
-    /// Everything under a single root; used by tests and portable installs.
-    pub fn rooted_at(root: impl AsRef<Path>) -> Self {
-        let root = root.as_ref();
-        Self {
-            config_dir: root.join("config"),
-            data_dir: root.join("data"),
-        }
-    }
-
-    pub fn config_file(&self) -> PathBuf {
-        self.config_dir.join("config.json")
-    }
-
-    pub fn notes_dir(&self) -> PathBuf {
-        self.data_dir.join(NOTES_DIR_NAME)
-    }
-
-    pub fn meta_dir(&self) -> PathBuf {
-        self.data_dir.join(META_DIR_NAME)
-    }
-
-    pub fn images_dir(&self) -> PathBuf {
-        self.data_dir.join(IMAGES_DIR_NAME)
-    }
-
-    pub fn categories_file(&self) -> PathBuf {
-        self.data_dir.join(CATEGORIES_FILE_NAME)
-    }
-}
 
 /// How a deletion should treat the underlying file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -398,6 +332,25 @@ pub fn remove_file(path: &Path, mode: DeleteMode) -> Result<()> {
     }
 }
 
+/// Where the library in `data_dir` has gone, if it was moved; see
+/// [`MOVED_MARKER_FILE_NAME`].
+fn moved_to(data_dir: &Path) -> Result<Option<PathBuf>> {
+    let marker = data_dir.join(MOVED_MARKER_FILE_NAME);
+    match std::fs::read_to_string(&marker) {
+        Ok(target) => Ok(Some(PathBuf::from(target.trim_end()))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(CoreError::io(&marker, e)),
+    }
+}
+
+/// Whether two paths lead to the same folder, however they are written.
+pub fn is_same_folder(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
 /// Whether `name` is a temp file left by [`write_atomic`].
 pub(crate) fn is_temp_file_name(name: &str) -> bool {
     name.starts_with(TEMP_FILE_PREFIX) && name.ends_with(TEMP_FILE_SUFFIX)
@@ -555,33 +508,6 @@ mod tests {
                 .expect_err("already gone")
                 .is_not_found()
         );
-    }
-
-    #[test]
-    fn rooted_layout_is_stable() {
-        let dirs = AppDirs::rooted_at("/tmp/floret-test");
-        assert!(dirs.config_file().ends_with("config/config.json"));
-        assert!(dirs.notes_dir().ends_with("data/notes"));
-        assert!(dirs.meta_dir().ends_with("data/meta"));
-        assert!(dirs.images_dir().ends_with("data/images"));
-        assert!(dirs.categories_file().ends_with("data/categories.json"));
-    }
-
-    #[test]
-    fn home_override_roots_every_folder() {
-        let root = std::env::temp_dir().join("floret-home-test");
-        assert_eq!(
-            AppDirs::resolve_with_home(Some(root.as_os_str())).expect("rooted"),
-            AppDirs::rooted_at(&root)
-        );
-        // Unset and empty both mean "use the platform folders"; where those
-        // are cannot be pinned here, only that the override is not used.
-        for home in [None, Some(OsStr::new(""))] {
-            if let Ok(dirs) = AppDirs::resolve_with_home(home) {
-                assert_ne!(dirs, AppDirs::rooted_at(""));
-                assert!(dirs.data_dir.ends_with(crate::APP_ID));
-            }
-        }
     }
 
     #[test]

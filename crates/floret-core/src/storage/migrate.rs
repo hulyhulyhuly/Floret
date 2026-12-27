@@ -11,7 +11,7 @@ use super::{
 };
 use crate::error::{CoreError, Result};
 
-const DATA_DIRS: [&str; 5] = [
+pub(super) const DATA_DIRS: [&str; 5] = [
     NOTES_DIR_NAME,
     META_DIR_NAME,
     IMAGES_DIR_NAME,
@@ -22,7 +22,7 @@ const DATA_DIRS: [&str; 5] = [
 /// ([`super::LOCK_FILE_NAME`]) is deliberately absent: it holds no data, a
 /// store creates its own on first use, and a target folder that has one
 /// (a store was opened there but never used) is still empty.
-const DATA_FILES: [&str; 3] = [
+pub(super) const DATA_FILES: [&str; 3] = [
     CATEGORIES_FILE_NAME,
     TILE_GROUPS_FILE_NAME,
     SEEDED_MARKER_FILE_NAME,
@@ -187,13 +187,13 @@ fn copy_data(source: &Path, target: &Path, log: &mut CopyLog) -> Result<()> {
 
 /// Files and directories created during a migration, for rollback.
 #[derive(Debug, Default)]
-struct CopyLog {
+pub(super) struct CopyLog {
     files: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
 }
 
 impl CopyLog {
-    fn create_dir_all(&mut self, dir: &Path) -> Result<()> {
+    pub(super) fn create_dir_all(&mut self, dir: &Path) -> Result<()> {
         let mut created = Vec::new();
         let mut current = Some(dir);
         while let Some(path) = current {
@@ -212,7 +212,7 @@ impl CopyLog {
     /// Copies a file, keeps its modification time (synthesized metadata of
     /// notes without a sidecar is derived from it) and permissions, flushes
     /// it to disk and verifies the bytes.
-    fn copy_file(&mut self, from: &Path, to: &Path) -> Result<()> {
+    pub(super) fn copy_file(&mut self, from: &Path, to: &Path) -> Result<()> {
         let mut source = File::open(from).map_err(|e| CoreError::io(from, e))?;
         // `create_new`: never overwrite anything, even a file that appeared
         // after the target was checked. Logged before the first byte, so a
@@ -273,7 +273,7 @@ impl CopyLog {
 
 /// Removes a copied file. Copies keep the read-only attribute of their
 /// source, and Windows refuses to delete a file that has it.
-fn remove_even_if_read_only(path: &Path) -> std::io::Result<()> {
+pub(super) fn remove_even_if_read_only(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path).or_else(|error| {
         if error.kind() != ErrorKind::PermissionDenied {
             return Err(error);

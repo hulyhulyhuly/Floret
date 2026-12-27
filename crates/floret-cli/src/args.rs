@@ -41,7 +41,7 @@ fn color_help(what: &str) -> String {
         app is told about every change and shows it at once.\n\n\
         Exit codes: 0 success, 1 I/O or internal error, 2 usage or invalid input, \
         3 note/version/category/task not found or ambiguous id, 4 conflict (--if-unmodified-since, or \
-        `setup` would replace something that is not Floret's), \
+        `setup` would replace something that is not Floret's or needs the app to be closed), \
         5 busy (data folder locked or moved; retryable), 6 Floret app is not running. \
         A library moved away from --data-dir exits 1 instead: pass the new folder.",
     propagate_version = true
@@ -52,7 +52,7 @@ pub struct Cli {
     pub json: bool,
 
     /// Folder holding Floret's settings and notes, as FLORET_HOME does
-    /// [default: FLORET_HOME, else the platform folders]
+    /// [default: FLORET_HOME, else what `setup data status` shows]
     #[arg(long, global = true, value_name = "PATH")]
     pub home: Option<PathBuf>,
 
@@ -110,9 +110,7 @@ pub enum Command {
         #[arg(long)]
         read_only: bool,
     },
-    /// Make floret-cli available to your terminal and your AI tools
-    ///
-    /// Uses no notes, so --home and --data-dir have no effect.
+    /// Set up your terminal and AI tools for floret-cli, and where your notes are
     #[command(subcommand)]
     Setup(SetupCommand),
 }
@@ -131,6 +129,13 @@ pub enum SetupCommand {
     /// CLI (codex), Antigravity CLI (agy) and Gemini CLI (gemini).
     #[command(subcommand)]
     Mcp(McpSetup),
+    /// Show, move or delete your settings and notes as a whole
+    ///
+    /// On Windows they are in the folder `data` next to floret-cli. Floret 1.0 had
+    /// them in %APPDATA%\floret, where they stay until they are moved. On macOS
+    /// and Linux the system says where they belong.
+    #[command(subcommand)]
+    Data(DataSetup),
 }
 
 #[derive(Debug, Args)]
@@ -163,6 +168,30 @@ pub enum McpSetup {
     Status(ClientArgs),
     /// Print the JSON that other MCP clients take in their settings
     Config,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum DataSetup {
+    /// Show where settings and notes are, and how many notes there are
+    Status,
+    /// Move them into the folder of Floret (Windows)
+    ///
+    /// Floret must not be running. Notes in a folder that you have chosen in the
+    /// settings stay there.
+    Move {
+        /// Delete the old files for good instead of moving them to the trash
+        #[arg(long)]
+        permanent: bool,
+    },
+    /// Delete all settings and notes for good
+    ///
+    /// For uninstalling Floret, which must not be running. Asks before it does so.
+    /// Notes in a folder that you have chosen in the settings stay there.
+    Delete {
+        /// Do not ask
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Args)]

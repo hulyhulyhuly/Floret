@@ -403,6 +403,14 @@ mod tests {
     use super::*;
     use crate::test_app::TestApp;
 
+    #[test]
+    fn updates_spare_settings_and_notes() {
+        assert_eq!(
+            floret_update::USER_FOLDER,
+            floret_core::storage::OWN_FOLDER_NAME
+        );
+    }
+
     fn unreachable() -> UpdateError {
         UpdateError::Download {
             url: "https://example.org".to_owned(),

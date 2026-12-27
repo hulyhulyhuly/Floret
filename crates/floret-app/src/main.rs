@@ -45,7 +45,7 @@ use anyhow::Context as _;
 use floret_core::CoreError;
 use floret_core::config::{AppConfig, DATA_DIR_OVERRIDE, LoadedConfig};
 use floret_core::i18n::Locale;
-use floret_core::storage::{AppDirs, HOME_ENV};
+use floret_core::storage::{AppDirs, DeleteMode, HOME_ENV, finish_move};
 use floret_platform::single_instance::{
     InstanceGuard as _, InstanceMessage, InstanceRole, NativeInstanceGuard, quit_running_primary,
 };
@@ -222,9 +222,21 @@ fn start(start_as: GuiStart, inbox: platform_runtime::Inbox, cx: &mut App) -> an
         tracing::warn!(%error, "could not refresh the launch-at-login entry");
     }
 
+    // Whoever has named a folder wants everything there.
+    let own_place = if home.is_none() {
+        let dirs = dirs.clone();
+        let own_place = dirs.own_place();
+        cx.background_executor()
+            .spawn(async move { finish_move(&dirs, DeleteMode::Trash) })
+            .detach();
+        own_place
+    } else {
+        None
+    };
     let hotkeys = config.hotkeys.clone();
     let state = cx.new(|_| {
         let mut state = AppState::new(dirs, config, locale, library);
+        state.set_own_place(own_place);
         if after_update {
             let text = AppText::UpdateDone.get(locale);
             let message = format_template(text, &[("version", &floret_core::VERSION)]);

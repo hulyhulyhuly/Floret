@@ -145,6 +145,7 @@ pub const fn contents(target: Target) -> &'static [Item] {
     use Source::{InfoPlist, Program, Repo};
 
     match target.os() {
+        // Never something in the folder `data`: that is the user's.
         Os::Windows => {
             const {
                 &[
@@ -267,6 +268,15 @@ mod tests {
                 "THIRD-PARTY-LICENSES.txt",
             ]
         );
+    }
+
+    #[test]
+    fn no_package_has_a_folder_of_the_user() {
+        // The updater of Floret 1.0 would put it in the place of the notes.
+        let paths = Target::ALL.into_iter().flat_map(paths);
+        for path in paths.map(str::to_lowercase) {
+            assert!(!path.starts_with(floret_update::USER_FOLDER), "{path}");
+        }
     }
 
     #[test]

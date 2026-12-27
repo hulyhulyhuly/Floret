@@ -23,6 +23,10 @@ const CAN_REPLACE_ITSELF: bool = option_env!("FLORET_SELF_UPDATE").is_some();
 /// `install.sh` know this name too.
 const WORK_FOLDER_PREFIX: &str = ".floret-update-";
 
+/// On Windows, settings and notes are in this folder among the files that an update replaces.
+/// Whatever is replaced is deleted afterwards, so it must never be this.
+pub const USER_FOLDER: &str = "data";
+
 /// How long the new version may take to print its version. Virus scanners read
 /// a new program before they let it start.
 const TRY_OUT_TIMEOUT: Duration = Duration::from_mins(1);
@@ -326,6 +330,7 @@ impl PreparedUpdate {
         let mut swaps = match self.installation.layout {
             Layout::Folder => entries(&new_root)?
                 .into_iter()
+                .filter(|name| !name.as_os_str().eq_ignore_ascii_case(USER_FOLDER))
                 .map(|name| Swap::new(&new_root, root, old_files, &name))
                 .collect(),
             Layout::Bundle => vec![Swap {
@@ -810,6 +815,35 @@ mod tests {
         installation.finish_updates();
         assert_eq!(leftovers(&installation), 0);
         assert!(installation.program().exists());
+    }
+
+    #[test]
+    fn settings_and_notes_are_never_replaced() {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let root = folder.path().join("Floret");
+        write_files(&root, "1", &["floret.exe", "data/notes/mine.md"]);
+        let installation = Installation {
+            layout: Layout::Folder,
+            root: root.clone(),
+        };
+        let update = PreparedUpdate {
+            work_folder: installation.new_work_folder().expect("work folder"),
+            installation,
+            version: Version::new(9, 0, 0),
+        };
+        // A mistake that no package should have.
+        write_files(
+            &update.new_files(),
+            "9",
+            &["floret.exe", "data/notes/other.md"],
+        );
+        update.install().expect("installed");
+        assert_eq!(read(&root.join("floret.exe")), "floret.exe 9");
+        assert_eq!(
+            read(&root.join("data/notes/mine.md")),
+            "data/notes/mine.md 1"
+        );
+        assert!(!root.join("data/notes/other.md").exists());
     }
 
     #[test]

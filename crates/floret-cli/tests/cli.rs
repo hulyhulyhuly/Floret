@@ -1318,6 +1318,7 @@ fn mcp_follows_a_library_moved_in_its_settings() {
     let old_dir = home.path().join("data");
     assert_eq!(info()["data_dir"], old_dir.display().to_string());
     let new_dir = target.path().join("library");
+    std::fs::create_dir_all(new_dir.join("notes")).expect("mkdir");
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).expect("mkdir");
     std::fs::write(

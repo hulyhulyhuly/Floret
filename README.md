@@ -158,8 +158,10 @@ under *Settings → Desktop Tiles*, boards under *Settings → General*.
 - **Data folder migration**: move the whole library to another folder from
   *Settings → Storage*. Every file is copied and verified byte for byte, and
   the original is left untouched.
-- **Portable mode**: set `FLORET_HOME` or pass `--home <DIR>` to keep config,
-  notes and images under one folder (see [Usage](#usage)).
+- **Everything in one place**: on Windows, settings and notes are in Floret's
+  folder, next to the program. Install it on another drive, or unpack the zip on
+  a USB stick, and nothing stays in your user profile. On every system, `--home
+  <DIR>` and `FLORET_HOME` keep them in any other folder (see [Usage](#usage)).
 
 ### Native OS integration
 
@@ -270,8 +272,13 @@ To check a download, compare its checksum with the one in `SHA256SUMS`, or run
 ### Windows
 
 Open the installer and follow it. It installs Floret for your account only and
-needs no administrator rights. On the way you can choose an icon on the desktop
-and the [add-ons](#add-ons). None of them is chosen beforehand.
+needs no administrator rights. Your notes and settings go into the same folder,
+so choose one on another drive if you do not want them on drive C. On the way you
+can also choose an icon on the desktop and the [add-ons](#add-ons). None of them
+is chosen beforehand.
+
+If you have used Floret 1.0, your notes are still in your user profile. The
+installer offers to move them, and does so unless you object.
 
 The files are not signed with a certificate that Windows knows. If Windows says
 *Windows protected your PC*, choose *More info* and then *Run anyway*. On some
@@ -280,9 +287,9 @@ button, and
 [allows no exception for a single program](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003).
 
 Without the installer: unpack the zip into a new folder that you can keep, and
-open `floret.exe` there. Your notes are in the
-[usual place](#where-your-data-lives) all the same, unless you start it with
-[`--home`](#usage).
+open `floret.exe` there. Your notes and settings go into the folder `data` next to
+it, which is not in the zip. So you can also quit Floret and unpack a newer version
+over the old one.
 
 ### macOS
 
@@ -320,16 +327,23 @@ driver, which desktop systems usually have.
 
 ### Uninstall
 
-Your notes and settings are kept. To delete them too, remove the folders in
-[Where your data lives](#where-your-data-lives).
-
 - **Windows, with the installer**: remove Floret in the Windows settings, under
-  *Apps*. This also takes back the add-ons and *Launch at Login*.
-- **macOS, or the zip on Windows**: in Floret's settings, switch off *Launch at
-  Login* and undo what you set up under *Integrations*. Then quit Floret and
-  delete `Floret.app` or the folder.
+  *Apps*. You are asked whether to keep your notes and settings or to delete
+  them for good. If you keep them, the folder `data` stays, and Floret finds it
+  again when you install it in the same folder. This also takes back the add-ons
+  and *Launch at Login*.
+- **The zip on Windows**: in Floret's settings, switch off *Launch at Login* and
+  undo what you set up under *Integrations*. Then quit Floret and delete its
+  folder, or everything in it except `data` to keep your notes and settings.
+- **macOS**: do the same in Floret's settings, quit Floret and delete
+  `Floret.app`. Your notes and settings are kept.
 - **Linux**: run `~/.local/share/doc/floret/install.sh --uninstall`. This also
-  takes back the add-ons and *Launch at Login*.
+  takes back the add-ons and *Launch at Login*. Your notes and settings are kept.
+  With `--purge` instead, they are deleted as well, after a question.
+
+To delete notes and settings that were kept, remove the folders in
+[Where your data lives](#where-your-data-lives). While Floret is still installed,
+`floret-cli setup data delete` does it, too.
 
 ## Updates
 
@@ -517,7 +531,7 @@ status `2`.
 
 | Environment variable | Description |
 | --- | --- |
-| `FLORET_HOME` | Keep everything under one folder: config at `$FLORET_HOME/config/config.json`, notes, metadata and images under `$FLORET_HOME/data/`. Useful for portable installs and for trying Floret without touching your real library. Use an absolute path. |
+| `FLORET_HOME` | Keep everything under one folder: config at `$FLORET_HOME/config/config.json`, notes, metadata and images under `$FLORET_HOME/data/`. Useful for trying Floret without touching your real library, and for a portable copy on macOS or Linux. Use an absolute path. |
 | `RUST_LOG` | Log filter for the diagnostics written to stderr (default `info`), for example `RUST_LOG=floret=debug`. |
 
 ```sh
@@ -687,11 +701,25 @@ Global shortcuts work even when Floret is in the background:
 
 | | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| Settings | `%APPDATA%\floret\config.json` | `~/Library/Application Support/floret/config.json` | `$XDG_CONFIG_HOME/floret/config.json` (`~/.config/floret`) |
-| Notes and images | `%APPDATA%\floret\` | `~/Library/Application Support/floret/` | `$XDG_DATA_HOME/floret/` (`~/.local/share/floret`) |
+| Settings | `data\config.json` in Floret's folder | `~/Library/Application Support/floret/config.json` | `$XDG_CONFIG_HOME/floret/config.json` (`~/.config/floret`) |
+| Notes and images | `data\` in Floret's folder | `~/Library/Application Support/floret/` | `$XDG_DATA_HOME/floret/` (`~/.local/share/floret`) |
 
-`FLORET_HOME` overrides both rows. You can also move the notes folder from
-*Settings → Storage*. Inside the data folder:
+*Settings → Storage* and `floret-cli setup data status` show where yours are.
+
+On Windows, Floret's folder is the one with `floret.exe`: the folder of the zip, or
+`%LOCALAPPDATA%\Programs\Floret` if you have not told the installer another one.
+Everybody who starts this copy of Floret works on the same notes. Two kinds of
+copies use `%APPDATA%\floret` instead:
+
+- one that finds settings or notes there, because Floret 1.0 kept them there. It
+  goes on with them until you move them with *Settings → Storage → Move to
+  Floret's Folder*, with the installer or with `floret-cli setup data move`. Every
+  file is copied and compared before the old ones go to the Recycle Bin;
+- one that may not write to its own folder, or that you have built with `cargo
+  build`. An empty folder `data` next to the program changes the latter.
+
+`FLORET_HOME` overrides both rows of the table. You can also move the notes alone to
+any folder, in *Settings → Storage*. Inside the data folder:
 
 ```text
 notes/<uuid>.md       note body (plain Markdown)

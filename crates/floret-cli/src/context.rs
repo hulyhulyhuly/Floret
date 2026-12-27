@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use floret_core::boards::Board;
 use floret_core::config::AppConfig;
 use floret_core::model::{NOTE_ID_PREFIX_MIN_LEN, Note, NoteColor, NoteId, resolve_note_id};
-use floret_core::storage::{AppDirs, FsNoteStore, MAX_IMPORT_BYTES, read_bounded};
+use floret_core::storage::{AppDirs, FsNoteStore, MAX_IMPORT_BYTES, is_same_folder, read_bounded};
 use floret_platform::single_instance::{
     DEFAULT_NOTIFY_TIMEOUT, InstanceMessage, notify_running_primary,
     notify_running_primary_with_key,
@@ -66,6 +66,14 @@ impl NotifyMode {
     }
 }
 
+/// The folders with settings and notes, found in the same way as by the app.
+pub fn app_dirs(home: Option<&Path>) -> CliResult<AppDirs> {
+    Ok(match home {
+        Some(root) => AppDirs::rooted_at(root),
+        None => AppDirs::resolve()?,
+    })
+}
+
 /// Everything a command needs once arguments are parsed.
 pub struct Context {
     pub config_path: PathBuf,
@@ -93,10 +101,7 @@ impl Context {
         no_notify: bool,
         instance_key: Option<String>,
     ) -> CliResult<Self> {
-        let dirs = match home {
-            Some(root) => AppDirs::rooted_at(root),
-            None => AppDirs::resolve()?,
-        };
+        let dirs = app_dirs(home)?;
         let config_path = dirs.config_file();
         let (config, data_dir) = match data_dir_override {
             Some(dir) => {
@@ -249,14 +254,7 @@ fn matches_default_library(data_dir: &Path) -> bool {
     };
     let default_config = AppConfig::load(&default_dirs.config_file()).unwrap_or_default();
     let default_data_dir = default_config.effective_data_dir(&default_dirs);
-    same_path(data_dir, &default_data_dir)
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        _ => a == b,
-    }
+    is_same_folder(data_dir, &default_data_dir)
 }
 
 #[cfg(test)]

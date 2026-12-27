@@ -19,7 +19,7 @@ use floret_mcp::{ChangeEvent, McpService, ServiceOptions};
 use floret_platform::single_instance::InstanceMessage;
 use tracing_subscriber::EnvFilter;
 
-use crate::args::{Cli, Command, NoteCommand};
+use crate::args::{Cli, Command, NoteCommand, SetupCommand};
 use crate::commands::CommandOutput;
 use crate::context::{Context, NotifyMode};
 use crate::error::{CliError, CliResult, ErrorKind};
@@ -83,7 +83,17 @@ fn run_parsed(cli: Cli, stdin: &mut impl Read, stdin_is_tty: bool) -> ExitCode {
     let pinned_data_dir = cli.data_dir.is_some();
     let outcome = match cli.command {
         // Before a library is opened, which would create a missing one.
-        Command::Setup(command) => setup::run(command).map(CommandOutput::Report),
+        Command::Setup(SetupCommand::Path(setup)) => setup::path(setup).map(CommandOutput::Report),
+        Command::Setup(SetupCommand::Mcp(setup)) => setup::mcp(setup).map(CommandOutput::Report),
+        Command::Setup(SetupCommand::Data(setup)) => {
+            let options = setup::data::Options {
+                home: cli.home,
+                data_dir: cli.data_dir,
+                no_notify: cli.no_notify,
+                instance_key: cli.instance_key,
+            };
+            setup::data::run(setup, options, stdin, stdin_is_tty).map(CommandOutput::Report)
+        }
         command => Context::open(
             cli.home.as_deref(),
             cli.data_dir.as_deref(),

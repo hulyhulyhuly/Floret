@@ -73,9 +73,22 @@ The section of a version is also the text of its release on GitHub.
   files and back.
 - *Settings → Integrations* and `floret-cli setup mcp` know Antigravity CLI (`agy`), which
   has replaced Gemini CLI for most people. Gemini CLI is shown where it is installed.
+- `floret-cli setup data status` says where notes and settings are, `setup data move`
+  brings them into Floret's folder (Windows), and `setup data delete` deletes them.
+- The Windows installer takes `/TASKS=movedata` to move notes and settings, and its
+  uninstaller `/DELETEDATA` to delete them, both for use with `/SILENT`.
 
 ### Changed
 
+- On Windows, notes and settings are now with the program, in the folder `data`. So
+  everything of Floret is in the one folder that you choose when you install it, also on
+  another drive. If you have used Floret 1.0, yours stay in `%APPDATA%\floret` until they
+  are moved: the installer offers it, and so does *Settings → Storage → Move to Floret's
+  Folder*. Every file is compared before the old ones go to the Recycle Bin.
+- Uninstalling Floret on Windows asks whether to keep your notes and settings or to
+  delete them for good. (If you update from inside Floret 1.0, run the new installer
+  once. The uninstaller of 1.0 stays otherwise: it does not ask, and keeps them.) On
+  Linux, `install.sh --purge` uninstalls Floret and deletes them.
 - The menu of a note shows each color next to its name.
 - The main window stays quick with hundreds of notes. Typing no longer takes longer with
   every note in the list.

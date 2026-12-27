@@ -187,7 +187,10 @@ Most take the same JSON as Claude Desktop: the output of `floret-cli setup mcp c
 1. `--data-dir <PATH>`: uses `<PATH>` directly for notes (an unreadable `config.json` only falls back to the default note color).
 2. `--home <PATH>`: roots config at `<PATH>/config/config.json` and notes at `<PATH>/data/` (unless `data_dir_override` is set inside that config).
 3. `FLORET_HOME` environment variable: same layout as `--home`.
-4. Platform default folders (`%APPDATA%\floret` on Windows, `~/Library/Application Support/floret` on macOS, `$XDG_CONFIG_HOME/floret` & `$XDG_DATA_HOME/floret` on Linux).
+4. On Windows, Floret's own folder: settings and notes together in `data\`, next to `floret-cli.exe`. Each copy of Floret has its own.
+5. Platform default folders: `~/Library/Application Support/floret` on macOS, `$XDG_CONFIG_HOME/floret` & `$XDG_DATA_HOME/floret` on Linux. On Windows, `%APPDATA%\floret` is used as long as notes of Floret 1.0 are there and have not been moved, by a copy that cannot write next to itself, and by one built with `cargo build` that has no folder `data` next to it.
+
+`floret-cli setup data status --json` prints which ones they are, without creating anything.
 
 Use `FLORET_HOME` or `--home` whenever evaluating an agent or running automated tests so experimental notes never pollute your personal library:
 
@@ -207,7 +210,7 @@ Floret is designed so the desktop GUI, CLI, and MCP server can share one folder 
 
 
 - **Cross-process advisory locking (`.floret.lock`)**: Every read, write, atomic read-modify-write (`update_note`, `append_note`, `open_tile`, `close_tile`, `group_tiles`, `ungroup_tile`, `link_notes`, `unlink_notes`), and guarded delete (`delete_note`) acquires `FsNoteStore`'s cross-process advisory lock and checks the `.floret-moved` migration marker. A contended library fails cleanly with `code: "busy"`, `retryable: true` (CLI exit code `5`).
-- **Moved libraries**: when the settings chose the data folder, a running MCP server follows the move and retries by itself. With `--data-dir` or `--home` it returns `code: "io"`, `retryable: false` and `moved_to`; restart it (changing the flag if it names the old folder). The CLI resolves the folder on every run, so a move is `busy` (retry), except with `--data-dir`, which is `io` with `moved_to`.
+- **Moved libraries**: when neither `--data-dir` nor `--home` named the folder, a running MCP server follows a move, also one into Floret's own folder, and retries by itself. If another copy of Floret has taken the library into *its* folder, the server does not begin an empty one, but returns the same error as the next two: start the `floret-cli` of that copy. With `--data-dir` or `--home` it returns `code: "io"`, `retryable: false` and `moved_to`; restart it (changing the flag if it names the old folder). The CLI resolves the folder on every run, so a move is `busy` (retry), except with `--data-dir`, which is `io` with `moved_to`.
 - **Crash-safe atomic writes**: Every note and metadata write goes to a sibling temp file, is `fsync`ed, and is atomically renamed into place. A reader never sees a half-written file.
 - **Optimistic concurrency (`if_unmodified_since`)**: Every note exposes a full-precision RFC 3339 `updated_at` timestamp. Passing it back as `if_unmodified_since` on `update_note`, `append_note`, `delete_note`, `floret-cli note restore`, or `floret-cli task toggle` causes the operation to fail without writing (`code: "conflict"`, CLI exit code `4`) if the note's content changed since it was read. The error includes the stored `updated_at` so the agent can re-read, merge, and retry.
 - **Metadata edits preserve `updated_at`**: Filing into a category, recoloring, pinning, linking, or toggling desktop tiles does not bump `updated_at`; only `title` and `body` edits do.

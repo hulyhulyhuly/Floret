@@ -473,3 +473,59 @@ fn the_configuration_for_other_clients_is_printed_as_json() {
     assert_eq!(setup.json(&["mcp", "config"]), expected);
     assert_eq!(success_json(&setup.run(&["mcp", "config"])), expected);
 }
+
+// ----- data ------------------------------------------------------------
+
+#[test]
+fn settings_and_notes_move_next_to_the_program_and_are_deleted_there() {
+    let setup = Setup::new();
+    let old = setup.at("old place");
+    let own = setup.at("Floret App").join("data");
+    // This is how somebody who has built Floret asks for it.
+    std::fs::create_dir(&own).expect("folder");
+    let run = |args: &[&str]| {
+        let mut command = Command::new(setup.program("Floret App"));
+        command
+            .args(args)
+            // Not an app that happens to run here.
+            .args(["--json", "--no-notify"])
+            .stdin(Stdio::null())
+            .env_remove("FLORET_HOME");
+        command.output().expect("run floret-cli")
+    };
+    let from_old = |args: &[&str]| run(&[&["--home", text(&old)], args].concat());
+
+    success_json(&from_old(&["note", "create", "--body", "Hello"]));
+    let status = success_json(&from_old(&["setup", "data", "status"]));
+    assert_eq!(status["data_dir"], text(&old.join("data")));
+    assert_eq!(status["note_count"], 1);
+    assert_eq!(status["chosen_folder"], false);
+
+    let args = ["setup", "data", "move", "--permanent"];
+    if !cfg!(windows) {
+        assert_eq!(status["own_folder"], Value::Null);
+        assert_eq!(failure_json(&from_old(&args), 2)["code"], "invalid_input");
+        return;
+    }
+    assert_eq!(status["own_folder"], text(&own));
+    let moved = success_json(&from_old(&args));
+    assert_eq!(moved["changed"], true);
+    // From now on, it finds them without being told.
+    for args in [&["info"][..], &["setup", "data", "status"]] {
+        let found = success_json(&run(args));
+        assert_eq!(found["data_dir"], text(&own));
+        assert_eq!(found["config_path"], text(&own.join("config.json")));
+        assert_eq!(found["note_count"], 1);
+    }
+    assert_eq!(success_json(&run(&args))["changed"], false);
+    assert!(!old.join("data").join("notes").exists());
+
+    assert_eq!(
+        failure_json(&run(&["setup", "data", "delete"]), 2)["code"],
+        "usage"
+    );
+    assert!(own.join("notes").exists(), "nobody has said yes");
+    let deleted = success_json(&run(&["setup", "data", "delete", "--yes"]));
+    assert_eq!(deleted, json!({ "deleted": true, "kept_notes": [] }));
+    assert!(!own.exists());
+}

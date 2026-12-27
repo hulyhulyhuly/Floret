@@ -19,8 +19,8 @@ use super::{
     CATEGORIES_FILE_NAME, DeleteMode, HISTORY_DIR_NAME, IMAGE_EXTENSIONS, IMAGES_DIR_NAME,
     LOCK_FILE_NAME, MAX_IMAGE_BYTES, MAX_IMPORT_BYTES, META_DIR_NAME, MOVED_MARKER_FILE_NAME,
     NOTES_DIR_NAME, NoteStore, NoteVersion, SEEDED_MARKER_FILE_NAME, TILE_GROUPS_FILE_NAME,
-    deserialize_leniently, history, is_temp_file_name, json_keeping_unknown_fields, remove_file,
-    set_aside_corrupt, strip_bom, tile_groups, write_atomic,
+    deserialize_leniently, history, is_temp_file_name, json_keeping_unknown_fields, moved_to,
+    remove_file, set_aside_corrupt, strip_bom, tile_groups, write_atomic,
 };
 use crate::error::{CoreError, Result};
 use crate::groups::{GroupLayout, LastMember, Side, TileGroups, place_outside};
@@ -342,19 +342,17 @@ impl FsNoteStore {
         self.root.join(SEEDED_MARKER_FILE_NAME)
     }
 
-    fn moved_marker(&self) -> PathBuf {
-        self.root.join(MOVED_MARKER_FILE_NAME)
-    }
-
-    fn ensure_not_moved(&self) -> Result<()> {
-        let marker = self.moved_marker();
-        match std::fs::read_to_string(&marker) {
-            Ok(to) => Err(CoreError::DataDirMoved {
+    /// Fails if the library is not here any more. Reading would find no notes then, and
+    /// writing would begin a library that nobody looks for.
+    fn ensure_still_here(&self) -> Result<()> {
+        match moved_to(&self.root)? {
+            Some(to) => Err(CoreError::DataDirMoved {
                 from: self.root.clone(),
-                to: PathBuf::from(to.trim_end()),
+                to,
             }),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(CoreError::io(&marker, e)),
+            None if self.root.is_dir() => Ok(()),
+            // Deleted with the rest of Floret, or on a drive that is gone.
+            None => Err(CoreError::io(&self.root, ErrorKind::NotFound.into())),
         }
     }
 
@@ -364,7 +362,7 @@ impl FsNoteStore {
     /// [`DATA_DIR_LOCK_TIMEOUT`]) until the hold is dropped or marked moved.
     pub fn hold_off_writers(&self) -> Result<WriterHold> {
         let dir = self.dir_lock.acquire(LockMode::Shared)?;
-        self.ensure_not_moved()?;
+        self.ensure_still_here()?;
         Ok(WriterHold {
             _dir: dir,
             root: self.root.clone(),
@@ -385,7 +383,7 @@ impl FsNoteStore {
     pub(super) fn read_guard(&self) -> Result<StoreGuard<RwLockReadGuard<'_, ()>>> {
         let local = self.lock.read();
         let dir = self.dir_lock.acquire(LockMode::Shared)?;
-        self.ensure_not_moved()?;
+        self.ensure_still_here()?;
         Ok(StoreGuard {
             _dir: dir,
             _local: local,
@@ -397,7 +395,7 @@ impl FsNoteStore {
     pub(super) fn write_guard(&self) -> Result<StoreGuard<RwLockWriteGuard<'_, ()>>> {
         let local = self.lock.write();
         let dir = self.dir_lock.acquire(LockMode::Exclusive)?;
-        self.ensure_not_moved()?;
+        self.ensure_still_here()?;
         Ok(StoreGuard {
             _dir: dir,
             _local: local,
