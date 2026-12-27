@@ -341,9 +341,10 @@ app_text_catalog! {
     ShortcutOwner => "“{action}” ({place})", "「{action}」（{place}）", "“{action}”（{place}）";
     ListSeparator => ", ", "、", "、";
     ShortcutTake => "Use it here instead", "改在這裡使用", "改在这里使用";
-    ResetShortcutsConfirm => "Reset all shortcuts?", "要還原所有快捷鍵嗎？", "要恢复所有快捷键吗？";
-    ResetShortcutsHint => "All shortcuts on this page get their default keys back.", "這個頁面上的快捷鍵都會恢復為預設按鍵。", "此页面上的快捷键都会恢复为默认按键。";
-    ResetShortcuts => "Reset", "還原", "恢复";
+    // Placeholder: `{page}`.
+    ResetPageConfirm => "Reset everything under “{page}”?", "要還原「{page}」的所有設定嗎？", "要恢复“{page}”的所有设置吗？";
+    ResetPageHint => "All settings on this page go back to their defaults.", "這個頁面上的設定都會恢復為預設值。", "此页面上的设置都会恢复为默认值。";
+    ResetPage => "Reset", "還原", "恢复";
     ShortcutRejected => "Couldn't use this shortcut: {error}", "無法使用此快捷鍵：{error}", "无法使用此快捷键：{error}";
     DataDirectoryHint => "Notes are plain .md files; images and metadata sit beside them.", "筆記是純 .md 檔案，圖片與中繼資料存放在旁邊。", "笔记是纯 .md 文件，图片和元数据存放在旁边。";
     MigrateDataDirectory => "Move Data Folder", "移動資料目錄", "移动数据文件夹";
@@ -358,7 +359,7 @@ app_text_catalog! {
     NotesStayInChosenFolder => "Your notes stay in {path}, the folder you chose for them.", "筆記會留在你選擇的資料夾 {path}。", "笔记会留在你选择的文件夹 {path}。";
     CleanUnusedImagesHint => "Moves images that no note uses to the {trash}.", "將沒有任何筆記使用的圖片移至{trash}。", "将没有任何笔记使用的图片移至{trash}。";
 
-    // Updates. Placeholders: `{version}`, `{size}`, `{percent}`, `{error}`.
+    // Updates. Placeholders: `{version}`, `{size}`, `{percent}`, `{path}`.
     Updates => "Updates", "更新", "更新";
     CheckForUpdates => "Check for Updates", "檢查更新", "检查更新";
     CheckNow => "Check Now", "立即檢查", "立即检查";
@@ -375,8 +376,14 @@ app_text_catalog! {
     UpdateReady => "Version {version} is ready. Floret saves your notes and restarts.", "版本 {version} 已準備就緒。Floret 會先儲存筆記，再重新啟動。", "版本 {version} 已准备就绪。Floret 会先保存笔记，再重新启动。";
     RestartNow => "Restart Now", "立即重新啟動", "立即重新启动";
     UpdateInstalling => "Installing version {version}…", "正在安裝版本 {version}…", "正在安装版本 {version}…";
-    UpdateFailed => "Couldn't update: {error}", "無法更新：{error}", "无法更新：{error}";
-    UpdateCheckFailed => "Couldn't look for a new version: {error}", "無法檢查新版本：{error}", "无法检查新版本：{error}";
+    UpdateUnreachable => "GitHub, where new versions come from, can't be reached. Please check the internet connection and try again.", "連不上提供新版本的 GitHub。請檢查網路連線後再試一次。", "连不上提供新版本的 GitHub。请检查网络连接后再试一次。";
+    UpdateNoRelease => "No version has been released yet.", "目前還沒有發布任何版本。", "目前还没有发布任何版本。";
+    UpdateNotGenuine => "What was downloaded is damaged or doesn't come from Floret, so it isn't used. Please try again later.", "下載的內容已損壞或不是由 Floret 發布，因此沒有使用。請稍後再試一次。", "下载的内容已损坏或不是由 Floret 发布，因此没有使用。请稍后再试一次。";
+    UpdateTooOld => "This version is too old to update by itself. Please get the new one from the download page.", "這個版本太舊，無法自行更新。請從下載頁面取得新版本。", "此版本太旧，无法自行更新。请从下载页面获取新版本。";
+    UpdateDoesNotStart => "The new version doesn't start on this computer, so this one stays.", "新版本無法在這台電腦上啟動，因此保留目前的版本。", "新版本无法在此电脑上启动，因此保留当前版本。";
+    UpdateStartByHand => "The new version is installed. Please start Floret again yourself.", "新版本已安裝完成，請自行重新開啟 Floret。", "新版本已安装完成，请自行重新打开 Floret。";
+    UpdateHalfInstalled => "The update has stopped halfway. Please install Floret again from the download page. The old files are in {path}.", "更新在中途停止。請從下載頁面重新安裝 Floret。舊檔案在 {path}。", "更新在中途停止。请从下载页面重新安装 Floret。旧文件在 {path}。";
+    UpdateFilesStuck => "Floret's files can't be changed: {path}. Another program may be using them, or the disk may be full.", "無法變更 Floret 的檔案：{path}。可能有其他程式正在使用，或磁碟空間已滿。", "无法更改 Floret 的文件：{path}。可能有其他程序正在使用，或磁盘空间已满。";
     UpdateNotSaved => "Some text can't be saved right now, so Floret doesn't restart yet. Please try again in a moment.", "目前有文字尚未儲存，所以 Floret 還不能重新啟動。請稍後再試一次。", "目前有文字尚未保存，所以 Floret 还不能重新启动。请稍后再试。";
     UpdateDone => "Floret is now version {version}", "Floret 已更新至版本 {version}", "Floret 已更新到版本 {version}";
     UpdateHint => "New Version", "有新版本", "有新版本";

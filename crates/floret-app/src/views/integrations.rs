@@ -14,13 +14,11 @@ use crate::assets::Lucide;
 use crate::integrations::{Action, Integration, Integrations};
 use crate::text::{AppText, tr_app, tr_app_fmt};
 use crate::views::note_actions::copy_text;
-use crate::views::settings::WIDE_FIELD;
+use crate::views::settings::{Headings, WIDE_FIELD};
 
-pub(crate) fn integrations_page(cx: &App) -> SettingPage {
+pub(crate) fn integrations_page(title: &'static str, headings: Headings, cx: &App) -> SettingPage {
     let integrations = Integrations::global(cx).read(cx);
-    let page = SettingPage::new(tr_app(cx, AppText::Integrations))
-        .icon(Icon::new(Lucide::Blocks))
-        .resettable(false);
+    let page = SettingPage::new(title).icon(Icon::new(Lucide::Blocks));
     if let Some(Err(error)) = integrations.cli() {
         let text = tr_app_fmt(cx, AppText::CliMissing, &[("error", error)]);
         // A page without a group is not shown at all.
@@ -34,15 +32,15 @@ pub(crate) fn integrations_page(cx: &App) -> SettingPage {
             })),
         );
     }
-    page.group(command_line_group(integrations, cx))
-        .group(ai_tools_group(integrations, cx))
+    page.group(command_line_group(integrations, headings, cx))
+        .group(ai_tools_group(integrations, headings, cx))
 }
 
-fn command_line_group(integrations: &Integrations, cx: &App) -> SettingGroup {
+fn command_line_group(integrations: &Integrations, headings: Headings, cx: &App) -> SettingGroup {
     let command_line = integrations.command_line();
     let row = Row::new("command-line", command_line, cx, command_line_state);
-    let group = SettingGroup::new()
-        .title(tr_app(cx, AppText::CommandLine))
+    let group = headings
+        .group(tr_app(cx, AppText::CommandLine))
         .description(tr_app(cx, AppText::CommandLineHint))
         .item(row.item("floret-cli", Integrations::set_up_command_line));
     match command_line.status().map(|status| &status.reach) {
@@ -51,7 +49,7 @@ fn command_line_group(integrations: &Integrations, cx: &App) -> SettingGroup {
     }
 }
 
-fn ai_tools_group(integrations: &Integrations, cx: &App) -> SettingGroup {
+fn ai_tools_group(integrations: &Integrations, headings: Headings, cx: &App) -> SettingGroup {
     let clients = AiClient::ALL
         .into_iter()
         .filter(|client| is_of_use(*client, integrations.client(*client)))
@@ -75,8 +73,8 @@ fn ai_tools_group(integrations: &Integrations, cx: &App) -> SettingGroup {
         }),
     )
     .description(tr_app(cx, AppText::OtherAiToolsHint));
-    SettingGroup::new()
-        .title(tr_app(cx, AppText::AiTools))
+    headings
+        .group(tr_app(cx, AppText::AiTools))
         .description(tr_app(cx, AppText::AiToolsHint))
         .items(clients)
         .item(others)

@@ -178,6 +178,8 @@ pub const TILE_VIEW_CONTEXT: &str = "FloretTileView";
 pub const QUICK_NOTE_CONTEXT: &str = "FloretQuickNote";
 /// Key context of the board in the main window.
 pub const BOARD_CONTEXT: &str = "FloretBoard";
+/// Key context of the settings window's root element.
+pub const SETTINGS_CONTEXT: &str = "FloretSettings";
 
 /// Where a shortcut applies: a key context, or the whole app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -189,6 +191,7 @@ pub enum Scope {
     QuickNote,
     Editor,
     Board,
+    Settings,
 }
 
 impl Scope {
@@ -201,6 +204,7 @@ impl Scope {
             Self::QuickNote => Some(QUICK_NOTE_CONTEXT),
             Self::Editor => Some(EDITOR_CONTEXT),
             Self::Board => Some(BOARD_CONTEXT),
+            Self::Settings => Some(SETTINGS_CONTEXT),
         }
     }
 
@@ -221,6 +225,7 @@ impl Scope {
                 )
                 // The note that is edited is beside the board, not on it.
                 | (Self::Board, Self::Board | Self::Main)
+                | (Self::Settings, Self::Settings)
         )
     }
 
@@ -231,7 +236,7 @@ impl Scope {
 
     pub const fn group(self) -> ShortcutGroup {
         match self {
-            Self::App => ShortcutGroup::Application,
+            Self::App | Self::Settings => ShortcutGroup::Application,
             Self::Main => ShortcutGroup::MainWindow,
             Self::Tile | Self::TileView => ShortcutGroup::Tile,
             Self::QuickNote => ShortcutGroup::QuickNote,
@@ -465,7 +470,8 @@ shortcut_table! {
     MainSplitMode => Shortcut::new(Scope::Main, Core(TextKey::ModeSplit), &["secondary-2"], unit::<SetSplitMode>),
     MainPreviewMode => Shortcut::new(Scope::Main, Core(TextKey::ModePreview), &["secondary-3"], unit::<SetPreviewMode>),
     MainBoard => Shortcut::new(Scope::Main, Local(AppText::ShowBoard), &["secondary-4"], unit::<ShowBoard>).for_boards(),
-    MainSearch => Shortcut::new(Scope::Main, Local(AppText::SearchNotes), &["secondary-f"], unit::<FocusSearch>),
+    // The settings have a search, too.
+    MainSearch => Shortcut::new(Scope::Main, Local(AppText::SearchNotes), &["secondary-f"], unit::<FocusSearch>).also_in(Scope::Settings),
     MainPreviousNote => Shortcut::new(Scope::Main, Local(AppText::PreviousNote), &["alt-up"], unit::<SelectPreviousNote>),
     MainNextNote => Shortcut::new(Scope::Main, Local(AppText::NextNote), &["alt-down"], unit::<SelectNextNote>),
     MainEditTitle => Shortcut::new(Scope::Main, Local(AppText::EditTitle), &["f2"], unit::<FocusTitle>),
@@ -623,7 +629,7 @@ mod tests {
 
     #[test]
     fn scopes_that_overlap_do_so_both_ways() {
-        const SCOPES: [Scope; 7] = [
+        const SCOPES: [Scope; 8] = [
             Scope::App,
             Scope::Main,
             Scope::Tile,
@@ -631,6 +637,7 @@ mod tests {
             Scope::QuickNote,
             Scope::Editor,
             Scope::Board,
+            Scope::Settings,
         ];
         for a in SCOPES {
             assert!(a.overlaps(a) && a.overlaps(Scope::App), "{a:?}");

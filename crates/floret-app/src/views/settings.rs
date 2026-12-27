@@ -8,16 +8,17 @@
 //!
 //! Each change is saved at once through [`AppState::save_config`], which
 //! also applies its side effects (locale, theme, launch at login, global
-//! shortcuts, data folder). Pages offer "reset" for options with a default.
+//! shortcuts, data folder). A page that differs from the defaults can be reset, after a
+//! question.
 
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use floret_core::config::{
-    AUTO_SAVE_DELAY_MS_RANGE, AppConfig, ColorTheme, DEFAULT_UI_SCALE, FONT_SIZE_RANGE,
-    MAX_OWN_COLORS, PAPER_TINT_RANGE, TAB_INDENT_SIZE_RANGE, TILE_OPACITY_RANGE, ThemePreference,
-    UI_SCALE_RANGE, ui_scale_percent,
+    AUTO_SAVE_DELAY_MS_RANGE, AppConfig, ColorTheme, FONT_SIZE_RANGE, MAX_OWN_COLORS,
+    PAPER_TINT_RANGE, TAB_INDENT_SIZE_RANGE, TILE_OPACITY_RANGE, ThemePreference, UI_SCALE_RANGE,
+    ui_scale_percent,
 };
 use floret_core::i18n::{Locale, TextKey};
 use floret_core::model::ViewMode;
@@ -33,12 +34,12 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Axis, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, WeakEntity, Window, div,
-    size,
+    App, AppContext as _, Axis, Context, Div, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, WeakEntity,
+    Window, div, size,
 };
 
-use crate::actions::{ShortcutGroup, ShortcutId};
+use crate::actions::{FocusSearch, SETTINGS_CONTEXT, ShortcutGroup, ShortcutId};
 use crate::assets::Lucide;
 use crate::integrations::Integrations;
 use crate::keymap::{self, Command};
@@ -49,7 +50,6 @@ use crate::updates::Updates;
 use crate::views::color_palette::{ColorTarget, PRESET_COLUMNS, Swatches};
 use crate::views::font_picker::{
     FontSelect, FontSlot, font_field, load_installed_fonts, new_font_select, sync_font_select,
-    update_font,
 };
 use crate::views::integrations::integrations_page;
 use crate::views::question::Question;
@@ -88,6 +88,111 @@ impl SettingsPage {
             .position(|page| *page == self)
             .unwrap_or_default()
     }
+
+    fn title(self, cx: &App) -> &'static str {
+        match self {
+            Self::General => tr(cx, TextKey::SettingsGeneral),
+            Self::Appearance => tr(cx, TextKey::SettingsAppearance),
+            Self::Editor => tr(cx, TextKey::SettingsEditor),
+            Self::Tiles => tr(cx, TextKey::SettingsTiles),
+            Self::Shortcuts => tr(cx, TextKey::SettingsShortcuts),
+            Self::Integrations => tr_app(cx, AppText::Integrations),
+            Self::Storage => tr(cx, TextKey::SettingsStorage),
+        }
+    }
+
+    /// Gives the settings on this page their defaults. What the user has made or chosen a
+    /// place for stays: their own colors, and the folder of the notes.
+    fn reset(self, config: &mut AppConfig) {
+        let default = AppConfig::default();
+        match self {
+            Self::General => {
+                config.locale = default.locale;
+                config.launch_at_login = default.launch_at_login;
+                config.close_to_tray = default.close_to_tray;
+                config.board_view = default.board_view;
+                config.check_for_updates = default.check_for_updates;
+            }
+            Self::Appearance => {
+                config.color_theme = default.color_theme;
+                config.theme = default.theme;
+                config.ui_scale = default.ui_scale;
+                config.ui_font_family = default.ui_font_family;
+                config.editor_font_family = default.editor_font_family;
+                config.font_size = default.font_size;
+                config.default_note_color = default.default_note_color;
+                config.paper_tint = default.paper_tint;
+            }
+            Self::Editor => {
+                config.remember_view_mode = default.remember_view_mode;
+                config.default_view_mode = default.default_view_mode;
+                config.auto_save = default.auto_save;
+                config.auto_save_delay_ms = default.auto_save_delay_ms;
+                config.tab_indent_size = default.tab_indent_size;
+                config.keep_line_breaks = default.keep_line_breaks;
+                config.render_raw_html = default.render_raw_html;
+            }
+            Self::Tiles => {
+                config.tile_render_markdown = default.tile_render_markdown;
+                config.tile_double_click_to_edit = default.tile_double_click_to_edit;
+                config.tile_opacity = default.tile_opacity;
+                config.tile_snapping = default.tile_snapping;
+                config.tile_docking = default.tile_docking;
+                config.tile_links = default.tile_links;
+                config.tile_link_resonance = default.tile_link_resonance;
+            }
+            Self::Shortcuts => keymap::reset(config),
+            Self::Integrations | Self::Storage => {}
+        }
+    }
+
+    /// Whether anything on this page is not as by default.
+    fn is_changed(self, config: &AppConfig) -> bool {
+        let mut after = config.clone();
+        self.reset(&mut after);
+        after != *config
+    }
+
+    fn ask_to_reset(self, window: &mut Window, cx: &mut App) {
+        let page = self.title(cx);
+        let question = Question {
+            title: tr_app_fmt(cx, AppText::ResetPageConfirm, &[("page", &page)]).into(),
+            description: tr_app(cx, AppText::ResetPageHint).into(),
+            yes: tr_app(cx, AppText::ResetPage),
+            yes_variant: ButtonVariant::Danger,
+        };
+        question.ask(window, cx, move |cx| {
+            update_config(cx, |config| self.reset(config));
+        });
+    }
+
+    /// A row that shows nothing. The button in the header of a page resets each row there by
+    /// itself and at once, but this is the only one that knows how to: it asks, and resets
+    /// the whole page.
+    fn reset_row(self) -> SettingItem {
+        SettingItem::render(|_, _, _| div()).on_reset(
+            move |cx| read_config(cx, |config| self.is_changed(config)),
+            move |window, cx| self.ask_to_reset(window, cx),
+        )
+    }
+}
+
+/// The headings of the groups on a page. The sidebar lists them below the page, too, which
+/// is of use for the one on display. Those of all pages would not fit there.
+#[derive(Clone, Copy)]
+pub(crate) struct Headings {
+    are_shown: bool,
+}
+
+impl Headings {
+    pub(crate) fn group(self, title: &'static str) -> SettingGroup {
+        let group = SettingGroup::new();
+        if self.are_shown {
+            group.title(title)
+        } else {
+            group
+        }
+    }
 }
 
 /// Opens the settings window, or focuses it on the page it shows.
@@ -103,8 +208,8 @@ pub fn open_settings_window_at(page: SettingsPage, cx: &mut App) {
 fn open_settings(page: Option<SettingsPage>, cx: &mut App) {
     let open = FloretAppGlobal::state(cx).read(cx).windows.settings_window;
     if let (Some(page), Some(handle)) = (page, open) {
-        update_view_in(handle, cx, |view: &mut SettingsView, _, cx| {
-            view.show_page(page, cx);
+        update_view_in(handle, cx, |view: &mut SettingsView, window, cx| {
+            view.show_page(page, window, cx);
         });
     }
     let options = centered_window_options(820., 600., size(620., 440.), cx);
@@ -236,6 +341,11 @@ impl SettingsView {
         })
         .detach();
         page_opened(page.index(), cx);
+        // To type right away what one looks for. The field is there from the first frame on.
+        window.defer(cx, {
+            let settings_state = settings_state.clone();
+            move |window, cx| focus_search(&settings_state, window, cx)
+        });
 
         Self {
             app,
@@ -289,8 +399,10 @@ impl SettingsView {
         }
     }
 
-    fn show_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+    fn show_page(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_state.update(cx, |state, cx| {
+            // What was searched for may hide the page.
+            state.set_query("", window, cx);
             state.set_selected_index(page_index(page), cx);
         });
     }
@@ -351,8 +463,7 @@ impl SettingsView {
 
     // ----- Pages ---------------------------------------------------------
 
-    fn general_page(&self, cx: &App) -> SettingPage {
-        let defaults = AppConfig::default();
+    fn general_page(title: &'static str, headings: Headings, cx: &App) -> SettingPage {
         let mut languages: Vec<(SharedString, SharedString)> =
             vec![(SYSTEM_LOCALE.into(), tr(cx, TextKey::LanguageSystem).into())];
         languages.extend(
@@ -362,7 +473,7 @@ impl SettingsView {
         );
         let tray = crate::platform_runtime::tray_active(cx);
 
-        SettingPage::new(tr(cx, TextKey::SettingsGeneral))
+        SettingPage::new(title)
             .icon(Icon::new(Lucide::Settings2))
             .group(
                 SettingGroup::new()
@@ -385,8 +496,7 @@ impl SettingsView {
                                         };
                                     });
                                 },
-                            )
-                            .default_value(SYSTEM_LOCALE),
+                            ),
                         )
                         .description(tr_app(cx, AppText::LanguageHint)),
                     )
@@ -395,7 +505,6 @@ impl SettingsView {
                             tr(cx, TextKey::LaunchAtLogin),
                             |c| c.launch_at_login,
                             |c, v| c.launch_at_login = v,
-                            defaults.launch_at_login,
                         )
                         .description(tr_app(cx, AppText::LaunchAtLoginHint)),
                     )
@@ -404,7 +513,6 @@ impl SettingsView {
                             tr(cx, TextKey::CloseToTray),
                             |c| c.close_to_tray,
                             |c, v| c.close_to_tray = v,
-                            defaults.close_to_tray,
                         )
                         .description(tr_app(
                             cx,
@@ -421,16 +529,14 @@ impl SettingsView {
                             tr_app(cx, AppText::BoardView),
                             |c| c.board_view,
                             |c, v| c.board_view = v,
-                            defaults.board_view,
                         )
                         .description(tr_app(cx, AppText::BoardViewHint)),
                     ),
             )
-            .group(updates_group(cx))
+            .group(updates_group(headings, cx))
     }
 
-    fn appearance_page(&self, cx: &App) -> SettingPage {
-        let defaults = AppConfig::default();
+    fn appearance_page(&self, title: &'static str, cx: &App) -> SettingPage {
         let themes = ColorTheme::ALL.map(|theme| (theme.name().into(), theme.name().into()));
         let modes: Vec<(SharedString, SharedString)> = ThemePreference::ALL
             .into_iter()
@@ -439,7 +545,7 @@ impl SettingsView {
         let ui_scale = self.ui_scale.clone();
         let paper_tint = self.paper_tint.clone();
         let fonts_loading = self.installed_fonts.is_none();
-        SettingPage::new(tr(cx, TextKey::SettingsAppearance))
+        SettingPage::new(title)
             .icon(Icon::new(Lucide::Palette))
             .group(
                 SettingGroup::new()
@@ -457,8 +563,7 @@ impl SettingsView {
                                         update_config(cx, |c| c.color_theme = theme);
                                     }
                                 },
-                            )
-                            .default_value(defaults.color_theme.name()),
+                            ),
                         )
                         .description(tr_app(cx, AppText::ThemeHint)),
                     )
@@ -475,22 +580,12 @@ impl SettingsView {
                                     update_config(cx, |c| c.theme = theme);
                                 }
                             },
-                        )
-                        .default_value(theme_value(defaults.theme)),
+                        ),
                     ))
                     .item(
                         SettingItem::new(
                             tr_app(cx, AppText::UiScale),
-                            SettingField::render(move |_, _, cx| percent_slider(&ui_scale, cx))
-                                .on_reset(
-                                    |cx| {
-                                        read_config(cx, |c| {
-                                            ui_scale_percent(c.ui_scale)
-                                                != ui_scale_percent(DEFAULT_UI_SCALE)
-                                        })
-                                    },
-                                    |_, cx| update_config(cx, |c| c.ui_scale = DEFAULT_UI_SCALE),
-                                ),
+                            SettingField::render(move |_, _, cx| percent_slider(&ui_scale, cx)),
                         )
                         .layout(WIDE_FIELD)
                         .description(tr_app(cx, AppText::UiScaleHint)),
@@ -516,7 +611,6 @@ impl SettingsView {
                         },
                         |c| f64::from(c.font_size),
                         |c, v| c.font_size = v.round() as u16,
-                        f64::from(defaults.font_size),
                     ))
                     .item(SettingItem::new(
                         tr(cx, TextKey::DefaultNoteColor),
@@ -525,18 +619,7 @@ impl SettingsView {
                     .item(
                         SettingItem::new(
                             tr_app(cx, AppText::PaperTint),
-                            SettingField::render(move |_, _, cx| percent_slider(&paper_tint, cx))
-                                .on_reset(
-                                    move |cx| {
-                                        read_config(cx, |c| {
-                                            whole_percent(c.paper_tint)
-                                                != whole_percent(defaults.paper_tint)
-                                        })
-                                    },
-                                    move |_, cx| {
-                                        update_config(cx, |c| c.paper_tint = defaults.paper_tint);
-                                    },
-                                ),
+                            SettingField::render(move |_, _, cx| percent_slider(&paper_tint, cx)),
                         )
                         .layout(WIDE_FIELD)
                         .description(tr_app(cx, AppText::PaperTintHint)),
@@ -544,8 +627,7 @@ impl SettingsView {
             )
     }
 
-    fn editor_page(&self, cx: &App) -> SettingPage {
-        let defaults = AppConfig::default();
+    fn editor_page(&self, title: &'static str, cx: &App) -> SettingPage {
         let auto_save = self.app.read(cx).config().auto_save;
         let mut modes: Vec<(SharedString, SharedString)> = vec![(
             LAST_VIEW_MODE.into(),
@@ -556,7 +638,7 @@ impl SettingsView {
                 .into_iter()
                 .map(|mode| (view_mode_value(mode).into(), tr(cx, mode.into()).into())),
         );
-        SettingPage::new(tr(cx, TextKey::SettingsEditor))
+        SettingPage::new(title)
             .icon(Icon::new(Lucide::PencilLine))
             .group(
                 SettingGroup::new()
@@ -582,14 +664,12 @@ impl SettingsView {
                                     c.default_view_mode = mode.unwrap_or_default();
                                 });
                             },
-                        )
-                        .default_value(LAST_VIEW_MODE),
+                        ),
                     ))
                     .item(switch_item(
                         tr(cx, TextKey::AutoSave),
                         |c| c.auto_save,
                         |c, v| c.auto_save = v,
-                        defaults.auto_save,
                     ))
                     .item(
                         number_item(
@@ -601,7 +681,6 @@ impl SettingsView {
                             },
                             |c| c.auto_save_delay_ms as f64,
                             |c, v| c.auto_save_delay_ms = v.round() as u64,
-                            defaults.auto_save_delay_ms as f64,
                         )
                         .disabled(!auto_save),
                     )
@@ -614,14 +693,12 @@ impl SettingsView {
                         },
                         |c| f64::from(c.tab_indent_size),
                         |c, v| c.tab_indent_size = v.round() as u8,
-                        f64::from(defaults.tab_indent_size),
                     ))
                     .item(
                         switch_item(
                             tr_app(cx, AppText::KeepLineBreaks),
                             |c| c.keep_line_breaks,
                             |c, v| c.keep_line_breaks = v,
-                            defaults.keep_line_breaks,
                         )
                         .description(tr_app(cx, AppText::KeepLineBreaksHint)),
                     )
@@ -629,13 +706,11 @@ impl SettingsView {
                         tr(cx, TextKey::RenderRawHtml),
                         |c| c.render_raw_html,
                         |c, v| c.render_raw_html = v,
-                        defaults.render_raw_html,
                     )),
             )
     }
 
-    fn tiles_page(&self, cx: &App) -> SettingPage {
-        let defaults = AppConfig::default();
+    fn tiles_page(&self, title: &'static str, headings: Headings, cx: &App) -> SettingPage {
         let capabilities = WindowCapabilities::current();
         let slider = self.opacity.clone();
         let group = SettingGroup::new()
@@ -643,13 +718,11 @@ impl SettingsView {
                 tr(cx, TextKey::TileRenderMarkdown),
                 |c| c.tile_render_markdown,
                 |c, v| c.tile_render_markdown = v,
-                defaults.tile_render_markdown,
             ))
             .item(switch_item(
                 tr(cx, TextKey::TileDoubleClickToEdit),
                 |c| c.tile_double_click_to_edit,
                 |c, v| c.tile_double_click_to_edit = v,
-                defaults.tile_double_click_to_edit,
             ))
             .item(
                 SettingItem::new(
@@ -660,14 +733,13 @@ impl SettingsView {
                 .description(tr_app(cx, AppText::TileOpacityHint)),
             );
         let has_links = self.app.read(cx).config().tile_links;
-        let links = SettingGroup::new()
-            .title(tr_app(cx, AppText::Links))
+        let links = headings
+            .group(tr_app(cx, AppText::Links))
             .item(
                 switch_item(
                     tr_app(cx, AppText::TileLinks),
                     |c| c.tile_links,
                     |c, v| c.tile_links = v,
-                    defaults.tile_links,
                 )
                 .description(tr_app(cx, AppText::TileLinksHint)),
             )
@@ -676,19 +748,17 @@ impl SettingsView {
                     tr_app(cx, AppText::TileLinkResonance),
                     |c| c.tile_link_resonance,
                     |c, v| c.tile_link_resonance = v,
-                    defaults.tile_link_resonance,
                 )
                 .description(tr_app(cx, AppText::TileLinkResonanceHint))
                 .disabled(!has_links),
             );
-        let arranging = SettingGroup::new()
-            .title(tr_app(cx, AppText::ArrangingTiles))
+        let arranging = headings
+            .group(tr_app(cx, AppText::ArrangingTiles))
             .item(
                 switch_item(
                     tr_app(cx, AppText::TileSnapping),
                     |c| c.tile_snapping,
                     |c, v| c.tile_snapping = v,
-                    defaults.tile_snapping,
                 )
                 .description(tr_app(cx, AppText::TileSnappingHint)),
             )
@@ -697,11 +767,10 @@ impl SettingsView {
                     tr_app(cx, AppText::TileDocking),
                     |c| c.tile_docking,
                     |c, v| c.tile_docking = v,
-                    defaults.tile_docking,
                 )
                 .description(tr_app(cx, AppText::TileDockingHint)),
             );
-        let page = SettingPage::new(tr(cx, TextKey::SettingsTiles))
+        let page = SettingPage::new(title)
             .icon(Icon::new(Lucide::StickyNote))
             .group(group)
             .groups(capabilities.placement.then_some(arranging))
@@ -713,7 +782,13 @@ impl SettingsView {
         }
     }
 
-    fn shortcuts_page(&self, window: &Window, cx: &App) -> SettingPage {
+    fn shortcuts_page(
+        &self,
+        title: &'static str,
+        headings: Headings,
+        window: &Window,
+        cx: &App,
+    ) -> SettingPage {
         let hint = if crate::platform_runtime::hotkeys_available(cx) {
             AppText::ShortcutsHint
         } else {
@@ -721,41 +796,28 @@ impl SettingsView {
         };
         let row_width = ui_rems(SIDEBAR_WIDTH + SHORTCUT_ROW_WIDTH);
         let has_room = window.viewport_size().width >= row_width.to_pixels(cx.theme().font_size);
-        let row = |command: Command, field: SettingField<SharedString>| {
-            let item = SettingItem::new(command.label(cx), field);
-            item.layout(if has_room {
-                Axis::Horizontal
-            } else {
-                WIDE_FIELD
-            })
-        };
-        let keys_field = |command: Command| {
+        let row = |command: Command| {
             let editor = self.shortcuts.clone();
-            SettingField::render(move |options, window, cx| {
+            let field = SettingField::render(move |options, window, cx| {
                 let layout = options.layout();
                 editor.update(cx, |editor, cx| {
                     editor.render_row(command, layout, window, cx)
                 })
-            })
+            });
+            SettingItem::new(command.label(cx), field)
+                .keywords(command.keys_in_words(cx))
+                .layout(if has_room {
+                    Axis::Horizontal
+                } else {
+                    WIDE_FIELD
+                })
         };
-        let global = HotkeyAction::ALL.into_iter().enumerate();
-        let global = global.map(|(index, action)| {
-            let command = Command::Global(action);
-            let field = keys_field(command);
-            // The page has a button that resets everything on it, row by row. Here
-            // one question is better than losing dozens of choices to one click.
-            let field = if index == 0 {
-                field.on_reset(any_shortcut_changed, ask_to_reset_shortcuts)
-            } else {
-                field
-            };
-            row(command, field)
-        });
-        let global = SettingGroup::new()
-            .title(tr_app(cx, AppText::GlobalShortcuts))
+        let global = HotkeyAction::ALL.map(|action| row(Command::Global(action)));
+        let global = headings
+            .group(tr_app(cx, AppText::GlobalShortcuts))
             .description(tr_app(cx, hint))
             .items(global);
-        let page = SettingPage::new(tr(cx, TextKey::SettingsShortcuts))
+        let page = SettingPage::new(title)
             .icon(Icon::new(Lucide::Keyboard))
             .description(tr_app(cx, AppText::InAppShortcutsHint))
             .group(global);
@@ -767,15 +829,12 @@ impl SettingsView {
                 .iter()
                 .filter(|id| id.shortcut().is_available(has_boards))
                 .filter(|id| id.shortcut().scope.group() == group)
-                .map(|id| {
-                    let command = Command::InApp(*id);
-                    row(command, keys_field(command))
-                });
+                .map(|id| row(Command::InApp(*id)));
             // The titles alone are too quiet to tell the groups of a long
             // list apart.
             page.group(
-                SettingGroup::new()
-                    .title(group.title(cx))
+                headings
+                    .group(group.title(cx))
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .items(rows),
@@ -803,7 +862,7 @@ impl SettingsView {
         Some(item.description(hint))
     }
 
-    fn storage_page(&self, cx: &mut Context<Self>) -> SettingPage {
+    fn storage_page(&self, title: &'static str, cx: &mut Context<Self>) -> SettingPage {
         let data_dir = self.app.read(cx).store().data_dir().to_path_buf();
         let shown_dir: SharedString = data_dir.display().to_string().into();
         let cleaning = self.cleaning_images;
@@ -816,9 +875,8 @@ impl SettingsView {
         let view = cx.entity().downgrade();
         let migrate_view = view.clone();
 
-        SettingPage::new(tr(cx, TextKey::SettingsStorage))
+        SettingPage::new(title)
             .icon(Icon::new(Lucide::HardDrive))
-            .resettable(false)
             .group(
                 SettingGroup::new()
                     .item(
@@ -907,18 +965,29 @@ impl Render for SettingsView {
         let theme = cx.theme().clone();
         let pages: Vec<SettingPage> = SettingsPage::ALL
             .into_iter()
-            .map(|page| match page {
-                SettingsPage::General => self.general_page(cx),
-                SettingsPage::Appearance => self.appearance_page(cx),
-                SettingsPage::Editor => self.editor_page(cx),
-                SettingsPage::Tiles => self.tiles_page(cx),
-                SettingsPage::Shortcuts => self.shortcuts_page(window, cx),
-                SettingsPage::Integrations => integrations_page(cx),
-                SettingsPage::Storage => self.storage_page(cx),
+            .map(|page| {
+                let title = page.title(cx);
+                let headings = Headings {
+                    are_shown: page.index() == self.shown_page,
+                };
+                let content = match page {
+                    SettingsPage::General => Self::general_page(title, headings, cx),
+                    SettingsPage::Appearance => self.appearance_page(title, cx),
+                    SettingsPage::Editor => self.editor_page(title, cx),
+                    SettingsPage::Tiles => self.tiles_page(title, headings, cx),
+                    SettingsPage::Shortcuts => self.shortcuts_page(title, headings, window, cx),
+                    SettingsPage::Integrations => integrations_page(title, headings, cx),
+                    SettingsPage::Storage => self.storage_page(title, cx),
+                };
+                content.group(SettingGroup::new().item(page.reset_row()))
             })
             .collect();
         v_flex()
             .size_full()
+            .key_context(SETTINGS_CONTEXT)
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                focus_search(&this.settings_state, window, cx);
+            }))
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(
@@ -934,12 +1003,15 @@ impl Render for SettingsView {
                 div().flex_1().min_h_0().child(
                     Settings::new("floret-settings")
                         .state(&self.settings_state)
-                        .searchable(false)
                         .sidebar_width(ui_rems(SIDEBAR_WIDTH).to_pixels(theme.font_size))
                         .pages(pages),
                 ),
             )
     }
+}
+
+fn focus_search(settings: &Entity<SettingsState>, window: &mut Window, cx: &mut App) {
+    window.focus(&settings.focus_handle(cx), cx);
 }
 
 /// Pages whose content is not Floret's own find out about it when it is seen.
@@ -999,27 +1071,6 @@ fn confirm_move_to_own_place(window: &mut Window, cx: &mut App) {
     });
 }
 
-// ----- Shortcuts ---------------------------------------------------------
-
-fn any_shortcut_changed(cx: &App) -> bool {
-    let global = HotkeyAction::ALL.into_iter().map(Command::Global);
-    let in_app = ShortcutId::ALL.iter().map(|id| Command::InApp(*id));
-    read_config(cx, |config| {
-        let mut commands = global.chain(in_app);
-        commands.any(|command| keymap::is_changed(command, config, cx))
-    })
-}
-
-fn ask_to_reset_shortcuts(window: &mut Window, cx: &mut App) {
-    let question = Question {
-        title: tr_app(cx, AppText::ResetShortcutsConfirm).into(),
-        description: tr_app(cx, AppText::ResetShortcutsHint).into(),
-        yes: tr_app(cx, AppText::ResetShortcuts),
-        yes_variant: ButtonVariant::Danger,
-    };
-    question.ask(window, cx, |cx| update_config(cx, keymap::reset));
-}
-
 fn page_index(page: SettingsPage) -> SelectIndex {
     SelectIndex {
         page_ix: page.index(),
@@ -1050,15 +1101,13 @@ pub(crate) fn switch_item(
     title: &'static str,
     get: fn(&AppConfig) -> bool,
     set: fn(&mut AppConfig, bool),
-    default: bool,
 ) -> SettingItem {
     SettingItem::new(
         title,
         SettingField::switch(
             move |cx| read_config(cx, get),
             move |value, cx| update_config(cx, |c| set(c, value)),
-        )
-        .default_value(default),
+        ),
     )
 }
 
@@ -1067,7 +1116,7 @@ pub(crate) fn switch_item(
 /// narrow, or that was open while the UI scale was raised.
 pub(crate) const WIDE_FIELD: Axis = Axis::Vertical;
 
-/// A font picker row; resetting the page goes back to the system default.
+/// A font picker row.
 fn font_item(slot: FontSlot, select: &FontSelect, loading: bool, cx: &App) -> SettingItem {
     let (title, hint) = match slot {
         FontSlot::Interface => (AppText::UiFont, AppText::UiFontHint),
@@ -1076,10 +1125,7 @@ fn font_item(slot: FontSlot, select: &FontSelect, loading: bool, cx: &App) -> Se
     let select = select.clone();
     SettingItem::new(
         tr_app(cx, title),
-        SettingField::render(move |_, _, cx| font_field(&select, slot, loading, cx)).on_reset(
-            move |cx| read_config(cx, |c| slot.get(c).is_some()),
-            move |_, cx| update_font(slot, None, cx),
-        ),
+        SettingField::render(move |_, _, cx| font_field(&select, slot, loading, cx)),
     )
     .layout(WIDE_FIELD)
     .description(tr_app(cx, hint))
@@ -1091,7 +1137,6 @@ fn number_item(
     options: NumberFieldOptions,
     get: fn(&AppConfig) -> f64,
     set: fn(&mut AppConfig, f64),
-    default: f64,
 ) -> SettingItem {
     SettingItem::new(
         title,
@@ -1099,8 +1144,7 @@ fn number_item(
             options,
             move |cx| read_config(cx, get),
             move |value, cx| update_config(cx, |c| set(c, value)),
-        )
-        .default_value(default),
+        ),
     )
 }
 
@@ -1165,11 +1209,141 @@ const fn view_mode_value(mode: ViewMode) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use floret_core::config::{HotkeyConfig, ShortcutKeys};
+    use floret_core::model::{NoteColor, Rgb};
     use floret_core::storage::AppDirs;
-    use gpui_kit::{TestAppContext, px};
+    use gpui_kit::{AnyWindowHandle, TestAppContext, VisualTestContext, px};
 
     use super::*;
-    use crate::test_app::{TestApp, bounds, resize};
+    use crate::test_app::{TestApp, bounds, press, resize};
+
+    fn open(app: &TestApp, page: SettingsPage, cx: &mut TestAppContext) -> AnyWindowHandle {
+        cx.update(|cx| open_settings_window_at(page, cx));
+        cx.run_until_parked();
+        let window = app
+            .state
+            .read_with(cx, |state, _| state.windows.settings_window);
+        window.expect("the settings opened")
+    }
+
+    #[gpui_kit::test]
+    fn a_setting_can_be_searched_for(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["note"], cx);
+        let window = open(&app, SettingsPage::General, cx);
+        resize(window, size(px(820.), px(20_000.)), cx);
+        let look_for = |text: &str, cx: &mut TestAppContext| {
+            cx.dispatch_action(window, FocusSearch);
+            VisualTestContext::from_window(window, cx).simulate_keystrokes("secondary-a");
+            VisualTestContext::from_window(window, cx).simulate_input(text);
+            cx.run_until_parked();
+        };
+        let is_shown = |selector, cx: &mut TestAppContext| bounds(window, selector, cx).is_some();
+        // By what it is called, on another page.
+        look_for("link to a note", cx);
+        assert!(is_shown("shortcut-MainLink", cx));
+        assert!(!is_shown("shortcut-MainSearch", cx));
+        // By its key.
+        let key = Command::InApp(ShortcutId::MainSearch);
+        let key = cx.update(|cx| key.keys_in_words(cx).remove(0));
+        look_for(&key.to_lowercase(), cx);
+        assert!(is_shown("shortcut-MainSearch", cx));
+        assert!(!is_shown("shortcut-MainLink", cx));
+        look_for("nothing is called that", cx);
+        assert!(is_shown("settings-no-results", cx));
+
+        // Whoever comes for a page sees it.
+        open(&app, SettingsPage::Shortcuts, cx);
+        assert!(is_shown("shortcut-MainLink", cx) && is_shown("shortcut-MainSearch", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_page_is_only_reset_when_the_user_means_it(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["note"], cx);
+        let window = open(&app, SettingsPage::Tiles, cx);
+        let change = |cx: &mut TestAppContext| {
+            app.state.update(cx, |state, cx| {
+                state.change_config(|config| config.tile_opacity = 0.5, cx);
+            });
+        };
+        let opacity = |cx: &TestAppContext| {
+            app.state
+                .read_with(cx, |state, _| state.config().tile_opacity)
+        };
+        change(cx);
+        for (key, expected) in [
+            ("escape", 0.5),
+            ("enter", AppConfig::default().tile_opacity),
+        ] {
+            window
+                .update(cx, |_, window, cx| {
+                    SettingsPage::Tiles.ask_to_reset(window, cx);
+                })
+                .expect("the window");
+            cx.run_until_parked();
+            assert_eq!(opacity(cx), 0.5);
+            press(window, key, cx);
+            cx.run_until_parked();
+            assert_eq!(opacity(cx), expected, "after {key}");
+        }
+    }
+
+    #[test]
+    fn each_setting_is_reset_with_the_page_it_is_on() {
+        // All of them, so that the compiler reminds of new ones.
+        let mut config = AppConfig {
+            schema_version: AppConfig::default().schema_version,
+            locale: Some(Locale::TraditionalChinese),
+            theme: ThemePreference::Dark,
+            color_theme: ColorTheme::KohakuGems,
+            launch_at_login: true,
+            default_note_color: NoteColor::PRESETS[3],
+            own_colors: vec![Rgb::from_u32(0x01_02_03)],
+            paper_tint: 0.5,
+            hotkeys: HotkeyConfig {
+                new_note: None,
+                toggle_notes: None,
+                toggle_main: Some("CmdOrCtrl+Alt+M".into()),
+            },
+            shortcuts: vec![ShortcutKeys {
+                command: ShortcutId::Bold.name().into(),
+                keys: Vec::new(),
+            }],
+            close_to_tray: false,
+            check_for_updates: false,
+            remember_view_mode: false,
+            default_view_mode: ViewMode::Edit,
+            font_size: 20,
+            tab_indent_size: 4,
+            auto_save: false,
+            auto_save_delay_ms: 1000,
+            tile_render_markdown: false,
+            tile_double_click_to_edit: false,
+            tile_opacity: 0.5,
+            tile_links: false,
+            tile_link_resonance: false,
+            tile_snapping: false,
+            tile_docking: false,
+            board_view: false,
+            render_raw_html: false,
+            keep_line_breaks: false,
+            data_dir_override: Some("notes".into()),
+            ui_scale: 1.5,
+            ui_font_family: Some("Serif".into()),
+            editor_font_family: Some("Mono".into()),
+        };
+        let expected = AppConfig {
+            own_colors: config.own_colors.clone(),
+            data_dir_override: config.data_dir_override.clone(),
+            ..AppConfig::default()
+        };
+        for page in SettingsPage::ALL {
+            let has_settings = !matches!(page, SettingsPage::Integrations | SettingsPage::Storage);
+            assert_eq!(page.is_changed(&config), has_settings, "{page:?}");
+            page.reset(&mut config);
+            assert!(!page.is_changed(&config), "{page:?}");
+        }
+        assert_eq!(config, expected);
+    }
 
     /// The UI scale is set in this very window, which keeps its size while the
     /// controls in it grow.

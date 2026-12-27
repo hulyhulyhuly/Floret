@@ -84,6 +84,22 @@ impl Command {
         }
     }
 
+    /// Its keys in the words of the rows, for a search that asks what a key does.
+    pub fn keys_in_words(self, cx: &App) -> Vec<String> {
+        let in_words = |keystroke: &Keystroke| keystroke_text(keystroke, host_os(cx));
+        match self {
+            Self::Global(_) => {
+                let keys = self.keys(cx);
+                let keystrokes = keys.iter().filter_map(|keys| keystroke_for(keys));
+                keystrokes.map(|keystroke| in_words(&keystroke)).collect()
+            }
+            Self::InApp(id) => {
+                let keys = keys_of(id, cx).iter();
+                keys.map(|key| in_words(&key.keystroke)).collect()
+            }
+        }
+    }
+
     /// What there is to press, one for each of its buttons.
     fn caps(self, cx: &App) -> Vec<Div> {
         match self {
