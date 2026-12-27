@@ -226,7 +226,9 @@ impl TileView {
             vec![Tool::Color, Tool::Edit, Tool::OpenMain]
         };
         tools.extend(self.window_wide_tools(cx));
-        if is_stack {
+        // In a stack, each note has its own. A rolled-up window is too low for the menu of this
+        // one, and leaves the room to the title and to the palette that opens over it.
+        if is_stack || frame.shaded {
             tools.retain(|tool| *tool != Tool::Link);
         }
         let state = self.app.read(cx);
@@ -599,6 +601,18 @@ mod tests {
         let width = NoteGeometry::default().width - 12.;
         let plan = plan(width, 60., false);
         assert!(plan.shows_title && !plan.has_more);
+    }
+
+    #[gpui_kit::test]
+    fn a_rolled_up_tile_has_no_button_that_opens_a_menu(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["note"], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        for is_rolled_up in [false, true, false] {
+            let handle = bounds(window, "link-handle", cx);
+            assert_eq!(handle.is_some(), !is_rolled_up);
+            cx.dispatch_action(window, ToggleTileShade);
+            cx.run_until_parked();
+        }
     }
 
     #[gpui_kit::test]
