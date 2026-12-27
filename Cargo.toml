@@ -68,7 +68,7 @@ clap = { version = "4.6.10", default-features = false, features = [
 # `ksni` replaces the default GTK/libappindicator backend on Linux: GPUI runs no
 # GTK main loop, and ksni needs no libgtk-3/libappindicator system packages.
 # The feature has no effect on Windows or macOS.
-tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
+tray-icon = { version = "0.29.0", default-features = false, features = ["ksni"] }
 global-hotkey = "0.11.0"
 arboard = "3.7.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
