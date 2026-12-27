@@ -128,7 +128,7 @@ pub enum SetupCommand {
     /// Register the MCP server (`floret-cli mcp`) with your AI tools
     ///
     /// Works through the command line of each tool: Claude Code (claude), Codex
-    /// CLI (codex) and Gemini CLI (gemini).
+    /// CLI (codex), Antigravity CLI (agy) and Gemini CLI (gemini).
     #[command(subcommand)]
     Mcp(McpSetup),
 }
@@ -190,6 +190,8 @@ impl ClientArgs {
 pub enum ClientArg {
     ClaudeCode,
     Codex,
+    #[value(alias = "agy")]
+    Antigravity,
     Gemini,
 }
 
@@ -198,6 +200,7 @@ impl From<ClientArg> for AiClient {
         match client {
             ClientArg::ClaudeCode => Self::ClaudeCode,
             ClientArg::Codex => Self::Codex,
+            ClientArg::Antigravity => Self::Antigravity,
             ClientArg::Gemini => Self::Gemini,
         }
     }

@@ -185,7 +185,7 @@ fn setup_mcp(action: McpAction, named: &[AiClient]) -> CliResult<Report> {
         // What did work is told as well.
         return Err(error.with_detail("clients", json["clients"].clone()));
     }
-    Ok(Report::new(json, mcp_text(action, &results)))
+    Ok(Report::new(json, mcp_text(action, named, &results)))
 }
 
 fn client_json(action: McpAction, client: AiClient, result: &CliResult<ClientChange>) -> Value {
@@ -235,13 +235,17 @@ fn combined_error(results: &[ClientResult]) -> Option<CliError> {
     Some(CliError::new(kind, message))
 }
 
-fn mcp_text(action: McpAction, results: &[ClientResult]) -> String {
+fn mcp_text(action: McpAction, named: &[AiClient], results: &[ClientResult]) -> String {
+    let is_missing =
+        |(_, change): &(AiClient, &ClientChange)| change.status == ClientStatus::NotInstalled;
     let changes: Vec<(AiClient, &ClientChange)> = results
         .iter()
         .filter_map(|(client, result)| Some((*client, result.as_ref().ok()?)))
+        .filter(|change| {
+            let (client, _) = change;
+            named.contains(client) || !client.is_superseded() || !is_missing(change)
+        })
         .collect();
-    let is_missing =
-        |(_, change): &(AiClient, &ClientChange)| change.status == ClientStatus::NotInstalled;
     if changes.iter().all(is_missing) {
         let names: Vec<&str> = changes
             .iter()

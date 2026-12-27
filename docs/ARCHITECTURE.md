@@ -326,7 +326,7 @@ implementation.
 
 | Module | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| `ai_clients` | Runs the command line of Claude Code, Codex CLI and Gemini CLI to register `floret-cli mcp` | Same | Same |
+| `ai_clients` | Runs the command line of Claude Code, Codex CLI, Antigravity CLI and Gemini CLI to register `floret-cli mcp` | Same | Same |
 | `autostart` | Value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `~/Library/LaunchAgents/<label>.plist` launchd job | `$XDG_CONFIG_HOME/autostart/<app_id>.desktop` |
 | `command_line` | The folder of `floret-cli` as an entry of the user's `Path` (`HKCU\Environment`), then `WM_SETTINGCHANGE` | A symbolic link in a folder on the `PATH` | Same as macOS |
 | `console` | `AttachConsole(ATTACH_PARENT_PROCESS)` right before CLI output, when the process has no usable stdout (a redirected stderr is kept). A GUI-subsystem release build can then still print `--help` and `--version` to the terminal that launched it. | No-op: the process inherits its terminal | No-op |
@@ -375,8 +375,8 @@ Notes on the less obvious parts:
   files. Removing takes away only an entry or link of this copy, and not a folder that holds other
   programs too.
 - **What `ai_clients` changes.** Nothing by itself: it runs `mcp get`, `mcp list`,
-  `mcp add` and `mcp remove` of Claude Code, Codex CLI and Gemini CLI, because their
-  files belong to them and change their format. The entry is called `floret`,
+  `mcp add` and `mcp remove` of Claude Code, Codex CLI, Antigravity CLI and Gemini CLI,
+  because their files belong to them and change their format. The entry is called `floret`,
   belongs to the user and not to a project, and names the absolute path of this
   `floret-cli`. An entry for another copy is replaced. One with options or
   environment variables of the user's is not (`ForeignRegistration`), as far as the

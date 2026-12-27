@@ -389,10 +389,10 @@ path:
 On macOS and Linux, Floret never edits the files of your shell. If a line is
 missing there, it shows you which one to add.
 
-Floret knows **Claude Code**, **Codex CLI** and **Gemini CLI**, and sets them up
-through their own commands. For any other tool that supports MCP, such as Claude
-Desktop, copy the configuration from *Other Tools* in the settings, or print it
-with `floret-cli setup mcp config`. The [agent guide](docs/AGENT_GUIDE.md) has
+Floret knows **Claude Code**, **Codex CLI**, **Antigravity CLI** and **Gemini CLI**,
+and sets them up through their own commands. For any other tool that supports MCP,
+such as Claude Desktop, copy the configuration from *Other Tools* in the settings, or
+print it with `floret-cli setup mcp config`. The [agent guide](docs/AGENT_GUIDE.md) has
 the details, also on how to give a tool read-only access.
 
 ## Building from source

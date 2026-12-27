@@ -52,14 +52,17 @@ fn command_line_group(integrations: &Integrations, cx: &App) -> SettingGroup {
 }
 
 fn ai_tools_group(integrations: &Integrations, cx: &App) -> SettingGroup {
-    let clients = AiClient::ALL.map(|client| {
-        Row::new(client.id(), integrations.client(client), cx, client_state).item(
-            client.display_name(),
-            move |integrations, action, cx| {
-                integrations.set_up_client(client, action, cx);
-            },
-        )
-    });
+    let clients = AiClient::ALL
+        .into_iter()
+        .filter(|client| is_of_use(*client, integrations.client(*client)))
+        .map(|client| {
+            Row::new(client.id(), integrations.client(client), cx, client_state).item(
+                client.display_name(),
+                move |integrations, action, cx| {
+                    integrations.set_up_client(client, action, cx);
+                },
+            )
+        });
     let others = SettingItem::new(
         tr_app(cx, AppText::OtherAiTools),
         SettingField::render(|_, _, cx| {
@@ -77,6 +80,17 @@ fn ai_tools_group(integrations: &Integrations, cx: &App) -> SettingGroup {
         .description(tr_app(cx, AppText::AiToolsHint))
         .items(clients)
         .item(others)
+}
+
+/// Whether there is a reason to show an AI tool. One that another has replaced is only
+/// shown to those who have it.
+fn is_of_use(client: AiClient, integration: &Integration<ClientStatus>) -> bool {
+    let is_installed = integration.error().is_some()
+        || !matches!(
+            integration.status(),
+            None | Some(ClientStatus::NotInstalled)
+        );
+    is_installed || !client.is_superseded()
 }
 
 /// How an integration is set up, in words, and the button that changes it, if
@@ -413,6 +427,19 @@ mod tests {
             .and_then(|item| item.text())
             .expect("copied");
         assert!(copied.contains("mcpServers") && copied.contains("floret-cli"));
+    }
+
+    #[gpui_kit::test]
+    fn a_tool_that_was_replaced_is_shown_where_it_is_installed(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["note"], cx);
+        let window = open_page(SettingsPage::Integrations, &app, cx);
+        resize(window, size(px(820.), px(3000.)), cx);
+        let is_shown = |cx: &mut TestAppContext| {
+            ["antigravity", "gemini"].map(|client| bounds(window, client, cx).is_some())
+        };
+        assert_eq!(is_shown(cx), [true, false]);
+        set_client(AiClient::Gemini, ClientStatus::Registered, cx);
+        assert_eq!(is_shown(cx), [true, true]);
     }
 
     /// Paths can be long, and a button must not be pushed out by them.

@@ -53,7 +53,7 @@ A server that cannot open the library says why on stderr (as JSON with `--json`)
 
 ## 2. MCP Client Configuration
 
-### Claude Code, Codex CLI and Gemini CLI
+### Claude Code, Codex CLI, Antigravity CLI and Gemini CLI
 
 One command registers the MCP server with all of them that are on your `PATH`:
 
@@ -63,7 +63,7 @@ floret-cli setup mcp add
 
 *Settings → Integrations* in the app does the same for each tool, and so does the Windows installer if you choose the add-on. Start a new session of the tool afterwards.
 
-It runs the `mcp add` command of each tool, never edits their files, and registers the absolute path of this `floret-cli` under the name `floret` for all your projects. Running it again changes nothing, except that it replaces an entry for another copy of `floret-cli`. An entry with options or environment variables of your own (such as `--read-only`) is never replaced: the command fails with `conflict` and says how to remove it. (Gemini CLI does not show the environment variables of an entry, so there only other options are noticed.)
+It runs the `mcp add` command of each tool, never edits their files, and registers the absolute path of this `floret-cli` under the name `floret` for all your projects. Running it again changes nothing, except that it replaces an entry for another copy of `floret-cli`. An entry with options or environment variables of your own (such as `--read-only`) is never replaced: the command fails with `conflict` and says how to remove it. (Antigravity CLI and Gemini CLI do not show the environment variables of an entry, so there only other options are noticed.)
 
 | Command | What it does |
 | --- | --- |
@@ -71,7 +71,7 @@ It runs the `mcp add` command of each tool, never edits their files, and registe
 | `floret-cli setup mcp remove` | Removes the entries that run this `floret-cli` |
 | `floret-cli setup mcp config` | Prints the JSON for any other client, with the right path filled in |
 
-`--client claude-code`, `--client codex` and `--client gemini` limit the first two and `add` to the tools you name. With `--json`, each tool is reported with a `status` of `registered`, `not_registered`, `registered_elsewhere` (`command` says what it runs) or `not_installed`. If a tool fails, the others are still set up, and the error lists the result of each one under `clients`.
+`--client claude-code`, `--client codex`, `--client antigravity` and `--client gemini` limit the first two and `add` to the tools you name. With `--json`, each tool is reported with a `status` of `registered`, `not_registered`, `registered_elsewhere` (`command` says what it runs) or `not_installed`. If a tool fails, the others are still set up, and the error lists the result of each one under `clients`.
 
 No `setup` command opens or creates a note library.
 
@@ -158,7 +158,17 @@ args = ["mcp"]
 # RUST_LOG = "floret=debug"
 ```
 
+### Antigravity CLI by hand
+
+```sh
+agy mcp add floret -- /abs/path/to/floret-cli mcp
+```
+
+It writes to `~/.gemini/config/mcp_config.json`, which has the same form as the JSON of Claude Desktop above.
+
 ### Gemini CLI by hand
+
+Since June 2026, Google serves it only to companies and paid API keys.
 
 ```sh
 gemini mcp add --scope user floret /abs/path/to/floret-cli mcp
