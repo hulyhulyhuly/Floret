@@ -18,6 +18,7 @@ pub mod note_actions;
 pub(crate) mod note_links;
 pub(crate) mod note_text;
 pub mod notepad;
+mod pointer_drag;
 pub mod preview;
 pub(crate) mod question;
 pub mod settings;
@@ -93,7 +94,7 @@ pub(crate) fn open_in_slot_with<V: Render + 'static>(
             }
         };
         cx.update(|cx| {
-            state.update(cx, |state, _| state.windows.finish_open(slot, handle));
+            state.update(cx, |state, cx| state.finish_open_window(slot, handle, cx));
             if let Some(handle) = handle
                 && activate
             {

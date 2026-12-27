@@ -196,7 +196,7 @@ Floret is designed so the desktop GUI, CLI, and MCP server can share one folder 
 **Known limitation:** an editor in the app that holds unsaved text is the last writer: its next save replaces a body change an agent made meanwhile. `if_unmodified_since` only protects against changes saved before the agent's write, not against a later GUI save (see [ARCHITECTURE.md](ARCHITECTURE.md#known-limitations)).
 
 
-- **Cross-process advisory locking (`.floret.lock`)**: Every read, write, atomic read-modify-write (`update_note`, `append_note`, `open_tile`, `close_tile`, `link_notes`, `unlink_notes`), and guarded delete (`delete_note`) acquires `FsNoteStore`'s cross-process advisory lock and checks the `.floret-moved` migration marker. A contended library fails cleanly with `code: "busy"`, `retryable: true` (CLI exit code `5`).
+- **Cross-process advisory locking (`.floret.lock`)**: Every read, write, atomic read-modify-write (`update_note`, `append_note`, `open_tile`, `close_tile`, `group_tiles`, `ungroup_tile`, `link_notes`, `unlink_notes`), and guarded delete (`delete_note`) acquires `FsNoteStore`'s cross-process advisory lock and checks the `.floret-moved` migration marker. A contended library fails cleanly with `code: "busy"`, `retryable: true` (CLI exit code `5`).
 - **Moved libraries**: when the settings chose the data folder, a running MCP server follows the move and retries by itself. With `--data-dir` or `--home` it returns `code: "io"`, `retryable: false` and `moved_to`; restart it (changing the flag if it names the old folder). The CLI resolves the folder on every run, so a move is `busy` (retry), except with `--data-dir`, which is `io` with `moved_to`.
 - **Crash-safe atomic writes**: Every note and metadata write goes to a sibling temp file, is `fsync`ed, and is atomically renamed into place. A reader never sees a half-written file.
 - **Optimistic concurrency (`if_unmodified_since`)**: Every note exposes a full-precision RFC 3339 `updated_at` timestamp. Passing it back as `if_unmodified_since` on `update_note`, `append_note`, `delete_note`, `floret-cli note restore`, or `floret-cli task toggle` causes the operation to fail without writing (`code: "conflict"`, CLI exit code `4`) if the note's content changed since it was read. The error includes the stored `updated_at` so the agent can re-read, merge, and retry.
@@ -231,6 +231,7 @@ Searching (`search_notes`, `list_notes` `search`, `note search`, `note list --se
 | Category listing | Yes (`list_categories`) | Yes (`category list`) |
 | Category create / rename / delete | Auto-created on note save | Native (`category create/rename/delete`) |
 | Desktop tile open / close & layer | Yes (`open_tile`, `close_tile`) | Yes (`tile list`, `tile open`, `tile close`) |
+| Tiles that share a window | Yes (`list_tile_groups`, `group_tiles`, `ungroup_tile`) | Yes (`tile groups`, `tile group`, `tile ungroup`) |
 | Links between notes | Yes (`list_links`, `link_notes`, `unlink_notes`) | Yes (`link list`, `link add`, `link remove`) |
 | Focus note in running app | Yes (`open_note`, reports `app_not_running` offline) | Yes (`note open`) |
 | Live GUI reload notifications | Built-in IPC (disable with `--no-notify`) | Built-in IPC (disable with `--no-notify`) |

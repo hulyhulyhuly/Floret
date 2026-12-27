@@ -51,6 +51,7 @@ Follow these rules on every mutating operation:
 - **Colors**: `yellow`, `green`, `blue`, `pink`, `purple`, `gray`, `orange`, `teal`, `indigo`, `red`, `brown`, `white`, or any other as a code such as `#7c3aed` (quote it in a shell). Users can make colors of their own, so expect codes in results.
 - **Categories**: Pass `""` (empty string) to clear a note's category or filter for uncategorized notes (`--uncategorized` in `floret-cli note list`). Category names are at most 64 characters and cannot contain path separators, `..`, or control characters.
 - **Tile layers**: `normal`, `always-on-top`, `desktop`.
+- **Tiles that share a window**: `group_tiles` / `tile group` puts the tiles of 2 to 16 notes into one window, below each other (`stack`) or behind tabs (`tabs`), and opens those that are closed. The first note is the one whose window it is: its place and layer stay. Without a layout, a window that is shared already keeps its own. Closing a tile takes it out of the window; the last one keeps the window for itself.
 - **Links**: A link starts at one note and leads to another. Its `direction` is seen from the note you ask about: `outgoing`, `incoming`, or `both`. Its `origin` is `stored` (made with `link_notes` / `link add`, next to the text) or `text` (written in the Markdown as `[[Title]]`, `[[Title|other words]]` or `[words](floret://note/<ID>)`). A label is one line of at most 32 characters, for stored links only; adding a link again without a label keeps the label, and `""` removes it. Removing a link leaves one that goes the other way, and one in the text: then `linked_in_text` is `true`, and only an edit of the body removes it. In a body, prefer `floret://note/<ID>`: a title can change, and several notes can have the same one.
 - **Size limit**: Note bodies, titles, and appended text are capped at 16 MiB (`16,777,216` bytes); so is the body that results from an append.
 
@@ -85,6 +86,7 @@ Launch the stdio MCP server with `floret-cli [--home <PATH>] [--data-dir <PATH>]
 | `get_note` | Read full note including Markdown `body` and `updated_at` | `id` (required) |
 | `list_categories` | List all categories with note counts + `uncategorized_count` | *(none)* |
 | `list_links` | List the notes linked with a note, with `direction`, `origin` and `label` | `id` (required) |
+| `list_tile_groups` | List the windows that several tiles share, with `layout`, `layer`, `front` and `notes` | *(none)* |
 
 ### Mutating & Desktop Tools (omitted when started with `--read-only`)
 
@@ -96,6 +98,8 @@ Launch the stdio MCP server with `floret-cli [--home <PATH>] [--data-dir <PATH>]
 | `delete_note` | Move note to OS trash (recoverable) | `id` (required), `if_unmodified_since?` |
 | `open_tile` | Open note as desktop tile, optionally setting window layer | `id` (required), `layer?` |
 | `close_tile` | Close note's desktop tile | `id` (required) |
+| `group_tiles` | Show the tiles of several notes in one window | `ids` (required, the window of the first one is used), `layout?` (`stack` or `tabs`) |
+| `ungroup_tile` | Give a tile a window of its own again | `id` (required) |
 | `link_notes` | Link a note to another one, or change the label of that link | `id` (required), `target_id` (required), `label?` |
 | `unlink_notes` | Remove the stored link from a note to another one | `id` (required), `target_id` (required) |
 | `open_note` | Select note in running Floret app (`app_not_running` if unreachable) | `id` (required) |
@@ -152,6 +156,9 @@ floret-cli --json category delete <NAME>
 floret-cli --json tile list
 floret-cli --json tile open <ID> [--layer normal|always-on-top|desktop]
 floret-cli --json tile close <ID>
+floret-cli --json tile group <ID> <ID>... [--layout stack|tabs]
+floret-cli --json tile ungroup <ID>
+floret-cli --json tile groups
 
 # Links between notes
 floret-cli --json link list <ID>

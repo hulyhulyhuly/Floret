@@ -5,14 +5,15 @@
 //! GPUI moves no windows, so the last two work through [`floret_platform::placement`],
 //! and only on Windows and macOS.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
-use floret_core::model::{NoteGeometry, NoteId, NoteKind};
+use floret_core::model::{NoteGeometry, NoteId};
 use floret_platform::placement::{self, ScreenRect, UserInput};
 use floret_platform::window_ext::{self, RawWindowHandle, WindowCapabilities};
 use gpui_kit::{AnyWindowHandle, App, AsyncWindowContext, Bounds, Pixels, Window, px};
 
-use crate::state::FloretAppGlobal;
+use crate::state::{FloretAppGlobal, TileLayer};
 use crate::views::beside;
 use crate::views::tile::{open_tile_window, restore_tile_window, tile_window_size};
 use crate::views::tile_links::TileLinks;
@@ -34,14 +35,14 @@ pub(super) fn open_tile_beside(id: NoteId, window: &Window, cx: &mut App) {
     if state.read(cx).windows.tile_windows.contains_key(&id) {
         TileLinks::shared(cx).update(cx, |links, cx| links.flash(id, cx));
     } else if let Some(geometry) = place_beside(id, window, cx) {
-        state.update(cx, |state, cx| state.update_note_geometry(id, geometry, cx));
+        state.update(cx, |state, cx| state.update_tile_geometry(id, geometry, cx));
     }
     open_tile_window(id, cx);
 }
 
-/// Where the tile of `id` stands next to the one of `window` without covering others, if
-/// that can be told and tiles can be put there.
-fn place_beside(id: NoteId, window: &Window, cx: &mut App) -> Option<NoteGeometry> {
+/// Where the tile of `id`, in a window of its own, stands next to the one of `window`
+/// without covering others, if that can be told and tiles can be put there.
+pub(super) fn place_beside(id: NoteId, window: &Window, cx: &mut App) -> Option<NoteGeometry> {
     if !WindowCapabilities::current().placement {
         return None;
     }
@@ -51,8 +52,7 @@ fn place_beside(id: NoteId, window: &Window, cx: &mut App) -> Option<NoteGeometr
         let note = state.note(id)?;
         let geometry = note.geometry.sanitized();
         let size = tile_window_size(geometry, note.shaded, state.config().ui_scale);
-        let tiles: Vec<_> = state.windows.tile_windows.values().copied().collect();
-        (geometry, size, tiles)
+        (geometry, size, state.windows.tile_handles())
     };
     // Those on another display do not count. If its scale is another one, too, their bounds
     // only seem to be in the way.
@@ -79,17 +79,23 @@ fn place_beside(id: NoteId, window: &Window, cx: &mut App) -> Option<NoteGeometr
 
 // ----- The windows of tiles ------------------------------------------------
 
-/// The windows of all open tiles but the one of `id`, for what GPUI cannot do.
+/// The windows of all open tiles but the one of `id`, for what GPUI cannot do. Each comes
+/// with the note that is in front in it.
 pub(super) fn other_tiles(id: NoteId, cx: &mut App) -> Vec<(NoteId, RawWindowHandle)> {
     let state = FloretAppGlobal::state(cx).read(cx);
-    let ids: Vec<_> = state.windows.tile_windows.keys().copied().collect();
-    ids.into_iter()
-        .filter(|other| *other != id)
+    let own = state.front_of(id);
+    let open = state.windows.tile_windows.keys().copied();
+    let fronts: Vec<_> = open
+        .filter(|other| state.is_tile_in_front(*other) && *other != own)
+        .collect();
+    fronts
+        .into_iter()
         .filter_map(|other| Some((other, tile_handle(other, cx)?)))
         .collect()
 }
 
-fn tile_handle(id: NoteId, cx: &mut App) -> Option<RawWindowHandle> {
+/// The window that shows the tile of `id`, unless that is the one being updated.
+pub(super) fn tile_handle(id: NoteId, cx: &mut App) -> Option<RawWindowHandle> {
     let state = FloretAppGlobal::state(cx).read(cx);
     let window = *state.windows.tile_windows.get(&id)?;
     let handle = window.update(cx, |_, window, _| window_ext::raw_handle(window));
@@ -104,11 +110,15 @@ pub(super) fn gather_linked_tiles(source: NoteId, window: &mut Window, cx: &mut 
     let state = FloretAppGlobal::state(cx);
     let linked: Vec<_> = {
         let state = state.read(cx);
+        // Each window once, and not the one of `source`, which some may be in.
+        let mut seen = HashSet::from([state.front_of(source)]);
         let linked = state.linked_with(source).iter();
         linked
-            .filter_map(|linked| state.note(linked.id))
+            .map(|linked| state.front_of(linked.id))
+            .filter(|id| seen.insert(*id))
+            .filter_map(|id| Some((id, state.tile_frame(id)?.layer)))
             // Those pinned to the desktop stay behind other windows.
-            .map(|note| (note.id, note.kind != NoteKind::Tile))
+            .map(|(id, layer)| (id, layer != TileLayer::Desktop))
             .collect()
     };
     for (id, _) in &linked {
@@ -194,20 +204,22 @@ pub(super) fn snap_after_drag(id: NoteId, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             let input = drag_ended(cx).await;
-            let is_moved = cx.update(|window, _| {
-                let now = window.bounds();
-                // Another size means that the tile was resized, or dropped where the
-                // system does that. A screen with another scale changes it, too, but
-                // by less than a pixel.
-                let grown = now.size - before.size;
-                let is_same_size = grown.width.abs() < px(1.) && grown.height.abs() < px(1.);
-                now.origin != before.origin && is_same_size
-            });
+            let is_moved = cx.update(|window, _| is_moved(before, window));
             if is_moved.unwrap_or(false) && !input.place_freely {
                 snap(id, cx);
             }
         })
         .detach();
+}
+
+/// Whether `window`, which was at `before`, has been moved since then and not resized.
+pub(super) fn is_moved(before: Bounds<Pixels>, window: &Window) -> bool {
+    let now = window.bounds();
+    // It gets another size also where the system does that when it is let go. A screen
+    // with another scale changes it, too, but by less than a pixel.
+    let grown = now.size - before.size;
+    let is_same_size = grown.width.abs() < px(1.) && grown.height.abs() < px(1.);
+    now.origin != before.origin && is_same_size
 }
 
 /// Waits until the user has let go of the mouse button and it is known where the window

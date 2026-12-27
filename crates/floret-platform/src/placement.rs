@@ -3,8 +3,8 @@
 //! which are of different sizes on screens with different scales.
 //!
 //! Like the functions of [`crate::window_ext`], these must be called on the main
-//! thread, and [`placement`] and [`move_window`] not inside a GPUI update: a window
-//! that is moved is told so at once.
+//! thread, and those that take a window not inside a GPUI update: a window that is
+//! moved, or found under the pointer, is told so at once.
 
 use std::time::Duration;
 
@@ -136,6 +136,55 @@ pub fn user_input() -> UserInput {
     }
 }
 
+/// Where the pointer is, to the right and down in the units of [`ScreenRect`].
+///
+/// Fails with [`crate::PlatformError::Unsupported`] on Linux.
+pub fn pointer() -> Result<(f64, f64)> {
+    #[cfg(target_os = "windows")]
+    {
+        win32::pointer()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        appkit::pointer()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Err(PlatformError::unsupported("asking where the pointer is"))
+    }
+}
+
+/// Which of `windows` is at `point`, if `dragged` were not there: the user holds that one
+/// by the pointer, so it hides what they mean. `None` if anything else is in front there.
+///
+/// Fails with [`crate::PlatformError::Unsupported`] on Linux.
+///
+/// # Safety
+///
+/// As for [`placement`], for all of the windows.
+pub unsafe fn window_behind(
+    dragged: RawWindowHandle,
+    point: (f64, f64),
+    windows: &[RawWindowHandle],
+) -> Result<Option<usize>> {
+    #[cfg(target_os = "windows")]
+    {
+        win32::window_behind(dragged, point, windows)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: forwarded from this function's own contract.
+        unsafe { appkit::window_behind(dragged, point, windows) }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (dragged, point, windows);
+        Err(PlatformError::unsupported(
+            "looking up the window behind another one",
+        ))
+    }
+}
+
 /// Where to put `window`, which was let go close to something, so that it lines up:
 /// with the edges of the `screen`, and with those of the `others` that are its
 /// neighbors, to which it keeps the `gap`. `None` if it can stay.
@@ -235,8 +284,10 @@ mod win32 {
     use std::ptr;
 
     use raw_window_handle::RawWindowHandle;
-    use windows_sys::Win32::Foundation::{HWND, RECT};
-    use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+    };
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
@@ -246,13 +297,19 @@ mod win32 {
         GetAsyncKeyState, VIRTUAL_KEY, VK_LBUTTON, VK_MENU, VK_RBUTTON,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GUI_INMOVESIZE, GUITHREADINFO, GetGUIThreadInfo, GetSystemMetrics, GetWindowRect, HWND_TOP,
-        SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+        GA_ROOT, GUI_INMOVESIZE, GUITHREADINFO, GW_HWNDNEXT, GetAncestor, GetCursorPos,
+        GetGUIThreadInfo, GetSystemMetrics, GetWindow, GetWindowRect, HWND_TOP, IsIconic,
+        IsWindowVisible, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+        WS_EX_TRANSPARENT, WindowFromPoint,
     };
 
     use super::{Placement, ScreenRect, UserInput};
     use crate::Result;
-    use crate::window_ext::win32::hwnd;
+    use crate::window_ext::win32::{hwnd, read_ex_style};
+
+    /// The windows can change places while we go from one to the next, and then that need
+    /// not come to an end. A desktop has a few hundred of them, most of them hidden.
+    const MOST_WINDOWS: usize = 5000;
 
     /// `USER_DEFAULT_SCREEN_DPI`.
     const DPI_AT_FULL_SCALE: f64 = 96.;
@@ -333,6 +390,82 @@ mod win32 {
         info.flags & GUI_INMOVESIZE != 0
     }
 
+    pub(super) fn pointer() -> Result<(f64, f64)> {
+        let mut point = POINT { x: 0, y: 0 };
+        // SAFETY: plain call; `point` outlives it.
+        if unsafe { GetCursorPos(&mut point) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok((f64::from(point.x), f64::from(point.y)))
+    }
+
+    pub(super) fn window_behind(
+        dragged: RawWindowHandle,
+        (x, y): (f64, f64),
+        windows: &[RawWindowHandle],
+    ) -> Result<Option<usize>> {
+        let dragged = hwnd(dragged)?;
+        let windows = windows
+            .iter()
+            .map(|window| hwnd(*window))
+            .collect::<Result<Vec<_>>>()?;
+        let point = POINT {
+            x: x.round() as i32,
+            y: y.round() as i32,
+        };
+        // SAFETY: read-only queries; both return null if there is no window.
+        let in_front = unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) };
+        let hit = if in_front == dragged {
+            next_behind(dragged, point)
+        } else {
+            in_front
+        };
+        Ok(windows.iter().position(|window| *window == hit))
+    }
+
+    /// The window at `point` that `window` hides there, or null.
+    pub(super) fn next_behind(window: HWND, point: POINT) -> HWND {
+        let mut current = window;
+        for _ in 0..MOST_WINDOWS {
+            // SAFETY: read-only query; it returns null after the last window.
+            current = unsafe { GetWindow(current, GW_HWNDNEXT) };
+            if current.is_null() || can_be_hit(current, point) {
+                return current;
+            }
+        }
+        ptr::null_mut()
+    }
+
+    /// Whether the user sees `window` at `point`, and a click there would reach it.
+    fn can_be_hit(window: HWND, point: POINT) -> bool {
+        // SAFETY: read-only queries; a window that is gone is neither.
+        let is_shown = unsafe { IsWindowVisible(window) != 0 && IsIconic(window) == 0 };
+        let is_there = visible_rect(window).is_ok_and(|rect| {
+            (rect.left..rect.right).contains(&point.x) && (rect.top..rect.bottom).contains(&point.y)
+        });
+        // Overlays of other programs can cover the whole screen and let everything through.
+        is_shown
+            && is_there
+            && !is_cloaked(window)
+            && read_ex_style(window).is_ok_and(|style| style & WS_EX_TRANSPARENT == 0)
+    }
+
+    /// Whether Windows keeps `window` from being seen, because it is on another virtual
+    /// desktop, for example.
+    fn is_cloaked(window: HWND) -> bool {
+        let mut reason = 0_u32;
+        // SAFETY: the attribute is a DWORD, and `reason` outlives the call.
+        let result = unsafe {
+            DwmGetWindowAttribute(
+                window,
+                DWMWA_CLOAKED as u32,
+                ptr::from_mut(&mut reason).cast(),
+                size_of::<u32>() as u32,
+            )
+        };
+        result >= 0 && reason != 0
+    }
+
     pub(super) fn placement(handle: RawWindowHandle) -> Result<Placement> {
         let hwnd = hwnd(handle)?;
         let mut monitor = MONITORINFO {
@@ -384,7 +517,7 @@ mod win32 {
 #[cfg(target_os = "macos")]
 mod appkit {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSScreen};
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSScreen, NSWindow};
     use objc2_foundation::{NSPoint, NSRect};
     use raw_window_handle::RawWindowHandle;
 
@@ -411,6 +544,43 @@ mod appkit {
 
     fn no_screen() -> PlatformError {
         PlatformError::InvalidWindowHandle("the window is on no screen")
+    }
+
+    pub(super) fn pointer() -> Result<(f64, f64)> {
+        let height = first_screen_height(main_thread()?)?;
+        let pointer = NSEvent::mouseLocation();
+        Ok((pointer.x, height - pointer.y))
+    }
+
+    /// # Safety
+    ///
+    /// For AppKit handles, `ns_view` must point to a live `NSView`.
+    pub(super) unsafe fn window_behind(
+        dragged: RawWindowHandle,
+        (x, y): (f64, f64),
+        windows: &[RawWindowHandle],
+    ) -> Result<Option<usize>> {
+        let main_thread = main_thread()?;
+        // SAFETY: forwarded from this function's own contract.
+        let dragged = unsafe { window_of(dragged, main_thread) }?.windowNumber();
+        let point = NSPoint::new(x, first_screen_height(main_thread)? - y);
+        // The window in front there, or the one in front of all below the given one.
+        let hit_below = |above| {
+            NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, above, main_thread)
+        };
+        let in_front = hit_below(0);
+        let hit = if in_front == dragged {
+            hit_below(dragged)
+        } else {
+            in_front
+        };
+        for (index, window) in windows.iter().enumerate() {
+            // SAFETY: as above.
+            if unsafe { window_of(*window, main_thread) }?.windowNumber() == hit {
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
     }
 
     fn from_top(rect: NSRect, first_screen_height: f64) -> ScreenRect {
@@ -609,51 +779,111 @@ mod tests {
     fn linux_offers_nothing_of_this() {
         let handle = RawWindowHandle::Xlib(raw_window_handle::XlibWindowHandle::new(1));
         // SAFETY: the Linux path never uses the handle.
-        let (place, moved) = unsafe { (placement(handle), move_window(handle, (0., 0.), false)) };
+        let (place, moved, behind) = unsafe {
+            (
+                placement(handle),
+                move_window(handle, (0., 0.), false),
+                window_behind(handle, (0., 0.), &[handle]),
+            )
+        };
         assert!(matches!(place, Err(PlatformError::Unsupported { .. })));
         assert!(matches!(moved, Err(PlatformError::Unsupported { .. })));
+        assert!(matches!(behind, Err(PlatformError::Unsupported { .. })));
+        assert!(matches!(pointer(), Err(PlatformError::Unsupported { .. })));
+    }
+
+    /// A window of a system class that belongs to this thread, and is hidden at first.
+    #[cfg(target_os = "windows")]
+    struct TestWindow(windows_sys::Win32::Foundation::HWND);
+
+    #[cfg(target_os = "windows")]
+    impl TestWindow {
+        fn new(left: i32, top: i32, width: i32, height: i32) -> Self {
+            use std::ptr;
+
+            use windows_sys::Win32::UI::HiDpi::{
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+            };
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, WS_EX_TOOLWINDOW, WS_POPUP,
+            };
+
+            // Like the app. Otherwise Windows converts some coordinates and not others.
+            // SAFETY: only changes what this thread is told, which ends with the test.
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+            let class = crate::win32::to_wide("STATIC");
+            // SAFETY: plain call; the string outlives it. Dropping `self` destroys the window.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    class.as_ptr(),
+                    ptr::null(),
+                    WS_POPUP,
+                    left,
+                    top,
+                    width,
+                    height,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null(), "a window");
+            Self(hwnd)
+        }
+
+        fn show(&self, is_shown: bool) {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNA, ShowWindow};
+
+            // SAFETY: plain call on a live window; what it was before does not matter.
+            unsafe { ShowWindow(self.0, if is_shown { SW_SHOWNA } else { SW_HIDE }) };
+        }
+
+        fn handle(&self) -> RawWindowHandle {
+            let hwnd = std::num::NonZeroIsize::new(self.0 as isize).expect("a window");
+            RawWindowHandle::Win32(raw_window_handle::Win32WindowHandle::new(hwnd))
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    impl Drop for TestWindow {
+        fn drop(&mut self) {
+            // SAFETY: created by `new` on this thread, and not used any more.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn what_a_window_hides_is_the_next_one_that_is_shown() {
+        use windows_sys::Win32::Foundation::POINT;
+
+        // Far off every screen, so that nobody sees them. The last one is in front.
+        const LEFT: i32 = -30_000;
+        let [back, middle, front] = [(0, 300), (0, 100), (50, 300)].map(|(left, width)| {
+            let window = TestWindow::new(LEFT + left, 40, width, 200);
+            window.show(true);
+            window
+        });
+        let behind_front = |x: i32, y: i32| win32::next_behind(front.0, POINT { x: LEFT + x, y });
+        assert_eq!(behind_front(60, 50), middle.0);
+        assert_eq!(
+            behind_front(150, 50),
+            back.0,
+            "beside the one in the middle"
+        );
+        assert!(behind_front(60, 5000).is_null());
+        middle.show(false);
+        assert_eq!(behind_front(60, 50), back.0);
     }
 
     #[cfg(target_os = "windows")]
     #[test]
     fn a_window_is_where_it_was_moved_to() {
-        use std::num::NonZeroIsize;
-        use std::ptr;
-
-        use raw_window_handle::Win32WindowHandle;
-        use windows_sys::Win32::UI::HiDpi::{
-            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
-        };
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, WS_POPUP,
-        };
-
-        // Like the app. Otherwise Windows converts some coordinates and not others.
-        // SAFETY: only changes what this thread is told, which ends with the test.
-        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        let class = crate::win32::to_wide("STATIC");
-        // SAFETY: creates a hidden window of a system class, which belongs to this
-        // thread and is destroyed below.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                ptr::null(),
-                WS_POPUP,
-                10,
-                20,
-                300,
-                200,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null(),
-            )
-        };
-        let handle = RawWindowHandle::Win32(Win32WindowHandle::new(
-            NonZeroIsize::new(hwnd as isize).expect("a window"),
-        ));
-        // SAFETY: the window lives until it is destroyed below.
+        let window = TestWindow::new(10, 20, 300, 200);
+        let handle = window.handle();
+        // SAFETY: the window lives until the end of the test.
         let (before, moved, after) = unsafe {
             (
                 placement(handle),
@@ -661,8 +891,6 @@ mod tests {
                 placement(handle),
             )
         };
-        // SAFETY: as above; nothing uses the handle afterwards.
-        unsafe { DestroyWindow(hwnd) };
         let (before, after) = (before.expect("place"), after.expect("place"));
         moved.expect("moved");
         assert_eq!(before.window, rect(10., 20., 300., 200.));

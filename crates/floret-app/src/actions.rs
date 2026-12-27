@@ -104,6 +104,22 @@ gpui_kit::actions!(
         OpenCommandPalette,
         /// Choose a note to link the window's note to, or to take the link back.
         LinkToNote,
+        /// Choose a note whose tile is to share the window.
+        JoinTile,
+        /// Give the tile in front a window of its own again.
+        DetachTile,
+        /// Show the tiles in the window below each other, or behind tabs.
+        ToggleTileLayout,
+        /// Turn to the next tile in the window.
+        ShowNextTile,
+        /// Turn to the previous tile in the window.
+        ShowPreviousTile,
+        /// Let the tile in front change places with the one before it.
+        MoveTileBackward,
+        /// Let the tile in front change places with the one after it.
+        MoveTileForward,
+        /// Close the window and all tiles in it.
+        CloseAllTiles,
     ]
 );
 
@@ -369,6 +385,14 @@ shortcut_table! {
     TileColor => Shortcut::new(Scope::Tile, Local(AppText::NoteColorSeries), COLOR_KEYS, set_color).series(),
     TileDelete => Shortcut::new(Scope::Tile, Core(TextKey::DeleteNote), &["secondary-shift-backspace"], unit::<DeleteActiveNote>),
     TileClose => Shortcut::new(Scope::Tile, Core(TextKey::CloseTile), &["secondary-w"], unit::<CloseWindow>),
+    TileJoin => Shortcut::new(Scope::Tile, Local(AppText::JoinTile), &["secondary-shift-a"], unit::<JoinTile>),
+    TileDetach => Shortcut::new(Scope::Tile, Local(AppText::DetachTile), &["secondary-shift-u"], unit::<DetachTile>),
+    TileLayout => Shortcut::new(Scope::Tile, Local(AppText::ToggleTileLayout), &["secondary-shift-g"], unit::<ToggleTileLayout>),
+    TileNext => Shortcut::new(Scope::Tile, Local(AppText::NextTile), &["ctrl-tab"], unit::<ShowNextTile>),
+    TilePrevious => Shortcut::new(Scope::Tile, Local(AppText::PreviousTile), &["ctrl-shift-tab"], unit::<ShowPreviousTile>),
+    TileMoveBackward => Shortcut::new(Scope::Tile, Local(AppText::MoveTileBackward), &["ctrl-shift-pageup"], unit::<MoveTileBackward>),
+    TileMoveForward => Shortcut::new(Scope::Tile, Local(AppText::MoveTileForward), &["ctrl-shift-pagedown"], unit::<MoveTileForward>),
+    TileCloseAll => Shortcut::new(Scope::Tile, Local(AppText::CloseAllTiles), &["secondary-shift-w"], unit::<CloseAllTiles>),
 
     // Quick notes.
     QuickNoteClose => Shortcut::new(Scope::QuickNote, Local(AppText::SaveAndClose), &["secondary-enter", "secondary-w", "escape"], unit::<CloseWindow>),

@@ -24,7 +24,7 @@ use gpui_kit::component::{ElementExt as _, Selectable as _, Sizable as _, h_flex
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, App, Bounds, ClickEvent, Context, HoverListenerMode, InteractiveElement as _,
-    KeyDownEvent, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels,
+    KeyDownEvent, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, point, px,
 };
 
@@ -285,7 +285,9 @@ pub(crate) fn color_orb(
     window: &mut Window,
     cx: &mut App,
 ) -> Popup {
-    let orb = window.use_keyed_state("color-orb", cx, ColorOrb::new);
+    // Several tiles can share a window, and each has its own.
+    let key = SharedString::from(format!("color-orb-{target:?}"));
+    let orb = window.use_keyed_state(key, cx, ColorOrb::new);
     let in_window = window.is_window_hovered();
     orb.update(cx, |orb, cx| orb.on_draw(in_window, cx));
     let rem = window.rem_size();

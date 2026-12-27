@@ -180,7 +180,8 @@ impl From<CoreError> for CliError {
             | CoreError::PathTraversal(_)
             | CoreError::UnsupportedImportFile(_)
             | CoreError::TooLarge { .. }
-            | CoreError::InvalidLink(_) => ErrorKind::InvalidInput,
+            | CoreError::InvalidLink(_)
+            | CoreError::InvalidGroup(_) => ErrorKind::InvalidInput,
             CoreError::DataDirBusy
             | CoreError::DataDirLocked(_)
             | CoreError::DataDirMoved { .. } => ErrorKind::Busy,

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use floret_core::config::{AppConfig, ZoomStep, ui_scale_percent};
+use floret_core::groups::{GroupId, GroupLayout, Side, TileGroup};
 use floret_core::i18n::{Locale, TextKey};
 use floret_core::links::{FoundNote, LinkDirection, LinkTarget, LinkedNote};
 use floret_core::model::{CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, ViewMode};
@@ -41,6 +42,8 @@ const DELETED: DeleteMode = if cfg!(test) {
 
 /// How long to wait before writing changes the store refused once more.
 pub const SAVE_RETRY_DELAY: Duration = Duration::from_secs(5);
+/// Which tile is in front is stored this long after the user has turned to it.
+const FRONT_SAVE_DELAY: Duration = Duration::from_millis(600);
 
 /// Something views may want to react to beyond a re-render.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,6 +134,7 @@ impl RegisteredWindow for AnyWindowHandle {
 /// is ignored instead of opening a duplicate.
 pub struct WindowRegistry<H = AnyWindowHandle> {
     pub main_window: Option<H>,
+    /// The window that shows the tile of each note. Notes in a group have the same one.
     pub tile_windows: HashMap<NoteId, H>,
     pub quick_note_windows: Vec<H>,
     pub settings_window: Option<H>,
@@ -193,7 +197,7 @@ impl<H: RegisteredWindow> WindowRegistry<H> {
 
     /// Drops a closed window; returns the slot it occupied, or `None` for a
     /// window it no longer tracks (e.g. a tile already handed to
-    /// [`Self::take_tile`] for closing).
+    /// [`Self::take_tiles`] for closing).
     pub fn forget(&mut self, id: WindowId) -> Option<WindowSlot> {
         fn take_if<H: RegisteredWindow>(slot: &mut Option<H>, id: WindowId) -> bool {
             if slot.is_some_and(|handle| handle.id() == id) {
@@ -220,7 +224,7 @@ impl<H: RegisteredWindow> WindowRegistry<H> {
             .iter()
             .find_map(|(note_id, handle)| (handle.id() == id).then_some(*note_id))
         {
-            self.tile_windows.remove(&note_id);
+            self.tile_windows.retain(|_, handle| handle.id() != id);
             return Some(WindowSlot::Tile(note_id));
         }
         let before = self.quick_note_windows.len();
@@ -228,19 +232,34 @@ impl<H: RegisteredWindow> WindowRegistry<H> {
         (self.quick_note_windows.len() != before).then_some(WindowSlot::QuickNote)
     }
 
-    /// Stops tracking the tile of `note_id` and returns its window for the
-    /// caller to close, so the slot is free at once (a new tile for the note
-    /// may open before the old window is gone).
-    pub fn take_tile(&mut self, note_id: NoteId) -> Option<H> {
-        self.tile_windows.remove(&note_id)
+    /// Every window that shows tiles, once.
+    pub fn tile_handles(&self) -> Vec<H> {
+        let mut seen = HashSet::new();
+        let handles = self.tile_windows.values().copied();
+        handles.filter(|handle| seen.insert(handle.id())).collect()
     }
 
-    /// [`Self::take_tile`] for every tile.
+    /// A note whose tile is in the window `id`: `usual`, if possible. A window that is
+    /// still opening or already closing has none; it shows what it is used to. `None` if
+    /// that is in another window now, and nothing in this one.
+    pub fn tile_in(&self, id: WindowId, usual: NoteId) -> Option<NoteId> {
+        let window_of = |note: &NoteId| self.tile_windows.get(note).map(H::id);
+        if window_of(&usual) == Some(id) {
+            return Some(usual);
+        }
+        let mut notes = self.tile_windows.keys().copied();
+        notes
+            .find(|note| window_of(note) == Some(id))
+            .or_else(|| window_of(&usual).is_none().then_some(usual))
+    }
+
+    /// Stops tracking the windows of all tiles and returns them for the caller to close,
+    /// so the slots are free at once (new tiles for the notes may open before the old
+    /// windows are gone).
     pub fn take_tiles(&mut self) -> Vec<H> {
-        self.tile_windows
-            .drain()
-            .map(|(_, handle)| handle)
-            .collect()
+        let handles = self.tile_handles();
+        self.tile_windows.clear();
+        handles
     }
 
     pub fn is_empty(&self) -> bool {
@@ -251,6 +270,82 @@ impl<H: RegisteredWindow> WindowRegistry<H> {
             && self.tile_windows.is_empty()
             && self.quick_note_windows.is_empty()
             && self.opening.is_empty()
+    }
+}
+
+/// Which windows show which tiles after notes have joined or left them.
+#[derive(Debug, PartialEq)]
+struct WindowPlan<H> {
+    /// The window of every note that has one now.
+    shown: HashMap<NoteId, H>,
+    /// Windows with nothing left to show.
+    close: Vec<H>,
+    /// A note of every tile that needs a new window.
+    open: Vec<NoteId>,
+}
+
+impl<H: RegisteredWindow> WindowPlan<H> {
+    /// `shown` are the windows of the notes until now. `members` tells which notes belong
+    /// into the window of one, itself included; none if its tile is closed. A window
+    /// stays with a note that `stays` where it is, or else with most of its notes.
+    fn new<'a>(
+        shown: &HashMap<NoteId, H>,
+        members: impl Fn(NoteId) -> &'a [NoteId],
+        stays: impl Fn(NoteId) -> bool,
+    ) -> Self {
+        // Sorted, so the outcome does not depend on the order in the map.
+        let mut notes: Vec<_> = shown.keys().copied().collect();
+        notes.sort();
+        let mut tiles: Vec<&[NoteId]> = Vec::new();
+        for note in &notes {
+            let members = members(*note);
+            if !members.is_empty() && !tiles.contains(&members) {
+                tiles.push(members);
+            }
+        }
+
+        // What speaks for each window that a tile could keep.
+        let mut claims = Vec::new();
+        for (index, tile) in tiles.iter().enumerate() {
+            for window in tile.iter().filter_map(|note| shown.get(note)) {
+                let its_notes = tile.iter().filter(|note| {
+                    let its_window = shown.get(note);
+                    its_window.is_some_and(|its_window| its_window.id() == window.id())
+                });
+                let count = its_notes.clone().count();
+                let any_stays = its_notes.into_iter().any(|note| stays(*note));
+                claims.push((any_stays, count, index, *window));
+            }
+        }
+        // Stable, so the first note decides if nothing else does.
+        claims.sort_by_key(|(stays, count, ..)| std::cmp::Reverse((*stays, *count)));
+
+        let mut kept: Vec<Option<H>> = vec![None; tiles.len()];
+        for (_, _, index, window) in claims {
+            let is_taken = kept.iter().flatten().any(|other| other.id() == window.id());
+            if kept[index].is_none() && !is_taken {
+                kept[index] = Some(window);
+            }
+        }
+
+        let mut plan = Self {
+            shown: HashMap::new(),
+            close: Vec::new(),
+            open: Vec::new(),
+        };
+        for (tile, window) in tiles.iter().zip(&kept) {
+            match window {
+                Some(window) => plan.shown.extend(tile.iter().map(|note| (*note, *window))),
+                None => plan.open.push(tile[0]),
+            }
+        }
+        for window in notes.iter().map(|note| shown[note]) {
+            let mut others = plan.shown.values().chain(&plan.close);
+            if others.all(|other| other.id() != window.id()) {
+                plan.close.push(window);
+            }
+        }
+        plan
     }
 }
 
@@ -269,10 +364,10 @@ pub enum TileLayer {
 }
 
 impl TileLayer {
-    pub fn of(note: &Note) -> Self {
-        if note.kind == NoteKind::Tile {
+    fn of(kind: NoteKind, always_on_top: bool) -> Self {
+        if kind == NoteKind::Tile {
             Self::Desktop
-        } else if note.always_on_top {
+        } else if always_on_top {
             Self::AlwaysOnTop
         } else {
             Self::Normal
@@ -318,6 +413,44 @@ impl TileLayer {
     }
 }
 
+/// What the window of a tile shows: one note, or several that share it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileUnit {
+    Note(NoteId),
+    Group(GroupId),
+}
+
+/// The window of a tile as it is stored, with the note or the group in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TileFrame {
+    pub unit: TileUnit,
+    /// While it is not rolled up.
+    pub geometry: NoteGeometry,
+    pub layer: TileLayer,
+    /// Rolled up to its header bar.
+    pub shaded: bool,
+}
+
+impl TileFrame {
+    fn of_note(note: &Note) -> Self {
+        Self {
+            unit: TileUnit::Note(note.id),
+            geometry: note.geometry,
+            layer: TileLayer::of(note.kind, note.always_on_top),
+            shaded: note.shaded,
+        }
+    }
+
+    fn of_group(group: &TileGroup) -> Self {
+        Self {
+            unit: TileUnit::Group(group.id),
+            geometry: group.geometry,
+            layer: TileLayer::of(group.kind, group.always_on_top),
+            shaded: group.shaded,
+        }
+    }
+}
+
 /// Notes, configuration and UI selection shared by every window.
 pub struct AppState {
     dirs: AppDirs,
@@ -339,6 +472,7 @@ pub struct AppState {
     migration_hold: Option<WriterHold>,
     /// Writes the library's pending changes once the store takes them.
     pending_retry: Option<Task<()>>,
+    front_save: Option<Task<()>>,
     /// Messages from the start (e.g. about a damaged settings file), and
     /// whether they are errors, for the main window to show once it exists.
     startup_notices: Vec<(SharedString, bool)>,
@@ -364,6 +498,7 @@ impl AppState {
             migration: None,
             migration_hold: None,
             pending_retry: None,
+            front_save: None,
             startup_notices: Vec::new(),
             windows: WindowRegistry::default(),
         };
@@ -426,6 +561,34 @@ impl AppState {
     /// The note that a link in the text of `source` leads to.
     pub fn find_linked(&self, target: &LinkTarget, source: NoteId) -> FoundNote {
         self.library.find_linked(target, source)
+    }
+
+    /// The window that the tile of `id` shares with others, if it does.
+    pub fn tile_group(&self, id: NoteId) -> Option<&TileGroup> {
+        self.library.tile_group(id)
+    }
+
+    /// All notes in the window of the tile of `id`, in their order.
+    pub fn tile_members(&self, id: NoteId) -> &[NoteId] {
+        self.library.tile_members(id)
+    }
+
+    /// The note that is in front in the window of the tile of `id`.
+    pub fn front_of(&self, id: NoteId) -> NoteId {
+        self.library.front_of(id)
+    }
+
+    /// The window of the tile of `id`, whether it is open or not.
+    pub fn tile_frame(&self, id: NoteId) -> Option<TileFrame> {
+        match self.tile_group(id) {
+            Some(group) => Some(TileFrame::of_group(group)),
+            None => self.note(id).map(TileFrame::of_note),
+        }
+    }
+
+    /// Whether the user sees the tile of `id`: it is open, and in front in its window.
+    pub fn is_tile_in_front(&self, id: NoteId) -> bool {
+        self.windows.tile_windows.contains_key(&id) && self.front_of(id) == id
     }
 
     /// Changes whenever [`Self::find_linked`] may answer something else than before.
@@ -636,23 +799,97 @@ impl AppState {
         self.apply(result, cx);
     }
 
-    /// Records whether the note shows as a tile (so tiles reopen at launch).
-    /// A tile closing after its note was deleted is not an error.
-    pub fn set_note_tile_open(&mut self, id: NoteId, open: bool, cx: &mut Context<Self>) {
-        if self.note(id).is_none() {
-            return;
+    /// Records that the note shows as a tile (so tiles reopen at launch).
+    pub fn mark_tile_open(&mut self, id: NoteId, cx: &mut Context<Self>) {
+        let result = self.library.open_tile(id);
+        self.apply_or_retry(result, cx);
+    }
+
+    /// Closes the tiles of `ids` for good: they do not reopen at launch. Others stay in
+    /// the windows they were in, and those with nothing left to show close. A tile
+    /// closing after its note was deleted is not an error.
+    pub fn close_tiles(&mut self, ids: &[NoteId], cx: &mut Context<Self>) {
+        let ids: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.note(*id).is_some())
+            .collect();
+        let places = self.window_places();
+        let result = self.library.close_tiles(&ids);
+        self.arrange_windows(&places, &ids, cx);
+        self.apply_or_retry(result, cx);
+        // Also if that could not be saved.
+        cx.notify();
+    }
+
+    /// Puts the tiles of `guests` into the window of `host`, next to that one, and
+    /// `front` in front. Without a `layout`, a new group is a stack, and one that is there
+    /// keeps its own. Returns whether that worked.
+    pub fn join_tiles(
+        &mut self,
+        host: NoteId,
+        guests: &[NoteId],
+        layout: Option<GroupLayout>,
+        side: Side,
+        front: NoteId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let places = self.window_places();
+        let result = self.library.join_tiles(host, guests, layout, side);
+        if self.report(result, cx).is_none() {
+            return false;
         }
-        match self.library.set_tile_open(id, open) {
-            // Kept by the library; nothing the user has to act on.
-            Err(CoreError::DataDirBusy | CoreError::DataDirLocked(_)) => {
-                self.schedule_pending_save(cx);
-            }
-            result => self.apply(result, cx),
+        self.bring_tile_to_front(front, cx);
+        self.arrange_windows(&places, &[], cx);
+        self.notes_changed(cx);
+        true
+    }
+
+    /// Gives the tile of `id` a window of its own again, at `place` or else about where it
+    /// was before.
+    pub fn detach_tile(&mut self, id: NoteId, place: Option<NoteGeometry>, cx: &mut Context<Self>) {
+        let places = self.window_places();
+        let result = self.library.detach_tile(id, place);
+        if self.report(result, cx) == Some(true) {
+            self.arrange_windows(&places, &[], cx);
+            self.notes_changed(cx);
         }
     }
 
-    /// Rolls a note's desktop tile up to its header bar, or expands it again.
-    pub fn set_note_shaded(&mut self, id: NoteId, shaded: bool, cx: &mut Context<Self>) {
+    /// Changes the window that the tile of `id` shares with others, if it does: how they
+    /// share it, their order, and which are collapsed.
+    pub fn update_tile_group(
+        &mut self,
+        id: NoteId,
+        change: impl Fn(&mut TileGroup),
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.library.update_group(id, change);
+        self.apply(result, cx);
+    }
+
+    /// Shows the tile of `id` in front in the window it shares with others. That is
+    /// stored once the user has come to rest there.
+    pub fn bring_tile_to_front(&mut self, id: NoteId, cx: &mut Context<Self>) {
+        if self.library.bring_to_front(id) {
+            self.front_save = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(FRONT_SAVE_DELAY).await;
+                this.update(cx, |state, _| state.save_tile_fronts()).ok();
+            }));
+            cx.notify();
+        }
+    }
+
+    /// Stores which tiles are in front, unless that is not possible right now.
+    pub fn save_tile_fronts(&mut self) {
+        self.front_save = None;
+        if let Err(error) = self.library.save_fronts() {
+            tracing::debug!(%error, "did not save which tiles are in front");
+        }
+    }
+
+    /// Rolls the window of the note's tile up to its header bar, or expands it again.
+    pub fn set_tile_shaded(&mut self, id: NoteId, shaded: bool, cx: &mut Context<Self>) {
         if self.note(id).is_none() {
             return;
         }
@@ -660,12 +897,66 @@ impl AppState {
         self.apply(result, cx);
     }
 
-    /// Moves the note's tile to `layer` (floating above other windows,
+    /// Moves the window of the note's tile to `layer` (floating above other windows,
     /// pinned to the desktop, or normal); see [`TileLayer`].
-    pub fn set_note_layer(&mut self, id: NoteId, layer: TileLayer, cx: &mut Context<Self>) {
+    pub fn set_tile_layer(&mut self, id: NoteId, layer: TileLayer, cx: &mut Context<Self>) {
         let (kind, on_top) = layer.note_fields();
         let result = self.library.set_layer(id, kind, on_top);
         self.apply(result, cx);
+    }
+
+    /// Where the window of each tile that is open stands according to the library.
+    fn window_places(&self) -> HashMap<NoteId, (f32, f32)> {
+        let open = self.windows.tile_windows.keys();
+        open.filter_map(|id| Some((*id, self.window_place(*id)?)))
+            .collect()
+    }
+
+    fn window_place(&self, id: NoteId) -> Option<(f32, f32)> {
+        let geometry = self.tile_frame(id)?.geometry;
+        Some((geometry.x, geometry.y))
+    }
+
+    /// Lets every window show the tiles that belong into it, after the library has
+    /// changed. `places` are the [`Self::window_places`] from before that, and `closed` the
+    /// tiles to show no longer.
+    fn arrange_windows(
+        &mut self,
+        places: &HashMap<NoteId, (f32, f32)>,
+        closed: &[NoteId],
+        cx: &mut Context<Self>,
+    ) {
+        let plan = WindowPlan::new(
+            &self.windows.tile_windows,
+            |id| {
+                if closed.contains(&id) {
+                    &[]
+                } else {
+                    self.tile_members(id)
+                }
+            },
+            |id| self.window_place(id).as_ref() == places.get(&id),
+        );
+        self.windows.tile_windows = plan.shown;
+        close_windows_after_update(plan.close, cx);
+        for id in plan.open {
+            cx.emit(AppEvent::RequestOpenTile(self.front_of(id)));
+        }
+    }
+
+    /// Records the window that has opened in `slot` (`None` if that failed). That of a
+    /// tile shows the others in its group as well, unless they have another one already.
+    pub fn finish_open_window(
+        &mut self,
+        slot: WindowSlot,
+        handle: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        self.windows.finish_open(slot, handle);
+        if matches!(slot, WindowSlot::Tile(_)) {
+            self.arrange_windows(&self.window_places(), &[], cx);
+            cx.notify();
+        }
     }
 
     /// Links `source` to `target`, or takes that link back.
@@ -715,10 +1006,10 @@ impl AppState {
         linked.any(|linked| linked.id == target && linked.direction != LinkDirection::Incoming)
     }
 
-    /// Stores a tile's window bounds. Geometry is not shown anywhere, so
-    /// observers are not woken for it. While the data folder moves it is
+    /// Stores the bounds of the window of the note's tile. Geometry is not shown
+    /// anywhere, so observers are not woken for it. While the data folder moves it is
     /// skipped without a toast: the next move or close of the tile saves it.
-    pub fn update_note_geometry(
+    pub fn update_tile_geometry(
         &mut self,
         id: NoteId,
         geometry: NoteGeometry,
@@ -785,11 +1076,12 @@ impl AppState {
     /// Moves a note to the OS trash and closes its tile.
     pub fn delete_note(&mut self, id: NoteId, cx: &mut Context<Self>) -> bool {
         let next = self.neighbor_of(id);
+        let places = self.window_places();
         if let Err(error) = self.library.delete_note(id, DELETED) {
             self.toast_error(AppText::DeleteFailed, &error, cx);
             return false;
         }
-        close_windows_after_update(self.windows.take_tile(id).into_iter().collect(), cx);
+        self.arrange_windows(&places, &[], cx);
         if self.active_note_id == Some(id) {
             self.set_active_note(next, cx);
         }
@@ -804,9 +1096,10 @@ impl AppState {
         if self.note(id).is_none() {
             return;
         }
+        let places = self.window_places();
         let result = self.library.delete_note_if_blank(id);
         if matches!(result, Ok(true)) {
-            close_windows_after_update(self.windows.take_tile(id).into_iter().collect(), cx);
+            self.arrange_windows(&places, &[], cx);
         }
         self.apply(result, cx);
     }
@@ -1142,6 +1435,7 @@ impl AppState {
     /// makes the last attempt to write text that closed editors left behind.
     pub fn prepare_to_quit(&mut self) {
         self.abandon_migration();
+        self.save_tile_fronts();
         self.library.save_pending();
         if self.library.has_pending() {
             tracing::error!("quitting with changes that could not be saved");
@@ -1174,6 +1468,7 @@ impl AppState {
     ///   process marked closed (`tile_open` went from true to false); they
     ///   close without writing `tile_open` back, and save their edits and
     ///   position as any closing tile does;
+    /// - tiles that share a window now, or no longer, go where they belong;
     /// - notes another process marked open (`tile_open` went from false to
     ///   true) get their tiles through [`AppEvent::RequestOpenTile`];
     /// - a deleted active note gives way to the first visible note, and a
@@ -1193,6 +1488,7 @@ impl AppState {
             .filter(|note| note.tile_open)
             .map(|note| note.id)
             .collect();
+        let places = self.window_places();
         let changed = match self.library.reload() {
             Ok(changed) => changed,
             Err(error) => {
@@ -1208,12 +1504,7 @@ impl AppState {
             self.library.notes(),
             self.windows.tile_windows.keys().copied(),
         );
-        let closing = changes
-            .close
-            .iter()
-            .filter_map(|id| self.windows.take_tile(*id))
-            .collect();
-        close_windows_after_update(closing, cx);
+        self.arrange_windows(&places, &changes.close, cx);
 
         // Replaced below in one step, so views see a single selection change.
         let lost_active = self
@@ -1225,8 +1516,14 @@ impl AppState {
             self.active_note_id = self.visible_note_ids.first().copied();
             cx.emit(AppEvent::ActiveNoteChanged(self.active_note_id));
         }
+        let mut opening = Vec::new();
         for id in changes.open {
-            cx.emit(AppEvent::RequestOpenTile(id));
+            // Those in one window open together, and maybe that is open already.
+            let front = self.front_of(id);
+            if !self.windows.tile_windows.contains_key(&id) && !opening.contains(&front) {
+                opening.push(front);
+                cx.emit(AppEvent::RequestOpenTile(front));
+            }
         }
         true
     }
@@ -1328,6 +1625,17 @@ impl AppState {
         cx.notify();
     }
 
+    /// [`Self::apply`] for the state of a tile, which the library keeps and writes later
+    /// while the store is busy. There is nothing the user has to act on then.
+    fn apply_or_retry(&mut self, result: Result<bool>, cx: &mut Context<Self>) {
+        match result {
+            Err(CoreError::DataDirBusy | CoreError::DataDirLocked(_)) => {
+                self.schedule_pending_save(cx);
+            }
+            result => self.apply(result, cx),
+        }
+    }
+
     /// Emits a change when `result` reports one; toasts errors.
     fn apply(&mut self, result: Result<bool>, cx: &mut Context<Self>) {
         if self.report(result, cx) == Some(true) {
@@ -1352,6 +1660,15 @@ impl AppState {
             }
             Err(CoreError::CategoryExists(_)) => {
                 self.toast(self.locale.tr(TextKey::CategoryAlreadyExists), true, cx);
+                None
+            }
+            // Nothing else is asked for that a group cannot do.
+            Err(CoreError::InvalidGroup(_)) => {
+                let message = self.text_fmt(
+                    AppText::WindowIsFull,
+                    &[("count", &floret_core::groups::MAX_GROUP_MEMBERS)],
+                );
+                self.toast(message, true, cx);
                 None
             }
             Err(error) => {
@@ -1446,7 +1763,7 @@ impl TileChanges {
 /// and [`crate::commands`] answers those by updating [`AppState`]. Inside an
 /// `AppState` update that would lease the entity a second time and panic, so
 /// every close requested from state code goes through here. Callers stop
-/// tracking the windows first (see [`WindowRegistry::take_tile`]) so the
+/// tracking the windows first (see [`WindowRegistry::take_tiles`]) so the
 /// slots are free at once.
 fn close_windows_after_update(windows: Vec<AnyWindowHandle>, cx: &mut App) {
     if windows.is_empty() {
@@ -1587,8 +1904,7 @@ mod tests {
         }
         registry.finish_open(WindowSlot::Main, Some(FakeWindow(3)));
 
-        assert_eq!(registry.take_tile(a), Some(FakeWindow(1)));
-        assert_eq!(registry.take_tile(a), None);
+        registry.tile_windows.remove(&a);
         assert!(
             registry.begin_open(WindowSlot::Tile(a)),
             "the slot is free before the old window is gone"
@@ -1601,6 +1917,98 @@ mod tests {
         assert_eq!(registry.forget(FakeWindow(2).id()), None);
         assert_eq!(registry.forget(FakeWindow(3).id()), Some(WindowSlot::Main));
         assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn a_window_with_several_tiles_counts_once() {
+        let notes: [NoteId; 3] = std::array::from_fn(|_| NoteId::new());
+        let [a, b, alone] = notes;
+        let (shared, other) = (FakeWindow(1), FakeWindow(2));
+        let mut registry = WindowRegistry {
+            tile_windows: HashMap::from([(a, shared), (b, shared), (alone, other)]),
+            ..WindowRegistry::default()
+        };
+        let mut handles = registry.tile_handles();
+        handles.sort_by_key(|handle| handle.0);
+        assert_eq!(handles, [shared, other]);
+
+        assert_eq!(registry.tile_in(shared.id(), b), Some(b));
+        assert_eq!(registry.tile_in(other.id(), b), Some(alone), "it has left");
+        // While a window opens, nobody knows about it.
+        let (opening, new) = (FakeWindow(3), NoteId::new());
+        assert_eq!(registry.tile_in(opening.id(), new), Some(new));
+        assert_eq!(registry.tile_in(opening.id(), a), None, "all are elsewhere");
+
+        let slot = registry.forget(shared.id());
+        assert!([a, b].map(|id| Some(WindowSlot::Tile(id))).contains(&slot));
+        assert_eq!(registry.tile_windows, HashMap::from([(alone, other)]));
+    }
+
+    #[test]
+    fn windows_follow_the_tiles_that_belong_into_them() {
+        let notes: [NoteId; 4] = std::array::from_fn(|_| NoteId::new());
+        let [a, b, c, d] = notes;
+        // The windows until now, the notes that belong together, those that stay where
+        // they are, and what is to become of the windows.
+        type Windows<'a> = &'a [(NoteId, u64)];
+        let plan = |shown: Windows, groups: &[&[NoteId]], staying: &[NoteId]| {
+            let shown: HashMap<_, _> = shown
+                .iter()
+                .map(|(note, window)| (*note, FakeWindow(*window)))
+                .collect();
+            let members = |id: NoteId| {
+                let group = groups.iter().find(|group| group.contains(&id));
+                group.map_or(&[][..], |group| *group)
+            };
+            WindowPlan::new(&shown, members, |id| staying.contains(&id))
+        };
+        let expected = |shown: Windows, close: &[u64], open: &[NoteId]| WindowPlan {
+            shown: shown
+                .iter()
+                .map(|(note, window)| (*note, FakeWindow(*window)))
+                .collect(),
+            close: close.iter().copied().map(FakeWindow).collect(),
+            open: open.to_vec(),
+        };
+
+        // One joins the other, whichever is older. The third has nothing to do with it.
+        let apart = [(a, 1), (b, 2), (c, 3)];
+        assert_eq!(
+            plan(&apart, &[&[a, b], &[c]], &[a, c]),
+            expected(&[(a, 1), (b, 1), (c, 3)], &[2], &[])
+        );
+        assert_eq!(
+            plan(&apart, &[&[b, a], &[c]], &[b, c]),
+            expected(&[(a, 2), (b, 2), (c, 3)], &[1], &[])
+        );
+        // One that had no tile yet comes along.
+        assert_eq!(
+            plan(&[(a, 1)], &[&[a, d]], &[a]),
+            expected(&[(a, 1), (d, 1)], &[], &[])
+        );
+        // Without a reason to stay, the window with most of them does.
+        assert_eq!(
+            plan(&[(a, 1), (b, 2), (c, 2)], &[&[a, b, c]], &[]),
+            expected(&[(a, 2), (b, 2), (c, 2)], &[1], &[])
+        );
+
+        // One leaves the others, or is closed.
+        let together = [(a, 1), (b, 1), (c, 1)];
+        assert_eq!(
+            plan(&together, &[&[a], &[b, c]], &[b, c]),
+            expected(&[(b, 1), (c, 1)], &[], &[a])
+        );
+        assert_eq!(
+            plan(&together, &[&[b, c]], &[]),
+            expected(&[(b, 1), (c, 1)], &[], &[])
+        );
+        // The group ends, and none of them is where it was.
+        assert_eq!(
+            plan(&together, &[&[a], &[b], &[c]], &[]),
+            expected(&[(a, 1)], &[], &[b, c])
+        );
+        assert_eq!(plan(&together, &[], &[]), expected(&[], &[1], &[]));
+        assert_eq!(plan(&[], &[&[a, b]], &[]), expected(&[], &[], &[]));
     }
 
     fn note_marked_open(open: bool) -> Note {
@@ -1799,13 +2207,6 @@ mod tests {
         assert_eq!(supported_locale(&[]), Locale::English);
     }
 
-    fn note_with(kind: NoteKind, always_on_top: bool) -> Note {
-        let mut note = Note::new("x");
-        note.kind = kind;
-        note.always_on_top = always_on_top;
-        note
-    }
-
     #[test]
     fn tile_layer_round_trips_through_note_fields() {
         for layer in [
@@ -1814,13 +2215,10 @@ mod tests {
             TileLayer::Desktop,
         ] {
             let (kind, on_top) = layer.note_fields();
-            assert_eq!(TileLayer::of(&note_with(kind, on_top)), layer);
+            assert_eq!(TileLayer::of(kind, on_top), layer);
         }
         // A desktop tile that somehow also has the on-top flag stays pinned.
-        assert_eq!(
-            TileLayer::of(&note_with(NoteKind::Tile, true)),
-            TileLayer::Desktop
-        );
+        assert_eq!(TileLayer::of(NoteKind::Tile, true), TileLayer::Desktop);
     }
 
     #[test]

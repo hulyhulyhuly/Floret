@@ -18,10 +18,12 @@ use uuid::Uuid;
 use super::{
     CATEGORIES_FILE_NAME, DeleteMode, HISTORY_DIR_NAME, IMAGE_EXTENSIONS, IMAGES_DIR_NAME,
     LOCK_FILE_NAME, MAX_IMAGE_BYTES, MAX_IMPORT_BYTES, META_DIR_NAME, MOVED_MARKER_FILE_NAME,
-    NOTES_DIR_NAME, NoteStore, NoteVersion, SEEDED_MARKER_FILE_NAME, history, is_temp_file_name,
-    json_keeping_unknown_fields, read_lock, remove_file, strip_bom, write_atomic, write_lock,
+    NOTES_DIR_NAME, NoteStore, NoteVersion, SEEDED_MARKER_FILE_NAME, TILE_GROUPS_FILE_NAME,
+    history, is_temp_file_name, json_keeping_unknown_fields, read_lock, remove_file,
+    set_aside_corrupt, strip_bom, tile_groups, write_atomic, write_lock,
 };
 use crate::error::{CoreError, Result};
+use crate::groups::{GroupLayout, LastMember, Side, TileGroups, place_outside};
 use crate::i18n::{Locale, TextKey};
 use crate::links::{self, NoteLink};
 use crate::model::{CategoryName, MIN_EDIT_STEP, Note, NoteColor, NoteGeometry, NoteId, NoteKind};
@@ -39,6 +41,17 @@ const IMPORT_EXTENSIONS: [&str; 3] = ["md", "markdown", "txt"];
 /// and the GUI (which calls the store on its main thread) must not freeze
 /// behind one.
 const DATA_DIR_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a change of the tiles on the desktop has stored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileChange {
+    /// Which tiles share a window now.
+    pub groups: TileGroups,
+    /// The notes that have changed with that, as they are now.
+    pub notes: Vec<Note>,
+    /// Whether anything is different from before.
+    pub changed: bool,
+}
 
 /// Contents of `meta/<uuid>.json`: everything about a note except its body.
 ///
@@ -320,6 +333,10 @@ impl FsNoteStore {
         self.root.join(CATEGORIES_FILE_NAME)
     }
 
+    fn tile_groups_file(&self) -> PathBuf {
+        self.root.join(TILE_GROUPS_FILE_NAME)
+    }
+
     fn seeded_marker(&self) -> PathBuf {
         self.root.join(SEEDED_MARKER_FILE_NAME)
     }
@@ -427,6 +444,14 @@ impl FsNoteStore {
         change: impl FnOnce(&mut Note) -> std::result::Result<bool, E>,
     ) -> std::result::Result<(Note, bool), E> {
         let _guard = self.write_guard()?;
+        self.update_note_unlocked(id, change)
+    }
+
+    fn update_note_unlocked<E: From<CoreError>>(
+        &self,
+        id: NoteId,
+        change: impl FnOnce(&mut Note) -> std::result::Result<bool, E>,
+    ) -> std::result::Result<(Note, bool), E> {
         let stored = self.load_unlocked(id)?;
         let mut note = stored.clone();
         if !change(&mut note)? {
@@ -579,6 +604,165 @@ impl FsNoteStore {
         names.retain(|existing| existing.as_str() != name);
         self.write_category_file_unlocked(&names)?;
         Ok(moved)
+    }
+
+    // ----- Groups of tiles ---------------------------------------------
+
+    /// Which tiles share a window. Notes that are gone or are no tiles any more are left
+    /// out, and so are the groups that end with that.
+    pub fn tile_groups(&self) -> Result<TileGroups> {
+        let _guard = self.read_guard()?;
+        self.tile_groups_unlocked()
+    }
+
+    /// Lets `change` edit which tiles share a window and stores that, all under one
+    /// exclusive lock; see [`Self::update_note`]. If `change` returns an error, nothing
+    /// is written. Returns the groups as now stored, and what `change` returned.
+    ///
+    /// `change` must not call back into this store: its in-process `RwLock`
+    /// is not reentrant.
+    pub fn update_tile_groups<T, E: From<CoreError>>(
+        &self,
+        change: impl FnOnce(&mut TileGroups) -> std::result::Result<T, E>,
+    ) -> std::result::Result<(TileGroups, T), E> {
+        let _guard = self.write_guard()?;
+        let stored = self.tile_groups_unlocked()?;
+        let mut groups = stored.clone();
+        let result = change(&mut groups)?;
+        self.write_tile_groups_unlocked(&stored, &groups)?;
+        Ok((groups, result))
+    }
+
+    /// Makes a tile of `id`. With a layer ([`Note::kind`] and [`Note::always_on_top`]),
+    /// it moves there, and so does the window that it shares with others. Returns the
+    /// note, and whether anything has changed.
+    pub fn open_tile(&self, id: NoteId, layer: Option<(NoteKind, bool)>) -> Result<(Note, bool)> {
+        let _guard = self.write_guard()?;
+        let (note, mut is_changed) = self.update_note_unlocked::<CoreError>(id, |note| {
+            let before = note.clone();
+            note.tile_open = true;
+            if let Some((kind, on_top)) = layer {
+                note.kind = kind;
+                note.always_on_top = on_top;
+            }
+            Ok(*note != before)
+        })?;
+        if let Some((kind, on_top)) = layer {
+            let stored = self.tile_groups_unlocked()?;
+            let mut groups = stored.clone();
+            if let Some(group) = groups.of_mut(id) {
+                group.kind = kind;
+                group.always_on_top = on_top;
+            }
+            is_changed |= groups != stored;
+            self.write_tile_groups_unlocked(&stored, &groups)?;
+        }
+        Ok((note, is_changed))
+    }
+
+    /// Puts the tiles of `guests` into the window of `host`, next to that one; see
+    /// [`TileGroups::join`]. Those that are no tiles yet become some, and `host` is in
+    /// front.
+    pub fn join_tiles(
+        &self,
+        host: NoteId,
+        guests: &[NoteId],
+        layout: Option<GroupLayout>,
+        side: Side,
+    ) -> Result<TileChange> {
+        let _guard = self.write_guard()?;
+        let host = self.load_unlocked(host)?;
+        let guests = guests
+            .iter()
+            .map(|id| self.load_unlocked(*id))
+            .collect::<Result<Vec<_>>>()?;
+        let stored = self.tile_groups_unlocked()?;
+        let mut groups = stored.clone();
+        let guests: Vec<_> = guests.iter().collect();
+        let joined = groups.join(&host, &guests, layout, side)?;
+
+        let mut notes = Vec::new();
+        for note in guests.into_iter().chain([&host]) {
+            notes.extend(self.edit_tile_unlocked(note.id, |note| note.tile_open = true)?);
+        }
+        for last in joined.left_over {
+            notes.extend(self.leave_window_unlocked(last)?);
+        }
+        if let Some(group) = groups.get_mut(joined.group) {
+            group.active_member = Some(host.id);
+        }
+        self.store_tiles_unlocked(&stored, groups, notes)
+    }
+
+    /// Gives the tile of `id` a window of its own again: at `place`, or else about where
+    /// it was before.
+    pub fn detach_tile(&self, id: NoteId, place: Option<NoteGeometry>) -> Result<TileChange> {
+        let _guard = self.write_guard()?;
+        self.ensure_note_exists_unlocked(id)?;
+        let stored = self.tile_groups_unlocked()?;
+        let mut groups = stored.clone();
+        let mut notes = Vec::new();
+        if let Some(window) = stored.of(id).map(|group| group.geometry) {
+            let last = groups.leave(id);
+            notes.extend(self.edit_tile_unlocked(id, |note| {
+                note.geometry = place.unwrap_or_else(|| place_outside(note.geometry, window));
+            })?);
+            if let Some(last) = last {
+                notes.extend(self.leave_window_unlocked(last)?);
+            }
+        }
+        self.store_tiles_unlocked(&stored, groups, notes)
+    }
+
+    /// Closes the tiles of `ids`. They leave the windows they share with others.
+    pub fn close_tiles(&self, ids: &[NoteId]) -> Result<TileChange> {
+        let _guard = self.write_guard()?;
+        let stored = self.tile_groups_unlocked()?;
+        let mut groups = stored.clone();
+        let left_over: Vec<_> = ids.iter().filter_map(|id| groups.leave(*id)).collect();
+        let mut notes = Vec::new();
+        for id in ids {
+            notes.extend(self.edit_tile_unlocked(*id, |note| note.tile_open = false)?);
+        }
+        for last in left_over {
+            if !ids.contains(&last.note) {
+                notes.extend(self.leave_window_unlocked(last)?);
+            }
+        }
+        self.store_tiles_unlocked(&stored, groups, notes)
+    }
+
+    /// The last step of a change that has stored `notes` already.
+    fn store_tiles_unlocked(
+        &self,
+        stored: &TileGroups,
+        groups: TileGroups,
+        notes: Vec<Note>,
+    ) -> Result<TileChange> {
+        self.write_tile_groups_unlocked(stored, &groups)?;
+        Ok(TileChange {
+            changed: groups != *stored || !notes.is_empty(),
+            groups,
+            notes,
+        })
+    }
+
+    /// Changes what a note says about its tile. Returns the note if that was something
+    /// else before.
+    fn edit_tile_unlocked(&self, id: NoteId, edit: impl FnOnce(&mut Note)) -> Result<Option<Note>> {
+        let (note, is_changed) = self.update_note_unlocked::<CoreError>(id, |note| {
+            let before = note.clone();
+            edit(note);
+            Ok(*note != before)
+        })?;
+        Ok(is_changed.then_some(note))
+    }
+
+    /// Leaves the window of a group that has ended to the last note in it.
+    fn leave_window_unlocked(&self, last: LastMember) -> Result<Option<Note>> {
+        self.edit_tile_unlocked(last.note, |note| {
+            note.geometry = last.geometry(note.geometry);
+        })
     }
 
     // ----- Import / export ---------------------------------------------
@@ -935,26 +1119,11 @@ impl FsNoteStore {
                 return Ok(());
             }
             if !existing.is_empty() && NoteMeta::parse(&path, &existing).is_err() {
-                self.set_aside_corrupt_meta(id, &existing);
+                // It is about to be overwritten with synthesized metadata.
+                set_aside_corrupt(&self.corrupt_meta_path(id), &existing);
             }
         }
         write_atomic(&path, &json)
-    }
-
-    /// Copies a sidecar that is not even a JSON object (say, a hand edit that
-    /// lost a brace) to `<uuid>.json.corrupt` before it is overwritten with
-    /// synthesized metadata, so the user can still recover it. Best effort:
-    /// saving the note matters more.
-    fn set_aside_corrupt_meta(&self, id: NoteId, bytes: &[u8]) {
-        let aside = self.corrupt_meta_path(id);
-        match write_atomic(&aside, bytes) {
-            Ok(()) => {
-                tracing::warn!(path = %aside.display(), "kept a copy of unreadable note metadata");
-            }
-            Err(error) => {
-                tracing::warn!(path = %aside.display(), %error, "could not keep unreadable note metadata");
-            }
-        }
     }
 
     /// Sidecars of existing notes (missing or unreadable ones are skipped).
@@ -1041,6 +1210,30 @@ impl FsNoteStore {
         write_atomic(&path, &json)
     }
 
+    fn tile_groups_unlocked(&self) -> Result<TileGroups> {
+        let stored = tile_groups::read(&self.tile_groups_file())?;
+        Ok(TileGroups::from_stored(stored, |id| {
+            self.is_tile_unlocked(id)
+        }))
+    }
+
+    fn write_tile_groups_unlocked(&self, stored: &TileGroups, groups: &TileGroups) -> Result<()> {
+        if groups == stored {
+            return Ok(());
+        }
+        tile_groups::write(&self.tile_groups_file(), groups.as_slice())
+    }
+
+    /// Whether `id` is a note that is open as a tile. One that cannot be read right now
+    /// (locked by another program, say) counts as what it was.
+    fn is_tile_unlocked(&self, id: NoteId) -> bool {
+        let exists = self.note_path(id).try_exists().unwrap_or(true);
+        exists
+            && self
+                .read_meta_unlocked(id)
+                .map_or(true, |meta| meta.is_some_and(|meta| meta.tile_open))
+    }
+
     fn delete_unlocked(&self, id: NoteId, mode: DeleteMode) -> Result<()> {
         let note_path = self.note_path(id);
         let meta_path = self.meta_path(id);
@@ -1053,6 +1246,8 @@ impl FsNoteStore {
             }
             return Err(CoreError::NoteNotFound(id));
         }
+        // Read before the note is gone, and with it its place in a group.
+        let groups = self.tile_groups_unlocked();
         remove_file(&note_path, mode)?;
         // The history goes with the note: whoever deletes a text for good
         // must not find older copies of it later.
@@ -1062,6 +1257,17 @@ impl FsNoteStore {
             }
         }
         lock_mutex(&self.own_edits).remove(&id);
+        // A file that still names the note does no harm; see `tile_groups_unlocked`.
+        let left = groups.and_then(|stored| {
+            let mut groups = stored.clone();
+            if let Some(last) = groups.leave(id) {
+                self.leave_window_unlocked(last)?;
+            }
+            self.write_tile_groups_unlocked(&stored, &groups)
+        });
+        if let Err(error) = left {
+            tracing::warn!(%id, %error, "note deleted but still named in the tile groups");
+        }
         Ok(())
     }
 
@@ -1537,6 +1743,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::groups::{GroupLayout, Side};
 
     fn store() -> (TempDir, FsNoteStore) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1838,6 +2045,194 @@ mod tests {
         std::fs::write(&path, format!("\u{feff}{json}")).expect("write");
         store.create_category("Second").expect("create");
         assert_eq!(category_names(&store), ["Empty", "Second"]);
+    }
+
+    /// A note that is open as a tile.
+    fn saved_tile(store: &FsNoteStore) -> Note {
+        let mut note = Note::new("tile");
+        note.tile_open = true;
+        store.save(&note).expect("save");
+        note
+    }
+
+    fn join(store: &FsNoteStore, host: &Note, guests: &[&Note]) -> TileGroups {
+        let joined = store.update_tile_groups(|groups| {
+            groups.join(host, guests, Some(GroupLayout::Tabs), Side::After)
+        });
+        joined.expect("join").0
+    }
+
+    #[test]
+    fn groups_of_tiles_are_shared_by_all_stores_of_a_folder() {
+        let (_dir, store) = store();
+        assert!(store.tile_groups().expect("none yet").is_empty());
+        let nothing = store.update_tile_groups(|_| Ok::<_, CoreError>(()));
+        nothing.expect("no change");
+        assert!(!store.tile_groups_file().exists(), "nothing to write");
+
+        let tiles: [Note; 3] = std::array::from_fn(|_| saved_tile(&store));
+        let groups = join(&store, &tiles[0], &[&tiles[1]]);
+        assert_eq!(store.tile_groups().expect("groups"), groups);
+
+        let other = FsNoteStore::open(store.data_dir()).expect("open");
+        let more = join(&other, &tiles[1], &[&tiles[2]]);
+        assert_eq!(more.iter().count(), 1);
+        assert_eq!(store.tile_groups().expect("groups"), more);
+
+        // An error leaves everything as it is.
+        let failed = store.update_tile_groups(|groups| {
+            groups.leave(tiles[0].id);
+            Err::<(), _>(CoreError::InvalidGroup("changed my mind"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(store.tile_groups().expect("groups"), more);
+    }
+
+    /// The members of all groups, one after the other.
+    fn members(store: &FsNoteStore) -> Vec<NoteId> {
+        let groups = store.tile_groups().expect("groups");
+        groups
+            .iter()
+            .flat_map(|group| group.members().to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn tiles_join_a_window_and_leave_it() {
+        let (_dir, store) = store();
+        let [a, b, c]: [Note; 3] = std::array::from_fn(|index| {
+            let mut note = Note::new("note");
+            note.geometry.x = 1000. * index as f32;
+            store.save(&note).expect("save");
+            note
+        });
+        let ids = [a.id, b.id, c.id];
+        let is_open = || ids.map(|id| store.load(id).expect("load").tile_open);
+        let place = |id| store.load(id).expect("load").geometry;
+
+        // They need not be tiles before that.
+        let joined = store
+            .join_tiles(a.id, &[b.id, c.id], Some(GroupLayout::Stack), Side::After)
+            .expect("join");
+        assert_eq!(is_open(), [true; 3]);
+        assert_eq!(joined.notes.len(), 3);
+        assert_eq!(members(&store), ids);
+        assert!(joined.changed);
+        assert_eq!(joined.groups, store.tile_groups().expect("groups"));
+        let window = joined.groups.of(a.id).expect("group").geometry;
+        assert_eq!((window.x, window.width), (a.geometry.x, a.geometry.width));
+
+        // One of them gets a window of its own where the user wants it, or else where
+        // it was.
+        let there = NoteGeometry {
+            x: 70.,
+            y: 80.,
+            ..a.geometry
+        };
+        let detached = store.detach_tile(a.id, Some(there)).expect("detach");
+        assert_eq!(detached.notes.len(), 1);
+        assert_eq!(place(a.id), there);
+        assert_eq!(members(&store), [b.id, c.id]);
+        let detached = store.detach_tile(c.id, None).expect("detach");
+        assert_eq!(place(c.id), c.geometry);
+        assert!(detached.groups.is_empty());
+        // The last one keeps the window.
+        assert_eq!(
+            place(b.id),
+            NoteGeometry {
+                x: window.x,
+                y: window.y,
+                ..b.geometry
+            }
+        );
+        assert_eq!(is_open(), [true; 3]);
+        let again = store.detach_tile(c.id, None).expect("nothing to do");
+        assert!(!again.changed && again.notes.is_empty());
+
+        // Closing the whole window leaves nothing behind but where the tiles were.
+        join(&store, &a, &[&b, &c]);
+        let before = ids.map(place);
+        let closed = store.close_tiles(&ids).expect("close");
+        assert_eq!(closed.notes.len(), 3);
+        assert_eq!(is_open(), [false; 3]);
+        assert!(store.tile_groups().expect("groups").is_empty());
+        assert_eq!(ids.map(place), before);
+    }
+
+    #[test]
+    fn opening_a_tile_moves_the_window_it_is_in_to_another_layer() {
+        let (_dir, store) = store();
+        let note = Note::new("alone");
+        store.save(&note).expect("save");
+        let on_top = (NoteKind::Sticky, true);
+        let (opened, is_changed) = store.open_tile(note.id, Some(on_top)).expect("open");
+        assert!(is_changed && opened.tile_open && opened.always_on_top);
+        for layer in [None, Some(on_top)] {
+            let (_, is_changed) = store.open_tile(note.id, layer).expect("open");
+            assert!(!is_changed, "{layer:?}");
+        }
+
+        let other = saved_tile(&store);
+        join(&store, &other, &[&note]);
+        let desktop = (NoteKind::Tile, false);
+        for expected in [true, false] {
+            let (_, is_changed) = store.open_tile(note.id, Some(desktop)).expect("open");
+            assert_eq!(is_changed, expected);
+            let groups = store.tile_groups().expect("groups");
+            let window = groups.of(other.id).expect("a group");
+            assert_eq!((window.kind, window.always_on_top), desktop);
+        }
+        assert_eq!(store.load(other.id).expect("load").kind, NoteKind::Sticky);
+    }
+
+    #[test]
+    fn a_closed_or_deleted_note_leaves_the_window_to_the_last_one() {
+        let (_dir, store) = store();
+        for is_deleted in [false, true] {
+            let [host, guest]: [Note; 2] = std::array::from_fn(|index| {
+                let mut note = saved_tile(&store);
+                note.geometry.x = 1000. * index as f32;
+                store.save(&note).expect("save");
+                note
+            });
+            join(&store, &host, &[&guest]);
+            if is_deleted {
+                store
+                    .delete(host.id, DeleteMode::Permanent)
+                    .expect("delete");
+            } else {
+                let closed = store.close_tiles(&[host.id]).expect("close");
+                assert_eq!(closed.notes.len(), 2);
+            }
+            let left = store.load(guest.id).expect("load");
+            assert_eq!(left.geometry.x, host.geometry.x);
+            assert!(left.tile_open);
+            let file = std::fs::read_to_string(store.tile_groups_file()).expect("read");
+            assert!(!file.contains(&guest.id.to_string()), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_note_without_a_tile_is_in_no_group() {
+        let (_dir, store) = store();
+        let tiles: [Note; 4] = std::array::from_fn(|_| saved_tile(&store));
+        join(&store, &tiles[0], &[&tiles[1], &tiles[2], &tiles[3]]);
+
+        store
+            .update_note(tiles[1].id, |note| {
+                note.tile_open = false;
+                Ok::<_, CoreError>(true)
+            })
+            .expect("close");
+        store
+            .delete(tiles[2].id, DeleteMode::Permanent)
+            .expect("delete");
+        assert_eq!(members(&store), [tiles[0].id, tiles[3].id]);
+
+        store
+            .delete(tiles[3].id, DeleteMode::Permanent)
+            .expect("delete");
+        assert!(members(&store).is_empty(), "one alone is no group");
     }
 
     #[test]

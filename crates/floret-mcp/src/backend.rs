@@ -18,16 +18,20 @@ use std::sync::{Arc, PoisonError, RwLock};
 use chrono::{DateTime, Utc};
 use floret_core::CoreError;
 use floret_core::config::AppConfig;
+use floret_core::groups::{GroupLayout, Side};
 use floret_core::links::LinkGraph;
 use floret_core::model::{CategoryName, Note, NoteColor, NoteId, display_order};
 use floret_core::search::SearchQuery;
-use floret_core::storage::{AppDirs, DeleteMode, FsNoteStore, MAX_IMPORT_BYTES, NoteStore as _};
+use floret_core::storage::{
+    AppDirs, DeleteMode, FsNoteStore, MAX_IMPORT_BYTES, NoteStore as _, TileChange,
+};
 
 use crate::error::{ErrorKind, ServiceError, ServiceResult};
 use crate::note_id::resolve_note_id;
 use crate::output::{
-    CategoryList, CategoryRow, Created, Deleted, Edited, Focused, Info, Layer, LinkChanged,
-    LinkList, LinkRow, NoteDetail, NoteList, NoteSummary, ShortIds, TileChanged,
+    CategoryList, CategoryRow, Created, Deleted, Edited, Focused, GroupChanged, GroupList,
+    GroupRow, Info, Layer, LinkChanged, LinkList, LinkRow, NoteDetail, NoteList, NoteSummary,
+    ShortIds, TileChanged,
 };
 
 /// Environment variable that relocates every app folder (config, notes,
@@ -368,6 +372,23 @@ impl McpService {
         })
     }
 
+    /// The tiles that share a window.
+    pub fn list_tile_groups(&self) -> ServiceResult<GroupList> {
+        let (notes, groups) = self.on_library(|library| {
+            let store = &library.store;
+            Ok((store.list()?, store.tile_groups()?))
+        })?;
+        let short_ids = ShortIds::for_notes(&notes);
+        let groups: Vec<_> = groups
+            .iter()
+            .map(|group| GroupRow::new(group, &notes, short_ids))
+            .collect();
+        Ok(GroupList {
+            total: groups.len(),
+            groups,
+        })
+    }
+
     /// Every category with its note count, plus the uncategorized count.
     pub fn list_categories(&self) -> ServiceResult<CategoryList> {
         let (categories, notes) = self
@@ -579,22 +600,9 @@ impl McpService {
     pub fn open_tile(&self, query: &str, layer: Option<Layer>) -> ServiceResult<TileChanged> {
         self.ensure_writable()?;
         let (id, short_ids) = self.resolve(query)?;
-        let (stored, changed) = self.update_stored(id, |note| {
-            let mut changed = false;
-            if !note.tile_open {
-                note.tile_open = true;
-                changed = true;
-            }
-            if let Some(layer) = layer {
-                let (kind, on_top) = layer.note_fields();
-                if note.kind != kind || note.always_on_top != on_top {
-                    note.kind = kind;
-                    note.always_on_top = on_top;
-                    changed = true;
-                }
-            }
-            Ok(changed)
-        })?;
+        let layer = layer.map(Layer::note_fields);
+        let (stored, changed) =
+            self.on_library(|library| Ok(library.store.open_tile(id, layer)?))?;
         // Always sent, so a tile that is already marked open but was closed
         // or hidden in the app comes back.
         let gui_notified = self.notify(&ChangeEvent::OpenTile(id));
@@ -605,19 +613,75 @@ impl McpService {
         })
     }
 
-    /// Marks the note's tile as closed and asks a running app to close it.
+    /// Marks the note's tile as closed and asks a running app to close it. Others
+    /// in the same window stay.
     pub fn close_tile(&self, query: &str) -> ServiceResult<TileChanged> {
         self.ensure_writable()?;
-        let (id, short_ids) = self.resolve(query)?;
-        let (stored, changed) = self.update_stored(id, |note| {
-            let changed = note.tile_open;
-            note.tile_open = false;
-            Ok(changed)
-        })?;
+        let (id, notes) = self.find(query)?;
+        let change = self.on_library(|library| Ok(library.store.close_tiles(&[id])?))?;
         let gui_notified = self.notify(&ChangeEvent::CloseTile(id));
         Ok(TileChanged {
-            note: NoteSummary::new(&stored, short_ids),
-            changed,
+            note: NoteSummary::new(
+                after(&change, resolved(&notes, id)?),
+                ShortIds::for_notes(&notes),
+            ),
+            changed: change.changed,
+            gui_notified,
+        })
+    }
+
+    /// Shows the notes in one window, that of the first one, with the others after it.
+    /// Without a `layout`, a new window is a stack, and one that is shared already
+    /// stays as it is.
+    pub fn group_tiles(
+        &self,
+        queries: &[String],
+        layout: Option<GroupLayout>,
+    ) -> ServiceResult<GroupChanged> {
+        self.ensure_writable()?;
+        let listing = self.on_library(|library| Ok(library.store.list_all()?))?;
+        let ids = queries
+            .iter()
+            .map(|query| resolve_note_id(query, listing.ids()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let notes = listing.into_notes_with(&ids)?;
+        let Some((host, guests)) = ids.split_first() else {
+            return Err(ServiceError::invalid("a group needs at least two notes"));
+        };
+        let change = self.on_library(|library| {
+            Ok(library
+                .store
+                .join_tiles(*host, guests, layout, Side::After)?)
+        })?;
+        let gui_notified = self.notify(&ChangeEvent::OpenTile(*host));
+        let short_ids = ShortIds::for_notes(&notes);
+        let notes: Vec<_> = notes
+            .iter()
+            .map(|note| after(&change, note).clone())
+            .collect();
+        let group = change
+            .groups
+            .of(*host)
+            .ok_or(CoreError::NoteNotFound(*host))?;
+        Ok(GroupChanged {
+            group: GroupRow::new(group, &notes, short_ids),
+            changed: change.changed,
+            gui_notified,
+        })
+    }
+
+    /// Gives the note a window of its own again.
+    pub fn ungroup_tile(&self, query: &str) -> ServiceResult<TileChanged> {
+        self.ensure_writable()?;
+        let (id, notes) = self.find(query)?;
+        let change = self.on_library(|library| Ok(library.store.detach_tile(id, None)?))?;
+        let gui_notified = change.changed && self.notify(&ChangeEvent::Reload);
+        Ok(TileChanged {
+            note: NoteSummary::new(
+                after(&change, resolved(&notes, id)?),
+                ShortIds::for_notes(&notes),
+            ),
+            changed: change.changed,
             gui_notified,
         })
     }
@@ -790,6 +854,12 @@ fn resolved(notes: &[Note], id: NoteId) -> ServiceResult<&Note> {
         .iter()
         .find(|note| note.id == id)
         .ok_or_else(|| CoreError::NoteNotFound(id).into())
+}
+
+/// `note` as it is after `change`, which only has those that are different now.
+fn after<'a>(change: &'a TileChange, note: &'a Note) -> &'a Note {
+    let changed = change.notes.iter().find(|changed| changed.id == note.id);
+    changed.unwrap_or(note)
 }
 
 fn check_unmodified(note: &Note, expected: Option<DateTime<Utc>>) -> ServiceResult<()> {
@@ -1536,6 +1606,62 @@ mod tests {
     }
 
     #[test]
+    fn tiles_can_share_a_window() {
+        let (_home, service, events) = service();
+        let notes = ["one", "two", "three"].map(|body| create(&service, body));
+        taken(&events);
+        let ids = notes.map(|note| note.summary.id);
+        let id = |index: usize| -> NoteId { ids[index].parse().expect("id") };
+        let shown = |group: &GroupRow| -> Vec<String> {
+            group.notes.iter().map(|note| note.id.clone()).collect()
+        };
+
+        let grouped = service.group_tiles(&ids, None).expect("group");
+        assert_eq!(shown(&grouped.group), ids);
+        assert_eq!(grouped.group.layout, GroupLayout::Stack);
+        assert_eq!(grouped.group.front, ids[0]);
+        assert!(grouped.changed && grouped.group.notes[2].tile_open);
+        let again = [ids[1].clone(), ids[2].clone()];
+        let as_tabs = service
+            .group_tiles(&again, Some(GroupLayout::Tabs))
+            .expect("group");
+        assert_eq!(as_tabs.group.front, ids[1]);
+        let listed = service.list_tile_groups().expect("list");
+        assert_eq!(listed.total, 1);
+        assert_eq!(listed.groups, [as_tabs.group]);
+
+        // The layer is that of the window.
+        service
+            .open_tile(&ids[2], Some(Layer::AlwaysOnTop))
+            .expect("open");
+        let listed = service.list_tile_groups().expect("list");
+        assert_eq!(listed.groups[0].layer, Layer::AlwaysOnTop);
+        assert_eq!(listed.groups[0].notes[0].layer, Layer::Normal);
+
+        let ungrouped = service.ungroup_tile(&ids[0]).expect("ungroup");
+        assert!(ungrouped.changed && ungrouped.note.tile_open);
+        assert!(!service.ungroup_tile(&ids[0]).expect("twice").changed);
+        assert!(service.close_tile(&ids[1]).expect("close").changed);
+        assert!(service.list_tile_groups().expect("list").groups.is_empty());
+        assert_eq!(service.info().expect("info").open_tile_count, 2);
+        assert_eq!(
+            taken(&events),
+            [
+                ChangeEvent::OpenTile(id(0)),
+                ChangeEvent::OpenTile(id(1)),
+                ChangeEvent::OpenTile(id(2)),
+                ChangeEvent::Reload,
+                ChangeEvent::CloseTile(id(1)),
+            ]
+        );
+
+        for refused in [&ids[..1], &[]] {
+            let error = service.group_tiles(refused, None).expect_err("too few");
+            assert_eq!(error.kind, ErrorKind::InvalidInput);
+        }
+    }
+
+    #[test]
     fn links_are_listed_from_both_ends() {
         use LinkDirection::{Both, Incoming, Outgoing};
 
@@ -1730,6 +1856,8 @@ mod tests {
             read_only.delete_note(id, None).map(drop),
             read_only.open_tile(id, None).map(drop),
             read_only.close_tile(id).map(drop),
+            read_only.group_tiles(&[], None).map(drop),
+            read_only.ungroup_tile(id).map(drop),
             read_only.link_notes(id, id, None).map(drop),
             read_only.unlink_notes(id, id).map(drop),
             read_only.focus_note(id).map(drop),
@@ -1739,6 +1867,7 @@ mod tests {
         }
         assert_eq!(read_only.get_note(id).expect("reads work").body, "existing");
         assert_eq!(read_only.list_links(id).expect("reads work").total, 0);
+        assert_eq!(read_only.list_tile_groups().expect("reads work").total, 0);
         assert!(read_only.info().expect("info").read_only);
     }
 

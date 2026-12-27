@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::{
     CATEGORIES_FILE_NAME, HISTORY_DIR_NAME, IMAGES_DIR_NAME, META_DIR_NAME, MOVED_MARKER_FILE_NAME,
-    NOTES_DIR_NAME, SEEDED_MARKER_FILE_NAME, is_temp_file_name, sync_dir,
+    NOTES_DIR_NAME, SEEDED_MARKER_FILE_NAME, TILE_GROUPS_FILE_NAME, is_temp_file_name, sync_dir,
 };
 use crate::error::{CoreError, Result};
 
@@ -20,13 +20,17 @@ const DATA_DIRS: [&str; 4] = [
 /// ([`super::LOCK_FILE_NAME`]) is deliberately absent: it holds no data, a
 /// store creates its own on first use, and a target folder that has one
 /// (a store was opened there but never used) is still empty.
-const DATA_FILES: [&str; 2] = [CATEGORIES_FILE_NAME, SEEDED_MARKER_FILE_NAME];
+const DATA_FILES: [&str; 3] = [
+    CATEGORIES_FILE_NAME,
+    TILE_GROUPS_FILE_NAME,
+    SEEDED_MARKER_FILE_NAME,
+];
 
 /// Copies Floret's data (`notes/`, `meta/`, `images/`, `history/`,
-/// `categories.json` and the first-run marker) from `from` to `to`, verifying every copied file
-/// byte for byte and flushing it to disk: the caller switches to `to` and
-/// marks `from` as moved right after this returns, so by then the copy has
-/// to survive a power loss.
+/// `categories.json`, `tile_groups.json` and the first-run marker) from
+/// `from` to `to`, verifying every copied file byte for byte and flushing it
+/// to disk: the caller switches to `to` and marks `from` as moved right after
+/// this returns, so by then the copy has to survive a power loss.
 ///
 /// Refuses to migrate into `from` itself or a directory inside it, and into
 /// a directory that already holds Floret data, so nothing is ever
@@ -284,6 +288,7 @@ fn remove_even_if_read_only(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::groups::{GroupLayout, Side};
     use crate::model::Note;
     use crate::storage::{FsNoteStore, LOCK_FILE_NAME, NoteStore};
 
@@ -294,6 +299,22 @@ mod tests {
         note.category = "Work".into();
         store.save(&note).expect("save");
         store.create_category("Empty").expect("category");
+        let tiles: [Note; 2] = std::array::from_fn(|_| {
+            let mut tile = Note::new("tile");
+            tile.tile_open = true;
+            store.save(&tile).expect("save");
+            tile
+        });
+        store
+            .update_tile_groups(|groups| {
+                groups.join(
+                    &tiles[0],
+                    &[&tiles[1]],
+                    Some(GroupLayout::Tabs),
+                    Side::After,
+                )
+            })
+            .expect("group");
         std::fs::write(store.images_dir().join("pic.png"), b"png bytes").expect("image");
         std::fs::write(store.notes_dir().join(".floret-x.tmp"), "partial").expect("tmp");
         store
@@ -325,6 +346,9 @@ mod tests {
             new_store.list_categories().expect("categories"),
             old_store.list_categories().expect("categories")
         );
+        let groups = new_store.tile_groups().expect("groups");
+        assert_eq!(groups, old_store.tile_groups().expect("groups"));
+        assert!(!groups.is_empty());
         assert_eq!(
             std::fs::read(new_store.images_dir().join("pic.png")).expect("image"),
             b"png bytes"

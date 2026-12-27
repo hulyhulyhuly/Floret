@@ -5,7 +5,8 @@
 //! narrows the list to commands only.
 //!
 //! With [`PaletteContent::LinksOf`], it is the way to link a note with any other one
-//! instead: it offers nothing but notes, and checks those that are linked already.
+//! instead: it offers nothing but notes, and checks those that are linked already. With
+//! [`PaletteContent::JoinTile`], it is the way to put a note into the window of another.
 //!
 //! The palette is rendered as a modal overlay inside the main window or a tile
 //! ([`PaletteOverlay`]) and reports choices back via [`CommandPaletteEvent`] so it
@@ -52,6 +53,32 @@ pub enum PaletteContent {
     NotesAndCommands,
     /// The notes that this one can be linked to. Those it is linked to are checked.
     LinksOf(NoteId),
+    /// The notes that can come into the window of the tile of this one. Those with a tile
+    /// on the desktop come first.
+    JoinTile(NoteId),
+}
+
+impl PaletteContent {
+    fn placeholder(self) -> AppText {
+        match self {
+            Self::NotesAndCommands => AppText::CommandPalettePlaceholder,
+            Self::LinksOf(_) => AppText::LinkPickerPlaceholder,
+            Self::JoinTile(_) => AppText::JoinPickerPlaceholder,
+        }
+    }
+
+    /// What Enter does.
+    fn choose_hint(self) -> AppText {
+        match self {
+            Self::NotesAndCommands => AppText::PaletteHintSelect,
+            Self::LinksOf(_) => AppText::PaletteHintLink,
+            Self::JoinTile(_) => AppText::PaletteHintJoin,
+        }
+    }
+
+    fn has_commands(self) -> bool {
+        self == Self::NotesAndCommands
+    }
 }
 
 /// Built-in commands offered by the command palette.
@@ -81,7 +108,7 @@ pub enum PaletteCommand {
 /// Events emitted by [`CommandPalette`] for its host window to handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandPaletteEvent {
-    /// Switch the main window to this note, or link to it, and close the palette.
+    /// Do with this note what the [`PaletteContent`] is for, and close the palette.
     SelectNote(NoteId),
     /// Execute a built-in command and close the palette.
     RunCommand(PaletteCommand),
@@ -271,15 +298,23 @@ fn note_secondary_hint(note: &NoteEntry, uncategorized: &'static str) -> SharedS
 
 fn snapshot_notes(content: PaletteContent, state: &AppState) -> Vec<NoteEntry> {
     let untitled = state.locale().tr(TextKey::Untitled);
-    let source = match content {
-        PaletteContent::NotesAndCommands => None,
-        PaletteContent::LinksOf(id) => state.note(id),
+    let is_offered = |id: NoteId| match content {
+        PaletteContent::NotesAndCommands => true,
+        PaletteContent::LinksOf(source) => id != source,
+        PaletteContent::JoinTile(host) => !state.tile_members(host).contains(&id),
     };
-    let is_linked = |id: NoteId| source.is_some_and(|source| state.links_to(source.id, id));
+    let is_linked = |id: NoteId| match content {
+        PaletteContent::LinksOf(source) => state.links_to(source, id),
+        PaletteContent::NotesAndCommands | PaletteContent::JoinTile(_) => false,
+    };
+    let comes_first = |entry: &NoteEntry| match content {
+        PaletteContent::JoinTile(_) => state.windows.tile_windows.contains_key(&entry.id),
+        PaletteContent::NotesAndCommands | PaletteContent::LinksOf(_) => entry.linked,
+    };
     let mut entries: Vec<NoteEntry> = state
         .notes()
         .iter()
-        .filter(|note| source.is_none_or(|source| source.id != note.id))
+        .filter(|note| is_offered(note.id))
         .map(|note| {
             let title = note.display_title(untitled);
             let raw_excerpt = note.excerpt(PALETTE_EXCERPT_CHARS + title.chars().count());
@@ -296,12 +331,12 @@ fn snapshot_notes(content: PaletteContent, state: &AppState) -> Vec<NoteEntry> {
         })
         .collect();
     // The order of the sidebar otherwise.
-    entries.sort_by_key(|entry| !entry.linked);
+    entries.sort_by_key(|entry| !comes_first(entry));
     entries
 }
 
 fn build_commands(content: PaletteContent, state: &AppState) -> Vec<CommandEntry> {
-    if content != PaletteContent::NotesAndCommands {
+    if !content.has_commands() {
         return Vec::new();
     }
     let locale = state.locale();
@@ -604,11 +639,7 @@ impl Focusable for CommandPalette {
 impl CommandPalette {
     pub fn new(content: PaletteContent, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let app = FloretAppGlobal::state(cx);
-        let hint = match content {
-            PaletteContent::NotesAndCommands => AppText::CommandPalettePlaceholder,
-            PaletteContent::LinksOf(_) => AppText::LinkPickerPlaceholder,
-        };
-        let placeholder = tr_app(cx, hint);
+        let placeholder = tr_app(cx, content.placeholder());
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         input.update(cx, |input, cx| input.focus(window, cx));
 
@@ -639,7 +670,7 @@ impl CommandPalette {
                         this.refresh_catalog(app, cx);
                     }
                     AppEvent::ConfigChanged => {
-                        let placeholder = tr_app(cx, hint);
+                        let placeholder = tr_app(cx, content.placeholder());
                         this.input.update(cx, |input, cx| {
                             input.set_placeholder(placeholder, window, cx);
                         });
@@ -893,14 +924,8 @@ impl Render for CommandPalette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let is_roomy = has_room(window.viewport_size(), window.rem_size());
-        let has_commands = self.content == PaletteContent::NotesAndCommands;
-        let choose_hint = tr_app(
-            cx,
-            match self.content {
-                PaletteContent::NotesAndCommands => AppText::PaletteHintSelect,
-                PaletteContent::LinksOf(_) => AppText::PaletteHintLink,
-            },
-        );
+        let has_commands = self.content.has_commands();
+        let choose_hint = tr_app(cx, self.content.choose_hint());
         let backdrop = hsla(0., 0., 0., if theme.is_dark() { 0.45 } else { 0.22 });
         let rows: Vec<AnyElement> = self
             .matches
@@ -919,11 +944,10 @@ impl Render for CommandPalette {
                 .justify_center()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(match self.content {
-                    PaletteContent::NotesAndCommands => {
-                        tr_app(cx, AppText::CommandPaletteNoResults)
-                    }
-                    PaletteContent::LinksOf(_) => tr(cx, TextKey::NoSearchResults),
+                .child(if has_commands {
+                    tr_app(cx, AppText::CommandPaletteNoResults)
+                } else {
+                    tr(cx, TextKey::NoSearchResults)
                 })
                 .into_any_element()
         } else {

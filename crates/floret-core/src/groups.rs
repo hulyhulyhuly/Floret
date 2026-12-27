@@ -1,0 +1,697 @@
+//! Tiles that share a window: below each other, or one at a time behind tabs.
+//!
+//! That is a matter of the desktop and not of the notes, so it is not stored with them
+//! but in a file of its own ([`TILE_GROUPS_FILE_NAME`]). Without that file, every note
+//! has a tile to itself again, and nothing else is lost.
+//!
+//! A group lasts as long as at least two notes in it are tiles ([`Note::tile_open`]).
+//! Meanwhile, the place, the layer and the state of its window are those of the group,
+//! and what the notes say about their own tiles waits for the time after.
+//!
+//! [`TILE_GROUPS_FILE_NAME`]: crate::storage::TILE_GROUPS_FILE_NAME
+
+use std::collections::HashSet;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::error::{CoreError, Result};
+use crate::model::{Note, NoteGeometry, NoteId, NoteKind};
+
+/// Most tiles that can share a window. More than fit into one; keeps a runaway script
+/// from making one that nobody can use.
+pub const MAX_GROUP_MEMBERS: usize = 16;
+
+/// Identifier of a group. Like a [`NoteId`], it sorts by creation time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GroupId(Uuid);
+
+impl fmt::Display for GroupId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// How the notes of a group share its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GroupLayout {
+    /// Below each other. Each can be collapsed to its header.
+    #[default]
+    Stack,
+    /// One at a time, with a tab for each.
+    Tabs,
+}
+
+impl GroupLayout {
+    /// The layout after clicking the button that changes it.
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Stack => Self::Tabs,
+            Self::Tabs => Self::Stack,
+        }
+    }
+}
+
+/// On which side of another note one is put.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Before,
+    After,
+}
+
+/// Notes whose tiles share a window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TileGroup {
+    pub id: GroupId,
+    #[serde(default)]
+    layout: GroupLayout,
+    /// At least two, in the order they are shown.
+    members: Vec<NoteId>,
+    /// The one that is in front when the window opens; see [`Self::front`].
+    #[serde(default)]
+    pub active_member: Option<NoteId>,
+    /// The place and size of the window while it is not rolled up.
+    #[serde(default)]
+    pub geometry: NoteGeometry,
+    /// With `always_on_top`, the layer of the window, as for a [`Note`].
+    #[serde(default)]
+    pub kind: NoteKind,
+    #[serde(default)]
+    pub always_on_top: bool,
+    /// Whether the window is rolled up to its title bar.
+    #[serde(default)]
+    pub shaded: bool,
+    /// Those of which a stack shows only the header.
+    #[serde(default)]
+    collapsed_members: Vec<NoteId>,
+}
+
+impl TileGroup {
+    /// The window of `host`, before others join it.
+    fn around(host: &Note, layout: GroupLayout) -> Self {
+        Self {
+            id: GroupId(Uuid::now_v7()),
+            layout,
+            members: vec![host.id],
+            active_member: None,
+            geometry: host.geometry.sanitized(),
+            kind: host.kind,
+            always_on_top: host.always_on_top,
+            shaded: host.shaded,
+            collapsed_members: Vec::new(),
+        }
+    }
+
+    /// The notes in it, in the order they are shown.
+    pub fn members(&self) -> &[NoteId] {
+        &self.members
+    }
+
+    pub fn layout(&self) -> GroupLayout {
+        self.layout
+    }
+
+    /// Changes how the notes share the window, and its height with that: a stack is as
+    /// high as all of them, and tabs are as high as one.
+    pub fn set_layout(&mut self, layout: GroupLayout) {
+        if self.layout == layout {
+            return;
+        }
+        self.layout = layout;
+        let count = self.members.len() as f32;
+        match layout {
+            GroupLayout::Stack => self.geometry.height *= count,
+            GroupLayout::Tabs => self.geometry.height /= count,
+        }
+    }
+
+    pub fn contains(&self, note: NoteId) -> bool {
+        self.members.contains(&note)
+    }
+
+    /// The note that is in front when the window opens.
+    pub fn front(&self) -> NoteId {
+        self.active_member
+            .filter(|note| self.contains(*note))
+            .unwrap_or(self.members[0])
+    }
+
+    /// Shows the note in front that is there in `before`, an earlier state of this group. If
+    /// it has left since then, that is the one after it, or else the one before it.
+    pub fn keep_front_of(&mut self, before: &Self) {
+        let front = before.index_of(before.front()).unwrap_or(0);
+        let (earlier, later) = before.members.split_at(front);
+        let mut candidates = later.iter().chain(earlier.iter().rev());
+        if let Some(note) = candidates.find(|note| self.contains(**note)) {
+            self.active_member = Some(*note);
+        }
+    }
+
+    pub fn is_collapsed(&self, note: NoteId) -> bool {
+        self.collapsed_members.contains(&note)
+    }
+
+    /// Collapses a member to its header, or shows all of it again.
+    pub fn set_collapsed(&mut self, note: NoteId, collapsed: bool) {
+        self.collapsed_members.retain(|other| *other != note);
+        if collapsed && self.contains(note) {
+            self.collapsed_members.push(note);
+        }
+    }
+
+    /// Moves a member to the place `index`, or to the last one if there are fewer.
+    pub fn move_member(&mut self, note: NoteId, index: usize) {
+        if let Some(from) = self.index_of(note) {
+            self.members.remove(from);
+            self.members.insert(index.min(self.members.len()), note);
+        }
+    }
+
+    fn index_of(&self, note: NoteId) -> Option<usize> {
+        self.members.iter().position(|member| *member == note)
+    }
+
+    /// Makes room for one more: behind tabs, a window has the size of the largest tile,
+    /// and a stack has the height of all of them.
+    fn grow_for(&mut self, guest: &Note) {
+        let size = guest.geometry.sanitized();
+        match self.layout {
+            GroupLayout::Stack => self.geometry.height += size.height,
+            GroupLayout::Tabs => {
+                self.geometry.width = self.geometry.width.max(size.width);
+                self.geometry.height = self.geometry.height.max(size.height);
+            }
+        }
+    }
+
+    /// Takes a member out, and with it its share of the height of a stack.
+    fn remove(&mut self, note: NoteId) {
+        let Some(index) = self.index_of(note) else {
+            return;
+        };
+        if self.layout == GroupLayout::Stack {
+            let count = self.members.len() as f32;
+            self.geometry.height *= (count - 1.) / count;
+        }
+        self.members.remove(index);
+        self.collapsed_members.retain(|member| *member != note);
+        if self.active_member == Some(note) {
+            let next = self.members.get(index).or(self.members.last());
+            self.active_member = next.copied();
+        }
+    }
+}
+
+/// The note that is left when a group ends. The window is left to it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LastMember {
+    pub note: NoteId,
+    window: NoteGeometry,
+}
+
+impl LastMember {
+    /// The bounds of its tile from now on: where the group was, in its `own` size.
+    pub fn geometry(&self, own: NoteGeometry) -> NoteGeometry {
+        NoteGeometry {
+            x: self.window.x,
+            y: self.window.y,
+            ..own
+        }
+    }
+}
+
+/// Where the tile of a note stands that has left the window at `window`, unless the user
+/// says so: where it was before, in its `own` bounds, but not on the header of that window.
+pub(crate) fn place_outside(own: NoteGeometry, window: NoteGeometry) -> NoteGeometry {
+    const HEADER: f32 = 40.;
+    let covers_header = (own.x - window.x).abs() < HEADER && (own.y - window.y).abs() < HEADER;
+    if covers_header {
+        NoteGeometry {
+            x: window.x + HEADER,
+            y: window.y + HEADER,
+            ..own
+        }
+    } else {
+        own
+    }
+}
+
+/// What [`TileGroups::join`] has done.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Joined {
+    pub group: GroupId,
+    /// Notes whose own groups have ended, because the others are in this one now.
+    pub left_over: Vec<LastMember>,
+}
+
+/// All groups of a library. A note is in at most one of them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TileGroups(Vec<TileGroup>);
+
+impl TileGroups {
+    /// Takes `groups` over from where they are stored, as far as they make sense. What
+    /// is left are members that are tiles, as `is_tile` says, each in the first group
+    /// that names it, and groups with at least two of them.
+    pub(crate) fn from_stored(
+        mut groups: Vec<TileGroup>,
+        is_tile: impl Fn(NoteId) -> bool,
+    ) -> Self {
+        let mut seen = HashSet::new();
+        for group in &mut groups {
+            let surplus: Vec<_> = group
+                .members
+                .iter()
+                .copied()
+                .filter(|note| !seen.insert(*note) || !is_tile(*note))
+                .collect();
+            for note in surplus {
+                group.remove(note);
+            }
+            group.geometry = group.geometry.sanitized();
+        }
+        groups.retain(|group| group.members.len() > 1);
+        Self(groups)
+    }
+
+    pub(crate) fn as_slice(&self) -> &[TileGroup] {
+        &self.0
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &TileGroup> {
+        self.0.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, id: GroupId) -> Option<&TileGroup> {
+        self.0.iter().find(|group| group.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: GroupId) -> Option<&mut TileGroup> {
+        self.0.iter_mut().find(|group| group.id == id)
+    }
+
+    /// The group that `note` is in.
+    pub fn of(&self, note: NoteId) -> Option<&TileGroup> {
+        self.0.iter().find(|group| group.contains(note))
+    }
+
+    pub fn of_mut(&mut self, note: NoteId) -> Option<&mut TileGroup> {
+        self.0.iter_mut().find(|group| group.contains(note))
+    }
+
+    /// Puts the tiles of `guests` into the window of `host`, next to that one and in
+    /// their order. They leave the groups they were in.
+    ///
+    /// If that window showed `host` alone, it becomes a group at the same place. Without a
+    /// `layout`, that is a stack, and one that is a group already stays as it is. Which
+    /// note is in front there is up to the caller ([`TileGroup::active_member`]).
+    ///
+    /// Nothing changes if that is not possible.
+    pub fn join(
+        &mut self,
+        host: &Note,
+        guests: &[&Note],
+        layout: Option<GroupLayout>,
+        side: Side,
+    ) -> Result<Joined> {
+        let mut all = HashSet::from([host.id]);
+        if guests.is_empty() || !guests.iter().all(|guest| all.insert(guest.id)) {
+            return Err(CoreError::InvalidGroup(
+                "a group needs at least two different notes",
+            ));
+        }
+        let mut groups = self.clone();
+        let mut left_over = Vec::new();
+        for guest in guests {
+            let is_there = groups
+                .of(host.id)
+                .is_some_and(|group| group.contains(guest.id));
+            if !is_there {
+                left_over.extend(groups.leave(guest.id));
+            }
+        }
+        left_over.retain(|last| !all.contains(&last.note));
+
+        let (place, mut group) = match groups.0.iter().position(|group| group.contains(host.id)) {
+            Some(place) => (place, groups.0.remove(place)),
+            None => {
+                let group = TileGroup::around(host, layout.unwrap_or_default());
+                (groups.0.len(), group)
+            }
+        };
+        if let Some(layout) = layout {
+            group.set_layout(layout);
+        }
+        for guest in guests {
+            match group.index_of(guest.id) {
+                Some(index) => {
+                    group.members.remove(index);
+                }
+                None => group.grow_for(guest),
+            }
+        }
+        if group.members.len() + guests.len() > MAX_GROUP_MEMBERS {
+            return Err(CoreError::InvalidGroup("too many notes for one window"));
+        }
+        let host = group.index_of(host.id).unwrap_or(0);
+        let index = match side {
+            Side::Before => host,
+            Side::After => host + 1,
+        };
+        let ids = guests.iter().map(|guest| guest.id);
+        group.members.splice(index..index, ids);
+
+        let id = group.id;
+        groups.0.insert(place, group);
+        *self = groups;
+        Ok(Joined {
+            group: id,
+            left_over,
+        })
+    }
+
+    /// Gives the tile of `note` a window of its own again. If only one other note is left
+    /// then, the group ends, too.
+    pub fn leave(&mut self, note: NoteId) -> Option<LastMember> {
+        let index = self.0.iter().position(|group| group.contains(note))?;
+        self.0[index].remove(note);
+        if self.0[index].members.len() > 1 {
+            return None;
+        }
+        let group = self.0.remove(index);
+        Some(LastMember {
+            note: *group.members.first()?,
+            window: group.geometry,
+        })
+    }
+
+    /// Ends a group. Each of its notes has a window of its own again.
+    pub fn dissolve(&mut self, id: GroupId) {
+        self.0.retain(|group| group.id != id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tile(width: f32, height: f32) -> Note {
+        let mut note = Note::new("");
+        note.tile_open = true;
+        note.geometry = NoteGeometry {
+            x: 10.,
+            y: 20.,
+            width,
+            height,
+        };
+        note
+    }
+
+    fn tiles<const N: usize>() -> [Note; N] {
+        std::array::from_fn(|_| tile(300., 200.))
+    }
+
+    fn members(groups: &TileGroups, note: &Note) -> Vec<NoteId> {
+        let group = groups.of(note.id);
+        group.map_or(Vec::new(), |group| group.members().to_vec())
+    }
+
+    fn size(groups: &TileGroups, note: &Note) -> (f32, f32) {
+        let geometry = groups.of(note.id).expect("a group").geometry;
+        (geometry.width, geometry.height)
+    }
+
+    #[test]
+    fn tiles_join_the_window_of_another() {
+        let [a, b, c, d] = tiles();
+        let mut groups = TileGroups::default();
+        let joined = groups
+            .join(&a, &[&b], Some(GroupLayout::Tabs), Side::After)
+            .expect("join");
+        assert_eq!(joined.left_over, []);
+        assert_eq!(members(&groups, &a), [a.id, b.id]);
+        assert_eq!(groups.of(b.id), groups.get(joined.group));
+        let group = groups.get(joined.group).expect("the group");
+        assert_eq!(group.layout(), GroupLayout::Tabs);
+        assert_eq!(group.front(), a.id);
+
+        // More of them, on either side of any member. The layout stays.
+        let again = groups
+            .join(&b, &[&c, &d], None, Side::Before)
+            .expect("join");
+        assert_eq!(again.group, joined.group);
+        assert_eq!(members(&groups, &a), [a.id, c.id, d.id, b.id]);
+        assert_eq!(groups.of(a.id).expect("group").layout(), GroupLayout::Tabs);
+
+        // Those that are there already only move.
+        let before = size(&groups, &a);
+        groups
+            .join(&d, &[&a], Some(GroupLayout::Tabs), Side::After)
+            .expect("move");
+        assert_eq!(members(&groups, &a), [c.id, d.id, a.id, b.id]);
+        assert_eq!(size(&groups, &a), before);
+        assert_eq!(groups.iter().count(), 1);
+    }
+
+    #[test]
+    fn a_stack_is_as_high_as_all_of_its_notes() {
+        let [a, b, c] = tiles();
+        let mut groups = TileGroups::default();
+        let join = |groups: &mut TileGroups, guest: &Note, layout| {
+            groups
+                .join(&a, &[guest], Some(layout), Side::After)
+                .expect("join")
+        };
+        join(&mut groups, &b, GroupLayout::Tabs);
+        assert_eq!(size(&groups, &a), (300., 200.));
+        // The window that has tabs becomes a stack with the next one.
+        join(&mut groups, &c, GroupLayout::Stack);
+        assert_eq!(size(&groups, &a), (300., 600.));
+        join(&mut groups, &c, GroupLayout::Tabs);
+        assert_eq!(size(&groups, &a), (300., 200.));
+    }
+
+    #[test]
+    fn a_note_that_leaves_does_not_cover_the_others() {
+        let window = tile(300., 200.).geometry;
+        let own = |x, y| NoteGeometry {
+            x,
+            y,
+            width: 250.,
+            height: 150.,
+        };
+        assert_eq!(place_outside(own(10., 20.), window), own(50., 60.));
+        assert_eq!(place_outside(own(30., 0.), window), own(50., 60.));
+        // The header can still be reached.
+        assert_eq!(place_outside(own(10., 90.), window), own(10., 90.));
+        assert_eq!(place_outside(own(-400., 20.), window), own(-400., 20.));
+    }
+
+    #[test]
+    fn a_group_takes_over_the_window_of_its_host() {
+        let mut host = tile(300., 200.);
+        host.always_on_top = true;
+        host.shaded = true;
+        let mut wide = tile(500., 100.);
+        wide.kind = NoteKind::Tile;
+        let tall = tile(200., 400.);
+
+        for (layout, expected) in [
+            (GroupLayout::Tabs, (500., 400.)),
+            (GroupLayout::Stack, (300., 700.)),
+        ] {
+            let mut groups = TileGroups::default();
+            let joined = groups.join(&host, &[&wide, &tall], Some(layout), Side::After);
+            let group = groups.get(joined.expect("join").group).expect("the group");
+            assert!(group.always_on_top && group.shaded);
+            assert_eq!(group.kind, NoteKind::Sticky);
+            assert_eq!((group.geometry.x, group.geometry.y), (10., 20.));
+            assert_eq!(size(&groups, &host), expected, "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn a_note_is_in_one_group_only() {
+        let [a, b, c, d, e] = tiles();
+        let mut groups = TileGroups::default();
+        let join = |groups: &mut TileGroups, host: &Note, guests: &[&Note]| {
+            groups
+                .join(host, guests, Some(GroupLayout::Tabs), Side::After)
+                .expect("join")
+        };
+        join(&mut groups, &a, &[&b]);
+        join(&mut groups, &c, &[&d, &e]);
+
+        // The group of c goes on without e, but a is alone without b.
+        let joined = join(&mut groups, &d, &[&b]);
+        let left: Vec<_> = joined.left_over.iter().map(|last| last.note).collect();
+        assert_eq!(left, [a.id]);
+        assert_eq!(members(&groups, &b), [c.id, d.id, b.id, e.id]);
+        assert_eq!(groups.of(a.id), None);
+
+        // A whole group moves. Nobody is left over, not even in between.
+        join(&mut groups, &a, &[&b, &c]);
+        let joined = join(&mut groups, &d, &[&a, &b, &c]);
+        assert_eq!(joined.left_over, []);
+        assert_eq!(members(&groups, &e), [d.id, a.id, b.id, c.id, e.id]);
+        assert_eq!(groups.iter().count(), 1);
+    }
+
+    #[test]
+    fn impossible_groups_change_nothing() {
+        let [a, b] = tiles();
+        let many: Vec<_> = (0..MAX_GROUP_MEMBERS).map(|_| tile(300., 200.)).collect();
+        let many: Vec<_> = many.iter().collect();
+        let mut groups = TileGroups::default();
+        groups
+            .join(&a, &[&b], Some(GroupLayout::Tabs), Side::After)
+            .expect("join");
+        let before = groups.clone();
+        for guests in [&[][..], &[&a], &[&b, &b], &many] {
+            let joined = groups.join(&a, guests, Some(GroupLayout::Tabs), Side::After);
+            assert!(matches!(joined, Err(CoreError::InvalidGroup(_))));
+            assert_eq!(groups, before);
+        }
+    }
+
+    #[test]
+    fn the_last_one_keeps_the_window_in_its_own_size() {
+        let [a, b, c] = tiles();
+        let mut groups = TileGroups::default();
+        let id = groups
+            .join(&a, &[&b, &c], Some(GroupLayout::Stack), Side::After)
+            .expect("join")
+            .group;
+        let group = groups.get_mut(id).expect("the group");
+        group.active_member = Some(b.id);
+        group.set_collapsed(b.id, true);
+        group.geometry.x = 700.;
+
+        assert_eq!(groups.leave(b.id), None);
+        assert_eq!(members(&groups, &a), [a.id, c.id]);
+        assert_eq!(size(&groups, &a), (300., 400.), "without a third of it");
+        let group = groups.get(id).expect("the group");
+        assert_eq!(group.front(), c.id, "the one after it");
+        assert!(!group.is_collapsed(b.id));
+
+        let last = groups.leave(c.id).expect("the end");
+        assert_eq!(last.note, a.id);
+        let expected = NoteGeometry {
+            x: 700.,
+            ..a.geometry
+        };
+        assert_eq!(last.geometry(a.geometry), expected);
+        assert!(groups.is_empty());
+        assert_eq!(groups.leave(a.id), None);
+    }
+
+    #[test]
+    fn another_note_comes_to_the_front_when_that_one_leaves() {
+        let [a, b, c, d] = tiles();
+        let mut groups = TileGroups::default();
+        let joined = groups.join(&a, &[&b, &c, &d], None, Side::After);
+        let id = joined.expect("join").group;
+        let mut before = groups.get(id).expect("the group").clone();
+        // As it is stored, without the one that is in front now.
+        let front_without = |before: &TileGroup, gone: &[&Note]| {
+            let mut group = groups.get(id).expect("the group").clone();
+            for note in gone {
+                group.remove(note.id);
+            }
+            group.keep_front_of(before);
+            group.front()
+        };
+        before.active_member = Some(c.id);
+        assert_eq!(front_without(&before, &[]), c.id);
+        assert_eq!(front_without(&before, &[&a]), c.id);
+        assert_eq!(front_without(&before, &[&c]), d.id);
+        assert_eq!(front_without(&before, &[&c, &d]), b.id);
+    }
+
+    #[test]
+    fn members_can_be_arranged_and_collapsed() {
+        let [a, b, c, outsider] = tiles();
+        let mut groups = TileGroups::default();
+        let id = groups
+            .join(&a, &[&b, &c], Some(GroupLayout::Stack), Side::After)
+            .expect("join")
+            .group;
+        let group = groups.get_mut(id).expect("the group");
+        for (note, index, expected) in [
+            (a.id, 1, [b.id, a.id, c.id]),
+            (b.id, 9, [a.id, c.id, b.id]),
+            (b.id, 0, [b.id, a.id, c.id]),
+            (outsider.id, 0, [b.id, a.id, c.id]),
+        ] {
+            group.move_member(note, index);
+            assert_eq!(group.members(), expected);
+        }
+
+        group.set_collapsed(a.id, true);
+        group.set_collapsed(a.id, true);
+        group.set_collapsed(outsider.id, true);
+        assert!(group.is_collapsed(a.id) && !group.is_collapsed(outsider.id));
+        group.set_collapsed(a.id, false);
+        assert!(!group.is_collapsed(a.id));
+
+        groups.dissolve(id);
+        assert!(groups.is_empty());
+    }
+
+    #[test]
+    fn stored_groups_are_put_right() {
+        let [a, b, c, d, closed] = tiles();
+        let group = |members: &[&Note]| TileGroup {
+            members: members.iter().map(|note| note.id).collect(),
+            active_member: Some(closed.id),
+            geometry: NoteGeometry {
+                height: f32::NAN,
+                ..NoteGeometry::default()
+            },
+            ..TileGroup::around(&a, GroupLayout::Tabs)
+        };
+        let stored = vec![
+            group(&[&a, &closed, &b, &a]),
+            // b is in the first one, and one alone makes no group.
+            group(&[&b, &c]),
+            group(&[&d, &closed]),
+            group(&[]),
+        ];
+        let groups = TileGroups::from_stored(stored, |id| id != closed.id);
+        let ids: Vec<_> = groups
+            .iter()
+            .map(|group| group.members().to_vec())
+            .collect();
+        assert_eq!(ids, [[b.id, a.id]]);
+        let group = groups.of(a.id).expect("the group");
+        assert!(group.contains(group.front()));
+        assert_eq!(group.geometry, NoteGeometry::default());
+    }
+
+    #[test]
+    fn a_group_is_written_in_plain_words() {
+        let [a, b] = tiles();
+        let mut groups = TileGroups::default();
+        groups
+            .join(&a, &[&b], Some(GroupLayout::Tabs), Side::After)
+            .expect("join");
+        let group = groups.of(a.id).expect("the group");
+        let json = serde_json::to_value(group).expect("serialize");
+        assert_eq!(json["layout"], "tabs");
+        assert_eq!(json["members"], serde_json::json!([a.id, b.id]));
+        let read: TileGroup = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(&read, group);
+
+        // Only what a group cannot do without has to be there.
+        let bare = serde_json::json!({ "id": group.id, "members": [a.id, b.id] });
+        let read: TileGroup = serde_json::from_value(bare).expect("deserialize");
+        assert_eq!(read.layout(), GroupLayout::Stack);
+        assert_eq!(read.front(), a.id);
+    }
+}

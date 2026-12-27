@@ -420,7 +420,7 @@ pub(crate) mod win32 {
         style
     }
 
-    pub(super) fn read_ex_style(hwnd: HWND) -> Result<WINDOW_EX_STYLE> {
+    pub(crate) fn read_ex_style(hwnd: HWND) -> Result<WINDOW_EX_STYLE> {
         // A zero return is ambiguous, so clear the error slot to tell a
         // genuine zero style from a failure.
         // SAFETY: plain thread-local error slot write.

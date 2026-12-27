@@ -757,6 +757,109 @@ fn changing_links_drops_those_to_deleted_notes() {
 }
 
 #[test]
+fn tiles_can_share_a_window() {
+    let data = tempfile::tempdir().expect("data");
+    let key = format!(
+        "floret-cli-group-{}",
+        &uuid::Uuid::now_v7().simple().to_string()[..12]
+    );
+    let base = [
+        "--data-dir",
+        data.path().to_str().expect("utf8 path"),
+        "--instance-key",
+        &key,
+    ];
+    let run = |args: &[&str]| run_cli(&[&base[..], args].concat(), None);
+    let run_json = |args: &[&str]| json_stdout(&run(&[&["--json"], args].concat()));
+    let tile = |args: &[&str]| run_json(&[&["tile"], args].concat());
+    let [idea, plan, log] = ["Idea", "Plan", "Log"].map(|body| {
+        let created = run_json(&["note", "create", "--body", body]);
+        created["note"]["id"].as_str().expect("id").to_owned()
+    });
+    // The layout, the note in front and the ids of all of them.
+    let shown = |group: &Value| {
+        let notes = group["notes"].as_array().expect("notes");
+        let ids: Vec<_> = notes.iter().map(|note| note["id"].clone()).collect();
+        json!([group["layout"], group["front"], ids])
+    };
+    let listed = || -> Vec<Value> {
+        let listed = tile(&["groups"]);
+        let groups = listed["groups"].as_array().expect("groups");
+        assert_eq!(listed["total"], groups.len());
+        groups.iter().map(shown).collect()
+    };
+    let nothing: [Value; 0] = [];
+
+    let text = stdout_str(&run(&["tile", "groups"]));
+    assert_eq!(text, "No tiles share a window.\n");
+
+    // They need not be tiles before.
+    let grouped = tile(&["group", &idea, &plan]);
+    assert_eq!(
+        shown(&grouped["group"]),
+        json!(["stack", idea, [idea, plan]])
+    );
+    assert_eq!(grouped["changed"], true);
+    assert_eq!(grouped["group"]["notes"][1]["tile_open"], true);
+    assert_eq!(tile(&["group", &idea, &plan])["changed"], false);
+
+    // The window of the first one keeps its layout unless another one is asked for.
+    tile(&["group", &plan, &log]);
+    let all = json!([idea, plan, log]);
+    assert_eq!(listed(), [json!(["stack", plan, all])]);
+    let (guard, rx) = NativeInstanceGuard::acquire_with_key(&key).expect("acquire primary");
+    let rx = rx.expect("primary receiver");
+    let as_tabs = tile(&["group", &idea, &plan, &log, "--layout", "tabs"]);
+    assert_eq!(as_tabs["gui_notified"], true);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).expect("open_tile"),
+        InstanceMessage::OpenTile(idea.clone())
+    );
+    assert_eq!(listed(), [json!(["tabs", idea, all])]);
+
+    // A layer is that of the window.
+    tile(&["open", &log, "--layer", "desktop"]);
+    let text = stdout_str(&run(&["tile", "groups"]));
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines[0], "tabs (desktop)");
+    assert!(
+        lines[1].starts_with("* ") && lines[1].ends_with("  Idea"),
+        "{text}"
+    );
+    assert!(
+        lines[2].starts_with("  ") && lines[2].ends_with("  Plan"),
+        "{text}"
+    );
+
+    while rx.recv_timeout(Duration::from_millis(200)).is_ok() {}
+    let ungrouped = tile(&["ungroup", &idea]);
+    assert_eq!(ungrouped["note"]["tile_open"], true);
+    assert_eq!(ungrouped["changed"], true);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).expect("reload"),
+        InstanceMessage::Reload
+    );
+    assert_eq!(tile(&["ungroup", &idea])["gui_notified"], false);
+    drop((guard, rx));
+    assert_eq!(listed(), [json!(["tabs", plan, [plan, log]])]);
+    let closed = tile(&["close", &log]);
+    assert_eq!(closed["note"]["tile_open"], false);
+    assert_eq!(closed["changed"], true);
+    assert_eq!(tile(&["close", &log])["changed"], false);
+    assert_eq!(listed(), nothing);
+    assert_eq!(tile(&["list"])["total"], 2);
+
+    let twice = run(&["--json", "tile", "group", &idea, &idea]);
+    let error: Value = serde_json::from_slice(&twice.stderr).expect("json stderr");
+    assert_eq!(twice.status.code(), Some(2));
+    assert_eq!(error["error"]["code"], "invalid_input");
+    let alone = run(&["--json", "tile", "group", &idea]);
+    let error: Value = serde_json::from_slice(&alone.stderr).expect("json stderr");
+    assert_eq!(error["error"]["code"], "usage");
+    assert_eq!(listed(), nothing);
+}
+
+#[test]
 fn clap_usage_error_respects_json_flag() {
     let out = run_cli(&["--json", "note", "--no-such-flag"], None);
     assert_eq!(out.status.code(), Some(2));
@@ -828,7 +931,7 @@ fn mcp_subcommand_speaks_stdio_jsonrpc_and_persists_notes() {
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
 
     let tools = lines[1]["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 15);
+    assert_eq!(tools.len(), 18);
 
     assert!(lines[2]["result"].get("isError").is_none());
     let created: Value = serde_json::from_str(
@@ -845,7 +948,7 @@ fn mcp_subcommand_speaks_stdio_jsonrpc_and_persists_notes() {
         "# From CLI MCP\n\n- [ ] verify disk persistence\n"
     );
 
-    // Read-only mode exposes only the 6 read-only tools.
+    // Read-only mode exposes only the 7 read-only tools.
     let ro_req = format!(
         "{}\n",
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
@@ -861,7 +964,7 @@ fn mcp_subcommand_speaks_stdio_jsonrpc_and_persists_notes() {
             .as_array()
             .expect("ro tools")
             .len(),
-        6
+        7
     );
 }
 

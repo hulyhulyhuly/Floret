@@ -8,6 +8,7 @@ mod color;
 pub mod config;
 pub mod error;
 pub mod fuzzy;
+pub mod groups;
 pub mod i18n;
 pub mod links;
 pub mod markdown;

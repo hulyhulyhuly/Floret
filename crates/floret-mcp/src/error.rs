@@ -161,7 +161,8 @@ impl From<CoreError> for ServiceError {
             | CoreError::PathTraversal(_)
             | CoreError::UnsupportedImportFile(_)
             | CoreError::TooLarge { .. }
-            | CoreError::InvalidLink(_) => ErrorKind::InvalidInput,
+            | CoreError::InvalidLink(_)
+            | CoreError::InvalidGroup(_) => ErrorKind::InvalidInput,
             CoreError::DataDirBusy | CoreError::DataDirLocked(_) => ErrorKind::Busy,
             // `DataDirMoved` returned above.
             CoreError::DataDirMoved { .. }

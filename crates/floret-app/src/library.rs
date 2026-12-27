@@ -9,12 +9,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use floret_core::groups::{GroupLayout, Side, TileGroup, TileGroups};
 use floret_core::links::{FoundNote, LinkGraph, LinkTarget, LinkedNote};
 use floret_core::model::{
     CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, display_order,
 };
 use floret_core::search::{SearchQuery, collect_tags};
-use floret_core::storage::{DeleteMode, FsNoteStore, NoteStore as _};
+use floret_core::storage::{DeleteMode, FsNoteStore, NoteStore as _, TileChange};
 use floret_core::{CoreError, Result};
 
 use crate::pending::PendingChanges;
@@ -63,6 +64,9 @@ pub struct NoteLibrary {
     tags: Vec<(String, usize)>,
     /// The links between `notes`, also those in their texts.
     links: LinkGraph,
+    /// Which tiles share a window. What is in front there may be newer than on disk; see
+    /// [`Self::bring_to_front`].
+    groups: TileGroups,
     /// Set while the data folder is copied elsewhere: a write now would land
     /// in the folder being left behind, so every mutation fails with
     /// [`CoreError::DataDirBusy`] instead (editors keep such text unsaved and
@@ -81,6 +85,7 @@ impl NoteLibrary {
             categories: Vec::new(),
             tags: Vec::new(),
             links: LinkGraph::default(),
+            groups: TileGroups::default(),
             read_only: false,
             pending: PendingChanges::default(),
         };
@@ -111,9 +116,17 @@ impl NoteLibrary {
         );
         notes.sort_by(display_order);
         let categories = self.store.list_categories()?;
-        let changed = notes != self.notes || categories != self.categories;
+        let groups = match self.store.tile_groups() {
+            Ok(groups) => self.with_fronts(groups),
+            Err(error) => {
+                tracing::warn!(%error, "cannot read which tiles share a window; leaving them as they are");
+                self.groups.clone()
+            }
+        };
+        let changed = notes != self.notes || categories != self.categories || groups != self.groups;
         self.notes = notes;
         self.categories = categories;
+        self.groups = groups;
         if changed {
             self.refresh_tags();
             self.refresh_links();
@@ -296,38 +309,198 @@ impl NoteLibrary {
         Ok(targets.filter(is_deleted).collect())
     }
 
-    /// While the store is busy the flag is kept and written by
-    /// [`Self::save_pending`]; the error is still returned.
-    pub fn set_tile_open(&mut self, id: NoteId, open: bool) -> Result<bool> {
+    // ----- Tiles -----------------------------------------------------------
+
+    /// Marks the note as shown as a tile. While the store is busy that is kept
+    /// and written by [`Self::save_pending`]; the error is still returned.
+    pub fn open_tile(&mut self, id: NoteId) -> Result<bool> {
         self.pending.drop_tile_open(id);
-        let result = self.modify(id, |note| replace(&mut note.tile_open, open));
-        if matches!(
-            result,
-            Err(CoreError::DataDirBusy | CoreError::DataDirLocked(_))
-        ) {
-            self.pending.keep_tile_open(id, open);
+        let result = self.modify(id, |note| replace(&mut note.tile_open, true));
+        if result.as_ref().is_err_and(is_busy) {
+            self.pending.keep_tile_open(id, true);
         }
         result
     }
 
+    /// Marks the tiles of `ids` as closed. They leave the windows they share with
+    /// others. While the store is busy that is kept like in [`Self::open_tile`].
+    pub fn close_tiles(&mut self, ids: &[NoteId]) -> Result<bool> {
+        for id in ids {
+            self.pending.drop_tile_open(*id);
+        }
+        let is_open = |id: &NoteId| {
+            self.groups.of(*id).is_some() || self.note(*id).is_some_and(|note| note.tile_open)
+        };
+        let open: Vec<_> = ids.iter().copied().filter(is_open).collect();
+        if open.is_empty() {
+            return Ok(false);
+        }
+        let result = self
+            .ensure_writable()
+            .and_then(|()| self.store.close_tiles(&open));
+        match result {
+            Ok(change) => Ok(self.adopt(change)),
+            Err(error) => {
+                for id in open {
+                    if is_busy(&error) {
+                        self.pending.keep_tile_open(id, false);
+                    }
+                    // Nothing shows them any more all the same.
+                    self.groups.leave(id);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// The window that the tile of `id` shares with others, if it does.
+    pub fn tile_group(&self, id: NoteId) -> Option<&TileGroup> {
+        self.groups.of(id)
+    }
+
+    /// All notes in the window of the tile of `id`, in their order; just that one if it
+    /// has a window to itself, and none if it does not exist.
+    pub fn tile_members(&self, id: NoteId) -> &[NoteId] {
+        match self.groups.of(id) {
+            Some(group) => group.members(),
+            None => self
+                .note(id)
+                .map_or(&[], |note| std::slice::from_ref(&note.id)),
+        }
+    }
+
+    /// The note that is in front in the window of the tile of `id`.
+    pub fn front_of(&self, id: NoteId) -> NoteId {
+        self.groups.of(id).map_or(id, TileGroup::front)
+    }
+
+    /// Shows the note in front in the window it shares with others.
+    ///
+    /// The user does that all the time, so it does not wait for the disk. It is stored by
+    /// [`Self::save_fronts`].
+    pub fn bring_to_front(&mut self, id: NoteId) -> bool {
+        match self.groups.of_mut(id) {
+            Some(group) if group.front() != id => {
+                group.active_member = Some(id);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Stores which notes are in front, for when their windows open the next time.
+    pub fn save_fronts(&mut self) -> Result<()> {
+        if self.groups.is_empty() {
+            return Ok(());
+        }
+        self.ensure_writable()?;
+        self.store.update_tile_groups(|stored| {
+            *stored = self.with_fronts(std::mem::take(stored));
+            Ok::<_, CoreError>(())
+        })?;
+        Ok(())
+    }
+
+    /// `groups` as just read from disk, with the notes in front that are there now.
+    fn with_fronts(&self, mut groups: TileGroups) -> TileGroups {
+        for shown in self.groups.iter() {
+            if shown.active_member.is_some()
+                && let Some(group) = groups.get_mut(shown.id)
+            {
+                group.keep_front_of(shown);
+            }
+        }
+        groups
+    }
+
+    /// Puts the tiles of `guests` into the window of `host`; see
+    /// [`FsNoteStore::join_tiles`].
+    pub fn join_tiles(
+        &mut self,
+        host: NoteId,
+        guests: &[NoteId],
+        layout: Option<GroupLayout>,
+        side: Side,
+    ) -> Result<bool> {
+        self.ensure_writable()?;
+        let change = self.store.join_tiles(host, guests, layout, side)?;
+        Ok(self.adopt(change))
+    }
+
+    /// Gives the tile of `id` a window of its own again; see
+    /// [`FsNoteStore::detach_tile`].
+    pub fn detach_tile(&mut self, id: NoteId, place: Option<NoteGeometry>) -> Result<bool> {
+        self.ensure_writable()?;
+        let place = place.map(NoteGeometry::sanitized);
+        let change = self.store.detach_tile(id, place)?;
+        Ok(self.adopt(change))
+    }
+
+    fn adopt(&mut self, change: TileChange) -> bool {
+        self.groups = self.with_fronts(change.groups);
+        for note in change.notes {
+            self.cache_stored(note);
+        }
+        change.changed
+    }
+
+    /// Changes the window that the tile of `id` shares with others. `Ok(false)` if it has
+    /// one to itself.
+    pub fn update_group(&mut self, id: NoteId, change: impl Fn(&mut TileGroup)) -> Result<bool> {
+        let Some(group) = self.groups.of(id) else {
+            return Ok(false);
+        };
+        let (group_id, mut preview) = (group.id, group.clone());
+        change(&mut preview);
+        if preview == *group {
+            return Ok(false);
+        }
+        self.ensure_writable()?;
+        let (groups, ()) = self.store.update_tile_groups(|stored| {
+            *stored = self.with_fronts(std::mem::take(stored));
+            if let Some(group) = stored.get_mut(group_id) {
+                change(group);
+            }
+            Ok::<_, CoreError>(())
+        })?;
+        self.groups = groups;
+        Ok(true)
+    }
+
+    /// Rolls the window of the note's tile up, or down again.
     pub fn set_shaded(&mut self, id: NoteId, shaded: bool) -> Result<bool> {
+        if self.groups.of(id).is_some() {
+            return self.update_group(id, |group| group.shaded = shaded);
+        }
         self.modify(id, |note| replace(&mut note.shaded, shaded))
     }
 
-    /// Sets the note's presentation kind and always-on-top flag together,
-    /// so a layer change is one write.
+    /// Moves the window of the note's tile to another layer: kind and always-on-top flag
+    /// together, so that is one write.
     pub fn set_layer(&mut self, id: NoteId, kind: NoteKind, on_top: bool) -> Result<bool> {
+        if self.groups.of(id).is_some() {
+            return self.update_group(id, |group| {
+                group.kind = kind;
+                group.always_on_top = on_top;
+            });
+        }
         self.modify(id, |note| {
             let kind_changed = replace(&mut note.kind, kind);
             replace(&mut note.always_on_top, on_top) | kind_changed
         })
     }
 
-    /// Stores window geometry (sanitized, so it always round-trips as JSON).
+    /// Stores where the window of the note's tile is (sanitized, so it always
+    /// round-trips as JSON).
     pub fn update_geometry(&mut self, id: NoteId, geometry: NoteGeometry) -> Result<bool> {
         let geometry = geometry.sanitized();
+        if self.groups.of(id).is_some() {
+            return self.update_group(id, |group| group.geometry = geometry);
+        }
         self.modify(id, |note| replace(&mut note.geometry, geometry))
     }
+
+    // ----- Tasks, deleting -------------------------------------------------
 
     /// Toggles the `task_index`-th task checkbox when the note on disk still
     /// matches `shown_body`; see
@@ -427,9 +600,14 @@ impl NoteLibrary {
             }
         }
         for (id, open) in tiles {
-            match self.set_tile_open(id, open) {
+            let result = if open {
+                self.open_tile(id)
+            } else {
+                self.close_tiles(&[id])
+            };
+            match result {
                 Ok(written) => changed |= written,
-                // Kept again by `set_tile_open` if the store is still busy.
+                // Kept again if the store is still busy.
                 Err(error) => tracing::debug!(%id, %error, "tile state not saved"),
             }
         }
@@ -523,6 +701,12 @@ impl NoteLibrary {
     fn forget_note(&mut self, id: NoteId) {
         self.notes.retain(|note| note.id != id);
         self.pending.drop_note(id);
+        // As the store has done. The last one in the window has changed with that.
+        if let Some(last) = self.groups.leave(id)
+            && let Ok(note) = self.store.load(last.note)
+        {
+            self.cache_stored(note);
+        }
         self.refresh_tags();
         self.refresh_links();
     }
@@ -606,6 +790,11 @@ impl NoteLibrary {
     fn refresh_links(&mut self) {
         self.links.update(&self.notes);
     }
+}
+
+/// Whether the store may take the same change a little later.
+fn is_busy(error: &CoreError) -> bool {
+    matches!(error, CoreError::DataDirBusy | CoreError::DataDirLocked(_))
 }
 
 /// Why [`NoteLibrary::delete_note_if_blank`] left the note alone.
@@ -695,7 +884,13 @@ mod tests {
         assert!(busy(library.set_color(note.id, NoteColor::Pink).map(drop)));
         assert!(busy(library.set_category(note.id, "Home").map(drop)));
         assert!(busy(library.toggle_pinned(note.id).map(drop)));
-        assert!(busy(library.set_tile_open(note.id, true).map(drop)));
+        assert!(busy(library.open_tile(note.id).map(drop)));
+        assert!(busy(
+            library
+                .join_tiles(note.id, &[], None, Side::After)
+                .map(drop)
+        ));
+        assert!(busy(library.detach_tile(note.id, None).map(drop)));
         assert!(busy(library.set_shaded(note.id, true).map(drop)));
         assert!(busy(
             library.set_layer(note.id, NoteKind::Tile, false).map(drop)
@@ -773,7 +968,7 @@ mod tests {
         assert!(library.toggle_pinned(a.id).expect("pin"));
         assert_eq!(library.notes()[0].id, a.id, "pinned notes come first");
         assert!(library.set_color(a.id, NoteColor::Green).expect("color"));
-        assert!(library.set_tile_open(a.id, true).expect("tile"));
+        assert!(library.open_tile(a.id).expect("tile"));
         assert!(library.set_shaded(a.id, true).expect("shade"));
         assert_eq!(library.note(a.id).expect("a").updated_at, stamp);
         assert!(library.toggle_pinned(a.id).expect("unpin"));
@@ -961,7 +1156,7 @@ mod tests {
         let note = library
             .create_note("before", "", NoteColor::Yellow)
             .expect("create");
-        library.set_tile_open(note.id, true).expect("open");
+        library.open_tile(note.id).expect("open");
         let target = dir.path().join("moved");
         floret_core::storage::migrate_data_dir(library.store().data_dir(), &target)
             .expect("migrate");
@@ -973,7 +1168,7 @@ mod tests {
         assert!(library.keep_unsaved_body(note.id, "typed".to_owned()));
         assert!(library.keep_unsaved_body(added_after_the_copy.id, "lost".to_owned()));
         assert!(matches!(
-            library.set_tile_open(note.id, false),
+            library.close_tiles(&[note.id]),
             Err(CoreError::DataDirBusy)
         ));
 
@@ -995,11 +1190,114 @@ mod tests {
             .create_note("x", "", NoteColor::Yellow)
             .expect("create");
         library.set_read_only(true);
-        assert!(library.set_tile_open(note.id, true).is_err());
+        assert!(library.open_tile(note.id).is_err());
         assert!(library.has_pending());
         // Closed again before the store became writable: nothing to write.
-        assert!(!library.set_tile_open(note.id, false).expect("no-op"));
+        assert!(!library.close_tiles(&[note.id]).expect("no-op"));
         assert!(!library.has_pending());
+    }
+
+    /// A library with three notes in one window.
+    fn library_with_a_group() -> (tempfile::TempDir, NoteLibrary, [NoteId; 3]) {
+        let (dir, mut library) = library();
+        let ids = ["a", "b", "c"].map(|body| {
+            let note = library.create_note(body, "", NoteColor::Yellow);
+            note.expect("create").id
+        });
+        let joined = library.join_tiles(ids[0], &ids[1..], None, Side::After);
+        assert!(joined.expect("join"));
+        (dir, library, ids)
+    }
+
+    #[test]
+    fn tiles_that_share_a_window_are_cached_as_stored() {
+        let (_dir, mut library, [a, b, c]) = library_with_a_group();
+        let as_stored = |library: &NoteLibrary| {
+            let disk = reloaded(library);
+            assert_eq!(library.notes(), disk.notes());
+            assert_eq!(library.groups, disk.groups);
+        };
+        as_stored(&library);
+        assert_eq!(library.tile_members(b), [a, b, c]);
+
+        assert!(library.detach_tile(a, None).expect("detach"));
+        as_stored(&library);
+        assert_eq!(library.tile_members(a), [a]);
+        assert_eq!(library.tile_members(b), [b, c]);
+        assert!(!library.detach_tile(a, None).expect("nothing to do"));
+
+        library
+            .delete_note(b, DeleteMode::Permanent)
+            .expect("delete");
+        as_stored(&library);
+        assert_eq!(library.tile_members(b), []);
+        assert_eq!(library.tile_members(c), [c]);
+        assert!(library.tile_group(c).is_none());
+
+        assert!(library.close_tiles(&[a, c]).expect("close"));
+        as_stored(&library);
+        assert!(!library.close_tiles(&[a, c]).expect("closed already"));
+    }
+
+    #[test]
+    fn the_state_of_a_shared_window_is_not_that_of_a_note() {
+        let (_dir, mut library, [a, b, _]) = library_with_a_group();
+        let before = library.note(b).expect("note").clone();
+        let geometry = NoteGeometry {
+            x: 5.,
+            ..before.geometry
+        };
+        assert!(library.set_shaded(b, true).expect("shade"));
+        assert!(!library.set_shaded(a, true).expect("the same window"));
+        assert!(library.set_layer(b, NoteKind::Tile, false).expect("layer"));
+        assert!(library.update_geometry(b, geometry).expect("move"));
+
+        assert_eq!(library.note(b), Some(&before));
+        let disk = reloaded(&library);
+        let group = disk.tile_group(a).expect("a group");
+        assert!(group.shaded);
+        assert_eq!((group.kind, group.geometry), (NoteKind::Tile, geometry));
+    }
+
+    #[test]
+    fn the_note_in_front_is_stored_later() {
+        let (_dir, mut library, [a, b, c]) = library_with_a_group();
+        assert!(library.bring_to_front(b));
+        assert!(!library.bring_to_front(b));
+        assert_eq!(reloaded(&library).front_of(a), a);
+        // What is on disk is older, so it does not count.
+        assert!(!library.reload().expect("reload"));
+        assert_eq!(library.front_of(a), b);
+        library.save_fronts().expect("save");
+        assert_eq!(reloaded(&library).front_of(a), b);
+
+        // Along with any other change of the window, too.
+        library.bring_to_front(c);
+        library.set_shaded(a, true).expect("shade");
+        assert_eq!(reloaded(&library).front_of(a), c);
+        // One that has left is not in front of the others.
+        library.detach_tile(c, None).expect("detach");
+        assert_eq!([a, b, c].map(|id| library.front_of(id)), [b, b, c]);
+
+        // It works while nothing can be written.
+        library.set_read_only(true);
+        assert!(library.bring_to_front(a));
+        assert!(library.save_fronts().is_err());
+        assert_eq!(library.front_of(b), a);
+    }
+
+    #[test]
+    fn a_tile_closed_while_the_store_is_busy_leaves_its_window() {
+        let (_dir, mut library, [a, b, c]) = library_with_a_group();
+        library.set_read_only(true);
+        assert!(library.close_tiles(&[b]).is_err());
+        assert_eq!(library.tile_members(a), [a, c]);
+        assert_eq!(reloaded(&library).tile_members(a), [a, b, c]);
+
+        library.set_read_only(false);
+        assert!(library.save_pending());
+        assert_eq!(reloaded(&library).tile_members(a), [a, c]);
+        assert_eq!(library.tile_members(a), [a, c]);
     }
 
     #[test]
@@ -1248,7 +1546,7 @@ mod tests {
             width: 260.0,
             height: 180.0,
         };
-        assert!(library.set_tile_open(note.id, true).expect("open"));
+        assert!(library.open_tile(note.id).expect("open"));
         assert!(library.set_shaded(note.id, true).expect("shade"));
         assert!(
             !library.set_shaded(note.id, true).expect("unchanged"),
