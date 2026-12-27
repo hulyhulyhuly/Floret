@@ -447,14 +447,75 @@ fn a_card_shows_its_text_as_long_as_that_can_be_seen(cx: &mut TestAppContext) {
 
 /// Where a word in the text of a card is on the board.
 fn place_on_card(shown: &Shown, index: usize, word: &str, cx: &mut TestAppContext) -> (f32, f32) {
+    place_of_letter(shown, index, word, word.len() / 2, cx)
+}
+
+/// Where the heading of a section in the text of a card is on the board.
+fn heading_on_card(
+    shown: &Shown,
+    index: usize,
+    title: &str,
+    cx: &mut TestAppContext,
+) -> (f32, f32) {
+    let (x, y) = place_of_letter(shown, index, &format!("[{title}]("), 0, cx);
+    (x + 5., y)
+}
+
+fn place_of_letter(
+    shown: &Shown,
+    index: usize,
+    word: &str,
+    letter: usize,
+    cx: &mut TestAppContext,
+) -> (f32, f32) {
     let note = shown.app.notes[index];
     shown.view(cx).read_with(cx, |view, cx| {
         let text = view.cards[&note].view().expect("a text").read(cx);
         let at = text.rendered_text().source().find(word);
-        let at = at.expect("in the text") + word.len() / 2;
+        let at = at.expect("in the text") + letter;
         let place = text.bounds_for_source_offset(at, CaretAffinity::Downstream);
         view.viewport(cx).to_board(place.expect("drawn").center())
     })
+}
+
+#[gpui_kit::test]
+fn a_section_on_a_card_opens_with_a_click(cx: &mut TestAppContext) {
+    let body = "# Plan\n\n<details>\n<summary>More</summary>\n\n- [ ] first\n- [ ] second\n\n\
+                </details>\n\n- [ ] third\n";
+    let shown = Shown::start(&[body], &PLACES, cx);
+    let note = shown.app.notes[0];
+    look_at(&shown, 0, 1., cx);
+    // One that shows all of the note grows with it.
+    shown.view(cx).update(cx, |view, cx| {
+        view.toggle_whole_cards(&[note], cx);
+    });
+    cx.run_until_parked();
+    let height = |cx: &mut TestAppContext| {
+        shown.view(cx).read_with(cx, |view, _| {
+            view.scene.card(note).expect("on the board").height
+        })
+    };
+    let shows = |word: &str, cx: &mut TestAppContext| {
+        shown.view(cx).read_with(cx, |view, cx| {
+            let text = view.cards[&note].view().expect("a text").read(cx);
+            text.rendered_text().as_str().contains(word)
+        })
+    };
+    let closed = height(cx);
+    let heading = heading_on_card(&shown, 0, "More", cx);
+    shown.click(heading, NONE, cx);
+    assert!(shows("second", cx));
+    assert!(height(cx) > closed + 30., "{} {closed}", height(cx));
+    // The boxes are those of the note, and not only of what was shown first.
+    let (x, y) = place_on_card(&shown, 0, "second", cx);
+    shown.click((x - CHECKBOX, y), NONE, cx);
+    let ticked = body.replace("[ ] second", "[x] second");
+    assert_eq!(shown.app.body_on_disk(note), ticked);
+    let heading = heading_on_card(&shown, 0, "More", cx);
+    shown.click(heading, NONE, cx);
+    assert!(!shows("second", cx) && shows("third", cx));
+    assert!((height(cx) - closed).abs() < 1., "{} {closed}", height(cx));
+    assert_eq!(shown.app.body_on_disk(note), ticked);
 }
 
 /// How far a checkbox is left of the middle of the word "second", which comes after it.

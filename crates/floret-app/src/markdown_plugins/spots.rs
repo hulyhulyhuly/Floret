@@ -43,7 +43,7 @@ impl Rendered {
         };
         let url = self.link_at(place)?;
         match Heading::from_url(&url) {
-            Some(heading) => heading.section.map(|(index, _)| Spot::Section(index)),
+            Some(heading) => heading.section.map(Spot::Section),
             None => Some(Spot::Link(url)),
         }
     }

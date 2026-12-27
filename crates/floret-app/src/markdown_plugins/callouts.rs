@@ -3,9 +3,11 @@
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::text::MarkdownNode;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Div, Empty, Hsla, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, rems,
 };
 
 use super::SectionToggleHandler;
@@ -107,12 +109,14 @@ impl AlertKind {
     }
 }
 
+/// How much closer a heading is to what belongs to it than two paragraphs are to each other.
+const CLOSER: Rems = rems(0.5);
+
 /// The box around a callout.
 pub(super) fn callout_box(kind: AlertKind, cx: &App) -> Div {
     let accent = kind.accent(cx);
     v_flex()
         .w_full()
-        .gap_1()
         .py_2()
         .px_3()
         .border_l_4()
@@ -123,7 +127,7 @@ pub(super) fn callout_box(kind: AlertKind, cx: &App) -> Div {
 
 /// The box around one without a title, which is called after its kind.
 pub(super) fn alert_box(kind: AlertKind, cx: &App) -> Div {
-    callout_box(kind, cx).child(
+    callout_box(kind, cx).gap_1().child(
         h_flex()
             .gap_1p5()
             .items_center()
@@ -142,10 +146,11 @@ pub(super) fn render_heading(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let Some(Heading { kind, section }) = node.data::<Heading>().copied() else {
+    let Some(heading) = node.data::<Heading>().copied() else {
         return Empty.into_any_element();
     };
-    let (color, icon, name) = match kind {
+    let is_open = heading.is_open;
+    let (color, icon, name) = match heading.kind {
         SectionKind::Details => (cx.theme().foreground, None, AppText::Details),
         SectionKind::Callout(kind) => (kind.accent(cx), Some(kind.icon()), kind.title()),
     };
@@ -163,7 +168,7 @@ pub(super) fn render_heading(
             .h(line_height)
             .child(Icon::new(icon).small())
     };
-    let arrow = section.map(|(_, is_open)| {
+    let arrow = heading.section.map(|_| {
         on_first_line(if is_open {
             Lucide::ChevronDown
         } else {
@@ -175,21 +180,22 @@ pub(super) fn render_heading(
         Some(icon) => (Some(on_first_line(icon)), arrow),
         None => (arrow, None),
     };
-    let heading = div()
+    let is_apart = is_open && !heading.is_in_list;
+    let row = div()
         .flex()
         .w_full()
         .gap_1p5()
         .items_start()
         .text_color(color)
         .font_semibold()
+        .when(is_apart, |this| this.mb(-CLOSER))
         .children(before)
         .child(div().min_w_0().child(title))
         .children(after);
-    let (Some((index, _)), Some(on_toggle)) = (section, on_toggle.cloned()) else {
-        return heading.into_any_element();
+    let (Some(index), Some(on_toggle)) = (heading.section, on_toggle.cloned()) else {
+        return row.into_any_element();
     };
-    heading
-        .id(("section", index))
+    row.id(("section", index))
         .debug_selector(move || format!("section-{index}"))
         .cursor_pointer()
         .hover(|this| this.opacity(0.7))

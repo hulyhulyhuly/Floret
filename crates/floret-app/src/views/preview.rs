@@ -296,7 +296,7 @@ mod tests {
     use gpui_kit::{AnyWindowHandle, Bounds, TestAppContext, point, size};
 
     use super::*;
-    use crate::test_app::{TestApp, click, press, resize, view};
+    use crate::test_app::{TestApp, bounds, click, press, resize, view};
     use crate::views::main_window::MainWindow;
 
     /// A main window that shows only the preview.
@@ -412,6 +412,67 @@ mod tests {
             };
             assert_eq!(app.body_on_disk(app.notes[0]), expected, "{word} {left:?}");
             app.edit_elsewhere(app.notes[0], body, cx);
+        }
+    }
+
+    const FOLDED: &str = "- [ ] zero\n\n<details>\n<summary>More</summary>\n\n- [ ] one\n\
+                          - [ ] two\n\n</details>\n\n- [ ] three\n";
+
+    fn click_section(window: AnyWindowHandle, section: &'static str, cx: &mut TestAppContext) {
+        let heading = bounds(window, section, cx).expect("on display");
+        click(window, heading.center(), cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_click_opens_and_closes_a_section(cx: &mut TestAppContext) {
+        // One that is read at once, and one that is read in the background.
+        for more in [String::new(), paragraphs(2_000)] {
+            let body = format!("{FOLDED}\n{more}");
+            let app = TestApp::start(&[&body], cx);
+            let (window, pane) = open_preview(&app, cx);
+            let shows = |word: &str, cx: &TestAppContext| {
+                pane.read_with(cx, |pane, cx| {
+                    let text = pane.view.read(cx).rendered_text();
+                    text.as_str().contains(word)
+                })
+            };
+            let tick = |word: &str, cx: &mut TestAppContext| {
+                let text = place_of(word, &pane, cx);
+                click(window, point(text.left() - px(15.), text.center().y), cx);
+                let ticked = body.replace(&format!("[ ] {word}"), &format!("[x] {word}"));
+                assert_eq!(app.body_on_disk(app.notes[0]), ticked, "{word}");
+                app.edit_elsewhere(app.notes[0], &body, cx);
+                app.wait(TYPING_PAUSE, cx);
+            };
+            assert!(shows("three", cx) && !shows("two", cx));
+            // This one is the fourth, although only two of them are to be seen.
+            tick("three", cx);
+            click_section(window, "section-0", cx);
+            assert!(shows("two", cx));
+            tick("two", cx);
+            tick("three", cx);
+            assert!(shows("two", cx), "a change of the note closes nothing");
+            click_section(window, "section-0", cx);
+            assert!(!shows("two", cx));
+            assert_eq!(app.body_on_disk(app.notes[0]), body);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn what_is_in_a_section_is_below_its_heading(cx: &mut TestAppContext) {
+        let app = TestApp::start(
+            &[
+                "- a\n  <details open>\n  <summary>One</summary>\n\n  first\n\n  </details>\n\n\
+               > [!tip]+ Two\n> second\n\n> [!note]- Three\n> third\n",
+            ],
+            cx,
+        );
+        let (window, pane) = open_preview(&app, cx);
+        for (section, word) in [("section-0", "first"), ("section-1", "second")] {
+            let heading = bounds(window, section, cx).expect("on display");
+            let content = place_of(word, &pane, cx);
+            assert!(heading.bottom() <= content.top(), "{word}");
+            assert!(content.top() - heading.bottom() < px(8.), "{word}");
         }
     }
 

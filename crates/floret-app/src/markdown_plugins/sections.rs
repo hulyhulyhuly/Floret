@@ -60,8 +60,12 @@ pub(super) enum SectionKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Heading {
     pub kind: SectionKind,
-    /// Which one of [`Folded::sections`] a click opens or closes, and whether it is open.
-    pub section: Option<(usize, bool)>,
+    /// Whether anything is shown below it that belongs to it.
+    pub is_open: bool,
+    /// Whether it is part of a list, where there are no gaps between paragraphs.
+    pub is_in_list: bool,
+    /// Which one of [`Folded::sections`] a click opens or closes.
+    pub section: Option<usize>,
 }
 
 impl Heading {
@@ -69,18 +73,33 @@ impl Heading {
     const DETAILS: &str = "details";
     const OPEN: &str = "open";
     const CLOSED: &str = "closed";
+    const IN_LIST: &str = "list";
+    const IN_TEXT: &str = "text";
 
     fn to_url(self) -> String {
         let kind = match self.kind {
             SectionKind::Details => Self::DETAILS,
             SectionKind::Callout(kind) => kind.name(),
         };
-        let url = format!("{}{kind}", Self::URL);
+        let state = if self.is_open {
+            Self::OPEN
+        } else {
+            Self::CLOSED
+        };
+        let place = if self.is_in_list {
+            Self::IN_LIST
+        } else {
+            Self::IN_TEXT
+        };
+        let url = format!("{}{kind}/{state}/{place}", Self::URL);
         match self.section {
-            Some((index, true)) => format!("{url}/{index}/{}", Self::OPEN),
-            Some((index, false)) => format!("{url}/{index}/{}", Self::CLOSED),
+            Some(index) => format!("{url}/{index}"),
             None => url,
         }
+    }
+
+    fn to_markdown(self, title: &str) -> String {
+        link_to(title, &self.to_url())
     }
 
     pub fn from_url(url: &str) -> Option<Self> {
@@ -89,11 +108,23 @@ impl Heading {
             Self::DETAILS => SectionKind::Details,
             name => SectionKind::Callout(AlertKind::from_name(name)?),
         };
+        let mut is = |yes: &str, no: &str| match parts.next()? {
+            part if part == yes => Some(true),
+            part if part == no => Some(false),
+            _ => None,
+        };
+        let is_open = is(Self::OPEN, Self::CLOSED)?;
+        let is_in_list = is(Self::IN_LIST, Self::IN_TEXT)?;
         let section = match parts.next() {
-            Some(index) => Some((index.parse().ok()?, parts.next() == Some(Self::OPEN))),
+            Some(index) => Some(index.parse().ok()?),
             None => None,
         };
-        Some(Self { kind, section })
+        Some(Self {
+            kind,
+            is_open,
+            is_in_list,
+            section,
+        })
     }
 
     /// The heading in a paragraph, and its title.
@@ -208,6 +239,12 @@ struct Place<'a> {
     is_hidden: bool,
 }
 
+impl Place<'_> {
+    fn is_list(self) -> bool {
+        !self.prefix.is_empty() && !self.prefix.ends_with("> ")
+    }
+}
+
 /// A part of the blocks that stand below each other.
 enum Part<'a> {
     /// One that is no HTML, or has nothing to do with a section.
@@ -287,7 +324,15 @@ impl Finder<'_> {
                     is_open,
                 } => {
                     let index = self.sections.len();
-                    let heading = self.start(SectionKind::Details, &title, is_open, range.end);
+                    let kind = SectionKind::Details;
+                    let is_open = self.start(&title, is_open, range.end);
+                    let heading = Heading {
+                        kind,
+                        is_open,
+                        is_in_list: place.is_list(),
+                        section: Some(index),
+                    };
+                    let heading = heading.to_markdown(&title);
                     if !is_hidden {
                         let heading = self.apart(&heading, place, is_first);
                         self.edits.push((range, heading));
@@ -375,15 +420,18 @@ impl Finder<'_> {
         let Callout { kind, title, .. } = &callout;
         let below = &quote.children[1..];
         let is_empty = callout.rest.is_none() && below.is_empty();
-        let kind_of_heading = SectionKind::Callout(*kind);
-        let (heading, is_open) = match callout.is_open.filter(|_| !is_empty) {
-            Some(is_open) => {
-                let index = self.sections.len();
-                let heading = self.start(kind_of_heading, title, is_open, callout.range.end);
-                self.sections[index].content.end = end;
-                (heading, self.sections[index].is_open)
-            }
-            None => (heading(kind_of_heading, title, None), true),
+        let section = callout.is_open.filter(|_| !is_empty).map(|is_open| {
+            let index = self.sections.len();
+            let is_open = self.start(title, is_open, callout.range.end);
+            self.sections[index].content.end = end;
+            (index, is_open)
+        });
+        let is_open = section.is_none_or(|(_, is_open)| is_open);
+        let heading = Heading {
+            kind: SectionKind::Callout(*kind),
+            is_open: is_open && !is_empty,
+            is_in_list: false,
+            section: section.map(|(index, _)| index),
         };
         if !place.is_hidden {
             // `TextView` draws the box for a quote with this line, if nothing is around it.
@@ -392,7 +440,7 @@ impl Finder<'_> {
             } else {
                 String::new()
             };
-            text.push_str(&heading);
+            text.push_str(&heading.to_markdown(title));
             let Range { start, mut end } = callout.range;
             if !is_open {
                 end = quote.position.as_ref().map_or(end, |at| at.end.offset);
@@ -450,8 +498,9 @@ impl Finder<'_> {
         })
     }
 
-    /// Notes down a section whose content starts at `content`, and returns the heading of it.
-    fn start(&mut self, kind: SectionKind, title: &str, is_open: bool, content: usize) -> String {
+    /// Notes down a section whose content starts at `content`, and returns whether it is open.
+    /// `is_open` is what the note says about that.
+    fn start(&mut self, title: &str, is_open: bool, content: usize) -> bool {
         let same = self.sections.iter();
         let key = SectionKey {
             title: title.to_owned(),
@@ -459,13 +508,12 @@ impl Finder<'_> {
         };
         let changed = self.folds.and_then(|folds| folds.0.get(&key));
         let is_open = changed.copied().unwrap_or(is_open);
-        let index = self.sections.len();
         self.sections.push(Section {
             key,
             is_open,
             content: content..content,
         });
-        heading(kind, title, Some((index, is_open)))
+        is_open
     }
 
     /// A block on its own lines, unless nothing is in front of it.
@@ -645,10 +693,6 @@ fn gap(place: Place<'_>) -> String {
     format!("\n{prefix}\n{prefix}")
 }
 
-fn heading(kind: SectionKind, title: &str, section: Option<(usize, bool)>) -> String {
-    link_to(title, &Heading { kind, section }.to_url())
-}
-
 /// The tags of sections in a piece of HTML, and where they are. A table would fall apart
 /// without its own tags, so whatever is in one stays there, and so does what is no HTML.
 fn section_tags(html: &str) -> impl Iterator<Item = (Range<usize>, TagKind)> {
@@ -748,10 +792,10 @@ mod tests {
             }
             _ => match Heading::of(block) {
                 Some((heading, title)) => {
-                    let sign = match heading.section {
-                        Some((_, false)) => "▸",
-                        Some((_, true)) => "▾",
-                        None => "•",
+                    let sign = match (heading.section, heading.is_open) {
+                        (Some(_), false) => "▸",
+                        (Some(_), true) => "▾",
+                        (None, _) => "•",
                     };
                     let name = match heading.kind {
                         SectionKind::Details => "",
@@ -1009,24 +1053,32 @@ mod tests {
             "a](b) \\ [c] *d* `e` <f> &amp; #g [[h]] www.i.j",
             "標題 🎉",
         ] {
-            for section in [None, Some((0, true)), Some((12, false))] {
+            for (section, is_open) in [(None, true), (Some(0), true), (Some(12), false)] {
                 let kinds = AlertKind::ALL.map(SectionKind::Callout);
                 for kind in kinds.into_iter().chain([SectionKind::Details]) {
-                    let text = heading(kind, title, section);
+                    let heading = Heading {
+                        kind,
+                        is_open,
+                        is_in_list: section == Some(0),
+                        section,
+                    };
+                    let text = heading.to_markdown(title);
                     let root = read_as_shown(&text, true).expect("reads");
                     let [paragraph] = root.children().expect("a root").as_slice() else {
                         panic!("{text} is not one paragraph");
                     };
-                    let expected = (Heading { kind, section }, title.to_owned());
-                    assert_eq!(Heading::of(paragraph), Some(expected));
+                    let expected = Some((heading, title.to_owned()));
+                    assert_eq!(Heading::of(paragraph), expected);
                 }
             }
         }
         for url in [
             "floret://section/",
-            "floret://section/other",
-            "floret://section/note/x/open",
-            "floret://note/note",
+            "floret://section/note/open",
+            "floret://section/other/open/text",
+            "floret://section/note/x/text",
+            "floret://section/note/open/text/x",
+            "floret://note/note/open/text",
         ] {
             assert_eq!(Heading::from_url(url), None, "{url}");
         }

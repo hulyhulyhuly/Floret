@@ -302,6 +302,7 @@ impl MarkdownPreviewPane {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::component::input::SelectAll;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
 
     use super::super::tests::{open_preview, paragraphs, show, top};
@@ -338,6 +339,48 @@ mod tests {
         // The notes in the sidebar are still all there.
         let visible = app.state.read_with(cx, |s, _| s.visible_notes().count());
         assert_eq!(visible, 2);
+    }
+
+    /// Which sections of the note in the pane are open.
+    fn open_sections(pane: &Entity<MarkdownPreviewPane>, cx: &TestAppContext) -> Vec<bool> {
+        pane.read_with(cx, |pane, _| {
+            let sections = pane.text.sections().iter();
+            sections.map(|section| section.is_open).collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_section_opens_if_the_word_is_in_there(cx: &mut TestAppContext) {
+        let section = |title: &str, word: &str| {
+            format!("<details>\n<summary>{title}</summary>\n\nA {word}\n\n</details>\n")
+        };
+        let body = [
+            section("One", "needle"),
+            paragraphs(60),
+            section("Two", "needle and a pin"),
+            section("Three", "thread"),
+        ];
+        let app = TestApp::start(&[&body.join("\n"), "other"], cx);
+        let (window, pane) = open_preview(&app, cx);
+        show(&app, 0, cx);
+        assert_eq!(open_sections(&pane, cx), [false, false, false]);
+        act_and_type(window, FocusSearch, "need", cx);
+        assert_eq!(open_sections(&pane, cx), [true, true, false]);
+        assert_eq!(position(&pane, cx).as_deref(), Some("1/2"));
+        // With other words, those are closed again that were only opened for the last ones.
+        act_and_type(window, SelectAll, "a pin", cx);
+        assert_eq!(open_sections(&pane, cx), [false, true, false]);
+        assert!(top(&pane, cx).item_ix > 20, "{:?}", top(&pane, cx));
+        press(window, "escape", cx);
+        assert_eq!(open_sections(&pane, cx), [false, true, false]);
+
+        // The same for a note that was found by a word in a closed one.
+        show(&app, 1, cx);
+        app.state.update(cx, |state, cx| {
+            state.set_search_query("thread", cx);
+        });
+        show(&app, 0, cx);
+        assert_eq!(open_sections(&pane, cx), [false, true, true]);
     }
 
     #[gpui_kit::test]

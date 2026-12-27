@@ -1473,6 +1473,35 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_section_on_a_tile_opens_with_a_click(cx: &mut TestAppContext) {
+        let body = "text\n\n> [!tip]- More\n> inside\n\ntext";
+        let app = TestApp::start(&[body], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        let shows_inside = |cx: &mut TestAppContext| {
+            view::<TileView>(window, cx).read_with(cx, |tile, cx| {
+                let text = tile.cards[&app.notes[0]].view.read(cx).rendered_text();
+                text.as_str().contains("inside")
+            })
+        };
+        let heading = |cx: &mut TestAppContext| {
+            let heading = bounds(window, "section-0", cx).expect("on display");
+            heading.center()
+        };
+        assert!(!shows_inside(cx));
+        let at = heading(cx);
+        click(window, at, cx);
+        assert!(shows_inside(cx));
+        // Whoever closes it again at once does not want to write.
+        let at = heading(cx);
+        double_click(window, at, cx);
+        let is_edited = |cx: &mut TestAppContext| {
+            view::<TileView>(window, cx).read_with(cx, |tile, _| tile.editor.is_some())
+        };
+        assert!(!is_edited(cx));
+        assert_eq!(app.body_on_disk(app.notes[0]), body);
+    }
+
+    #[gpui_kit::test]
     fn a_double_click_lets_one_type(cx: &mut TestAppContext) {
         let app = TestApp::start(&["some text"], cx);
         let window = app.open_tile(app.notes[0], cx);
