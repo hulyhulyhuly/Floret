@@ -473,7 +473,7 @@ mod tests {
             cx.simulate_input(window, task);
             press(window, "enter", cx);
             cx.run_until_parked();
-            body.push_str(&format!("- [ ] {task}\n"));
+            body = format!("{body}- [ ] {task}\n");
             let expected = format!("{body}\nText\n\n- [ ] far\n");
             assert_eq!(app.body_on_disk(app.notes[0]), expected);
             let next = bounds(window, "new-task", cx)

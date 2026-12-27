@@ -652,7 +652,7 @@ mod tests {
                 source.push_str(&" ".repeat(indent));
                 levels.push(indent + marker.find(' ').unwrap_or_default() + 1);
             }
-            source.push_str(&format!("{marker}w{line}\n"));
+            source = format!("{source}{marker}w{line}\n");
         }
         source
     }

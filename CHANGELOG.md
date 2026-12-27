@@ -53,8 +53,20 @@ The section of a version is also the text of its release on GitHub.
   two. Frames keep cards together, and can be opened as tiles in one window. *Tidy Up*
   arranges cards by their links. Double-click a card to edit its note next to the
   board, or its lower right corner to make it as large as the note, and once more to go
-  back. A board goes to Obsidian and other programs, and comes back, as a
+  back. Such a card grows and shrinks with its text. Tasks can be ticked and links
+  followed on the cards. Text, images and files that you paste or drop there become
+  notes. A right click on one of several selected cards has the menu for all of them.
+  A board goes to Obsidian and other programs, and comes back, as a
   [JSON Canvas](https://jsoncanvas.org) file with the notes as Markdown files.
+- Sections that can be folded: `<details>` with a `<summary>`, and callouts as in Obsidian,
+  such as `> [!NOTE]- Title`. A click on the heading opens and closes them in the preview,
+  on tiles and on boards. The toolbar has a button that puts lines into one. If you search
+  for something that is in a closed section, it opens.
+- Callouts can have a title of their own, and the kinds that Obsidian has, such as
+  `> [!faq] Title`.
+- Tasks can be added where a note is shown: a plus appears below a list, and `Enter` goes on
+  with the next one. *Tasks* in the menu of a note takes out the ones that are done, or
+  unticks all of them. Both can be undone.
 - Links, snapping and dragging tiles together can be switched off under *Settings →
   Desktop Tiles*, and boards under *Settings → General*.
 - Every keyboard shortcut can be changed in *Settings → Shortcuts*, not only those that

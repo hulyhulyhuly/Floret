@@ -118,7 +118,7 @@ compiled only once.
 | `groups` | `TileGroups`: which notes share the window of their tiles, in which order and layout (`Stack` or `Tabs`), and what that window is like (place, layer, rolled up). A group has 2 to 16 notes, and a note is in one group at most. The last note of a group that dissolves takes over its window. A window that is closed as a whole is remembered, up to ten of them, and opening one of its notes brings all of it back. |
 | `boards` | `Board`: where notes have a `Card` on a plane, the `Frame`s around them, and what was in sight last. Also where to put things: `arranged` lays cards out by their links, from left to right, and `free_place` finds room. `boards::json_canvas` is the file format of [JSON Canvas](https://jsoncanvas.org) and what it has in common with a board. |
 | `url` | Percent-encoding and decoding, for links to notes and for the paths of images. |
-| `markdown` | `parse_options()` (GFM plus front matter), `derive_title`, `excerpt`, `word_count` (CJK-aware), `list_tasks`, `task_progress`, `toggle_task_checkbox` (a byte-exact edit), `extract_local_images`, the `format` submodule behind the editor toolbar (`apply_format`, `FormatAction`), `typing` for what `Enter` and `Tab` do in lists, quotes and tables, and `line_breaks`, which says where the text has to break for its lines to stay lines. |
+| `markdown` | `parse_options()` (GFM plus front matter), `derive_title`, `excerpt`, `word_count` (CJK-aware), `list_tasks`, `task_progress`, `toggle_task_checkbox` (a byte-exact edit), `extract_local_images`, the `format` submodule behind the editor toolbar (`apply_format`, `FormatAction`), `typing` for what `Enter` and `Tab` do in lists, quotes and tables, `tasks` for adding one and clearing those that are done, `callouts` for the first line of a callout, and `line_breaks`, which says where the text has to break for its lines to stay lines. |
 | `i18n` | `Locale` (`en`, `zh-TW`, `zh-CN`) and `TextKey`, a compile-time translation table in which every key must name all three translations or the crate does not build. Tags match `gpui-component`'s own locale keys. |
 | `error` | `CoreError`, which carries the offending path for every I/O and JSON failure. |
 
@@ -607,15 +607,15 @@ matrix.
 | --- | --- |
 | `main` | Parse the CLI → elect the single instance (a secondary forwards its intent and exits) → start GPUI → `start()` wires everything in dependency order. |
 | `cli` | Argument parsing that finishes before any GUI exists: `[FILE]`, `--hidden`, `--home`, `--quit`, `-h`/`--help`, `-V`/`--version`, `--`, and `--after-update`, which is not in the help because only an update passes it. |
-| `state` | `AppState` (an `Entity`: dirs, config, locale, library, selection, view mode, search, category filter and `WindowRegistry`), the `FloretAppGlobal` global that holds it, `AppEvent`, `WindowSlot` and `TileLayer`. Its submodules: `deleting` (notes that go, and come back), `several` (what is done with many notes at once), `session` (what is remembered of the last time) and `toasts` (messages, and what their button does). |
+| `state` | `AppState` (an `Entity`: dirs, config, locale, library, selection, view mode, search, category filter and `WindowRegistry`), the `FloretAppGlobal` global that holds it, `AppEvent`, `WindowSlot` and `TileLayer`. Its submodules: `deleting` (notes that go, and come back), `several` (what is done with many notes at once), `tasks` (what is done with the tasks of a note without its editor), `folding` (which sections are open, until Floret quits), `session` (what is remembered of the last time) and `toasts` (messages, and what their button does). |
 | `library` | `NoteLibrary`, a write-through cache over `FsNoteStore`: disk first, then cache, so the UI never shows a state that failed to persist. It is GPUI-free and unit-tested. |
-| `open_board` | `OpenBoard`: the board that is shown, with the steps for undo and redo. Only the layout goes back; a change by another program ends the steps. |
+| `open_board` | `OpenBoard`: the board that is shown, with the steps for undo and redo. The layout goes back, and the links between two notes on the board, but no text; a change by another program ends the steps. |
 | `pending` | `PendingChanges`: texts and tile states the store could not take (a folder being moved, a held lock, a full disk) and whose window is gone. `AppState` retries them every 5 seconds and before quitting; an editor that opens such a note gets its text back. |
 | `commands` | Global action fallbacks, routing of `AppEvent::RequestOpen*` to window openers, the window lifecycle (close to tray or quit) and dispatch of OS events. |
 | `platform_runtime` | Owns the `TrayHandle`, `HotkeyRegistry`, instance receiver and the macOS open-URLs receiver as a GPUI global. A main-thread loop drains the OS channels every 50 ms and hands each `PlatformEvent` to `commands`; about once a second it also follows the OS appearance, so icons and the "System" theme update with no window open. It also owns the `DataDirWatcher` that triggers a reload after external edits, and keeps autostart in sync. |
 | `updates` | `Updates`: how far an update is (`UpdateStatus`), and the steps the user can take. Asks for a new version 30 seconds after the start and then every 24 hours, unless `check_for_updates` is off or the copy is `NotPackaged`. An hourly tick decides whether that is due, because timers stand still while a computer sleeps; it is also what tries again after a failure. |
 | `integrations` | `Integrations`: how the command line and each AI tool are set up, looked at whenever the settings page is shown and changed from there. |
-| `markdown_plugins` | `floret_markdown_extensions` (front matter, optional raw HTML and a GitHub Alerts `block_surface` for each of the five kinds), `PreparedMarkdown` (what `TextView` gets to read in place of the note, see [below](#markdown-rendering-pipeline)), and the local image resolver. |
+| `markdown_plugins` | `floret_markdown_extensions` (front matter, optional raw HTML, the boxes of callouts and the headings of sections), `Folded` and `PreparedMarkdown` (what `TextView` gets to read in place of the note, see [below](#markdown-rendering-pipeline)), and the local image resolver. |
 | `actions` | GPUI actions and `SHORTCUTS`, the table of commands that a key can run in Floret's windows, with their default keys. Keys use the `secondary-` modifier (⌘ on macOS, Ctrl elsewhere) and are scoped by key context: `FloretMain`, `FloretTile` (plus `FloretTileView` while not editing inline), `FloretBoard`, `FloretQuickNote`, `FloretEditor`, or none for app-wide commands. `Scope::overlaps` says in which of them a key can only do one thing, and tests hold the defaults to that on Windows, macOS and Linux. |
 | `keymap` | The keys in use: the defaults, and what the user chose instead (`AppConfig::shortcuts`, which has only the differences, by the name of the command). `apply` works both into one GPUI keymap, above the keys of `gpui-component`, whenever the settings change. A default key gives way to a choice, and comes back by itself when that is gone. Tooltips, the command palette, the macOS menu and the settings read the keys from here, never from the table. |
 | `keycaps` | Pure, per-OS display of keystrokes: `⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere, used by tooltips (`Bold (Ctrl+B)`) and key caps. |
@@ -643,7 +643,8 @@ matrix.
 | — | `views/tile/group.rs` | — | A window with several tiles: tabs or cards, and what turns to another one. `AppState::arrange_windows` decides which window goes on when tiles join or leave (`WindowPlan`, a pure function). |
 | `dock_after_drag` | `views/tile/docking.rs` | — | While a tile is dragged, looks every 30 ms which one is behind it at the pointer. That window makes an `Offer`, shows it, and takes the tile if it is let go. All windows share one `TileDocking`. |
 | — | `views/tile/tab_drag.rs` | — | Dragging a tab or the header of a card: to another place, out of the window, or to a window that offers to take it. |
-| `NoteText` | `views/note_text.rs` | — | The rendered text of one note, wherever it is shown. It is parsed again only if the text, the data folder or what its links mean has changed. |
+| `NoteText` | `views/note_text.rs` | — | The rendered text of one note, wherever it is shown. It is parsed again only if the text, the data folder, what its links mean or which sections are open has changed. |
+| `TaskAdder` | `views/task_adder.rs` | — | The plus below a list of tasks in the preview and on tiles, and the line to write in. It lies on top of the text, and asks `TextView` where the list ends once that has been drawn. |
 | `go_to_note`, `linked_rows`, `toggle_link` | `views/note_links.rs` | — | What links do in every window: a click stays in the kind of window that the link is in, with Ctrl/⌘ it goes to the other one. |
 | `PaletteOverlay` | `views/command_palette.rs` | — | The command palette, or with `PaletteContent::LinksOf` the list of notes to link to, over the main window or a tile. `commands` is what it offers to do, and `matching` finds and ranks what is typed. |
 | `LinkStrip` | `views/tile_links.rs` | — | The strip at the bottom of a tile with the link handle and a chip for each linked note, the badge of a rolled-up tile, and the frames that linked tiles get. What tiles have to know about each other for that is in one shared `TileLinks`. While the handle is dragged, `window_ext::window_at` tells which tile the pointer is on. |
@@ -682,6 +683,9 @@ not like a tree of widgets:
   cards from the front to the back, the lines, and the frames. A line is found in two
   steps, its bounds and then its distance. Going through 2,000 lines takes about a
   millisecond even in a debug build, so there is no spatial index.
+- **A click also counts in the text of a card** (`spots.rs`). `PreparedMarkdown::spot_at`
+  says whether a box, a link or the heading of a section is there. Pressing the button
+  and moving on still drags the card.
 - **What is drawn hears nothing** (`picture.rs`, `cards.rs`), and what is out of sight is
   not drawn. A card is the `NoteText` of its note, with the rem scaled by the zoom
   (`Scaled`), so all of a tile's Markdown looks the same on it. `TextView` has a few
@@ -693,7 +697,16 @@ not like a tree of widgets:
 - **A card can get as large as its note** (`fitting.rs`). Only GPUI knows how much room a
   text needs, and only while it draws, so the next frame lays out the whole note on the
   side. It does so at the natural size and at half of it, because the lines around things
-  are a pixel thick at every zoom, and take up more of a small card.
+  are a pixel thick at every zoom, and take up more of a small card. The board stores that
+  a card shows its whole note, with the size that it had before, and the height is worked
+  out anew when the text changes. That height is not a change to the board and cannot be
+  undone.
+- **Links are part of what can be undone**, though they are stored with the notes. A step
+  has the links between two notes as they were before and after, and is skipped if they
+  have become something else since.
+- **What is pasted or dropped becomes notes** (`pasting.rs`). `views/clipboard.rs` decides
+  what of the clipboard counts, for the board and for the editor. In tests it never looks
+  at the clipboard of the computer.
 - **One write per gesture.** Until the button is released, only `Moves` knows where a
   card is, and Escape drops that. What is in sight and what the arrow keys have moved
   is stored when they rest.
@@ -760,23 +773,29 @@ flowchart LR
 
 ### Markdown rendering pipeline
 
-1. The note source goes into `PreparedMarkdown::new`, which parses it once and finds all
+1. `Folded::new` writes the note anew in which something can be folded, as `TextView` knows
+   nothing of that (`markdown_plugins::sections`). Each `<details>` and each callout with a
+   title or a sign gets a paragraph with a single link for a heading, which
+   `floret_markdown_extensions` draws, and what is in a closed one is left out. It remembers
+   which lines and tasks of the note are where. Which sections are open is in
+   `AppState::folds`, and only until Floret quits: the note says how it looks at first.
+2. The result goes into `PreparedMarkdown::new`, which parses it once and finds all
    places where `TextView` has to read something else (`markdown_plugins::prepare`):
    front matter is left out, links by title and `#tags` become ordinary links, line
    breaks become hard ones unless the settings say otherwise, and `images/<file>`
    references (Markdown images, reference definitions and HTML `<img src>`) become
    absolute `file:` URLs under the data folder. Code is never rewritten, and the stored
    note is never modified.
-2. It remembers where every task and every block is, before and after. So a
+3. It remembers where every task and every block is, before and after. So a
    `TaskToggleEvent` from `TextView` maps back to the index that
    `floret_core::markdown::toggle_task_checkbox` expects, and the editor and the preview
    can scroll together.
-3. A click right beside a checkbox counts, too. `TextView` says which text is nearest,
+4. A click right beside a checkbox counts, too. `TextView` says which text is nearest,
    and `with_room_for_tasks` whether that is a task and the click was next to its box.
-4. `TextView::markdown(...)` renders with `floret_markdown_extensions(raw_html)`
+5. `TextView::markdown(...)` renders with `floret_markdown_extensions(raw_html)`
    and `.selectable(true)`, so text can be copied across blocks. Code blocks
    are highlighted by syntect (the `syntect` feature of `gpui-kit`).
-5. The image resolver is strictly sandboxed to the data folder's `images/`
+6. The image resolver is strictly sandboxed to the data folder's `images/`
    directory: it accepts only `file:` URLs under `images/` (or relative
    `images/<name>` references) whose filename passes safe-name and image
    extension validation, and checks `symlink_metadata` to confirm a regular

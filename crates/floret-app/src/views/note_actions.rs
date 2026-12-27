@@ -253,6 +253,7 @@ pub fn note_menu(
     if FloretAppGlobal::state(cx).read(cx).note(id).is_none() {
         return menu;
     }
+    let menu = menu.max_h(max_menu_height(window));
     let ids: Rc<[NoteId]> = [id].into();
     let tile_label = if is_tile_open(id, cx) {
         TextKey::CloseTile
@@ -431,20 +432,30 @@ fn look_items(
 
 /// What can be done with the tasks of a note without going to their lines.
 fn task_items(menu: PopupMenu, id: NoteId, cx: &App) -> PopupMenu {
-    let note = FloretAppGlobal::state(cx).read(cx).note(id);
-    let progress = note.map_or_default(|note| task_progress(&note.body));
-    let item = |text, icon, act: fn(&mut AppState, NoteId, &mut Context<AppState>)| {
-        PopupMenuItem::new(tr_app(cx, text))
-            .icon(Icon::new(icon))
-            .disabled(progress.done == 0)
-            .on_click(move |_, _, cx| update_state(cx, |state, cx| act(state, id, cx)))
-    };
-    menu.item(
+    let menu = menu.item(
         PopupMenuItem::new(tr_app(cx, AppText::AddTaskMenu))
             .icon(Icon::new(Lucide::Plus))
             .on_click(move |_, window, cx| prompt_new_task(id, window, cx)),
-    )
-    .item(item(
+    );
+    done_task_items(menu, id, cx)
+}
+
+/// Whether there is something to do for [`done_task_items`].
+pub fn has_done_tasks(id: NoteId, cx: &App) -> bool {
+    let note = FloretAppGlobal::state(cx).read(cx).note(id);
+    note.is_some_and(|note| task_progress(&note.body).done > 0)
+}
+
+/// What can be done with the tasks that are done.
+pub fn done_task_items(menu: PopupMenu, id: NoteId, cx: &App) -> PopupMenu {
+    let is_disabled = !has_done_tasks(id, cx);
+    let item = |text, icon, act: fn(&mut AppState, NoteId, &mut Context<AppState>)| {
+        PopupMenuItem::new(tr_app(cx, text))
+            .icon(Icon::new(icon))
+            .disabled(is_disabled)
+            .on_click(move |_, _, cx| update_state(cx, |state, cx| act(state, id, cx)))
+    };
+    menu.item(item(
         AppText::ClearDoneTasks,
         Lucide::ListX,
         AppState::clear_done_tasks,

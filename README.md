@@ -57,12 +57,19 @@ and see [Install](#install) for what to do with it.
   tables, task lists, strikethrough and autolinks. YAML/TOML front matter is
   hidden from the preview and from derived note titles. A line break in a note is
   shown as one, unless you turn off *Settings → Editor → Keep Line Breaks*.
-- **Interactive task checkboxes**: clicking a checkbox in the preview flips
-  `[ ]` ⇄ `[x]` in the source. Only that single byte changes, so your
-  indentation, list markers and `\r\n` line endings survive untouched.
-- **GitHub Alerts**: `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`,
-  `> [!WARNING]` and `> [!CAUTION]` render as tinted callouts with an icon and
-  a localized title.
+- **Tasks without the editor**: clicking a checkbox in the preview, on a tile or on a
+  board flips `[ ]` ⇄ `[x]` in the source. Only that single byte changes, so your
+  indentation, list markers and `\r\n` line endings survive untouched. The plus below a
+  list adds tasks to it, one after the other. *Tasks* in the menu of a note takes out
+  what is done, or unticks everything.
+- **Callouts**: GitHub's alerts (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`,
+  `> [!WARNING]` and `> [!CAUTION]`) and those of Obsidian, such as
+  `> [!faq] A title`, render as tinted boxes with an icon and a title.
+- **Sections that can be folded**: `<details>` with a `<summary>`, or a callout with a
+  sign behind its kind: `> [!NOTE]- Title` is closed at first, and `> [!NOTE]+ Title` is
+  open. A click on the heading opens and closes it in the preview, on tiles and on
+  boards, and leaves the note as it is. The toolbar has a button that puts lines into a
+  section.
 - **Links between notes**: write `[[Title of a note]]`, or `[[Title|other words]]`,
   or paste what *Copy Link* in the menu of a note gives you, which keeps leading there
   when the title changes. `Ctrl/Cmd+L` links a note to any other one without a change
@@ -70,9 +77,10 @@ and see [Install](#install) for what to do with it.
 - **Boards**: lay notes out in the main window (`Ctrl/Cmd+4`). Each one has a card,
   the links between notes are lines, and a line dragged from the dot of a card to
   another one links the two. Double-click a card to edit its note, or its lower right
-  corner to make it as large as the note. Frames keep cards together, and *Tidy Up*
-  arranges them by their links. Boards go to Obsidian and other programs, and come
-  back, as [JSON Canvas](https://jsoncanvas.org) files.
+  corner to make it as large as the note, and it stays that way when the text changes.
+  Text, images and files that you paste or drop there become notes. Frames keep cards
+  together, and *Tidy Up* arranges them by their links. Boards go to Obsidian and other
+  programs, and come back, as [JSON Canvas](https://jsoncanvas.org) files.
 - **Command palette / quick switcher** (`Ctrl/Cmd+J`): fuzzy search over the names of
   notes and built-in commands, and the whole text of all notes. Start with `>` to list
   commands only.
@@ -84,7 +92,7 @@ and see [Install](#install) for what to do with it.
 - **Copyable rendered text**: preview text is selectable across blocks, not
   just inside one paragraph. `Ctrl/Cmd+F` finds something in it.
 - **Formatting toolbar**: bold, italic, strikethrough, inline code, headings,
-  bullet/ordered/task lists, blockquotes, code blocks, links and tables.
+  bullet/ordered/task lists, blockquotes, code blocks, links, tables and sections.
   Inline and line formats toggle, so applying one again removes it.
 - **Auto-save** after a configurable idle delay (150–5000 ms), plus on blur,
   on `Ctrl/Cmd+S`, when switching notes, when a window closes and on quit.
@@ -701,6 +709,7 @@ default they are:
 | `A` / `F` | Add notes / put a frame around the selection | Board |
 | `←` `→` `↑` `↓`, with `Shift` further | Move the selection, or the board if nothing is selected | Board |
 | `Shift`+click, `Shift`+drag / `Ctrl/Cmd+A` | Select several cards / everything | Board |
+| `Ctrl/Cmd+V` | Make a note of what was copied | Board |
 | `Delete` | Take cards off the board, remove a frame or a link | Board |
 | `Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` | Undo / redo | Board |
 | `Ctrl/Cmd`+wheel, `+` / `-` / `0` / `1` | Zoom / larger / smaller / natural size / show everything | Board |

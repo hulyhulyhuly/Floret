@@ -73,7 +73,7 @@ impl TileMenu {
         }
     }
 
-    /// What is done most: to write, and to get the text.
+    /// What is done most: to write, to get the text, and to tidy up a list of tasks.
     fn note_items(&self, menu: PopupMenu, window: &mut Window, cx: &mut App) -> PopupMenu {
         let is_edited = self
             .tile
@@ -111,6 +111,9 @@ impl TileMenu {
             |tile, id, _, cx| tile.open_in_main(id, cx),
         ))
         .item(copy)
+        .when(note_actions::has_done_tasks(self.id, cx), |menu| {
+            note_actions::done_task_items(menu, self.id, cx)
+        })
     }
 
     /// The colors to click on. There are keys for them that need no menu, so the arrow keys
@@ -353,6 +356,21 @@ mod tests {
         cx.run_until_parked();
         let is_there = |state: &crate::state::AppState| state.note(app.notes[0]).is_some();
         assert!(!app.state.read_with(cx, |state, _| is_there(state)));
+    }
+
+    #[gpui_kit::test]
+    fn what_is_done_can_be_cleared_in_the_menu(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["- [x] pack\n- [ ] go"], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        resize(window, size(px(320.), px(500.)), cx);
+        right_click(window, "tile-body", cx);
+        point_at(window, point(px(2.), px(2.)), cx);
+        // Behind those to edit, to open and to copy.
+        for _ in 0..3 {
+            press(window, "down", cx);
+        }
+        choose(window, "down", cx);
+        assert_eq!(app.body_on_disk(app.notes[0]), "- [ ] go");
     }
 
     #[gpui_kit::test]
