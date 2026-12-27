@@ -9,11 +9,12 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, SubsecRound as _, TimeDelta, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::write_atomic;
 use crate::error::{CoreError, Result};
+use crate::time::later_than;
 
 /// Most versions kept per note; the oldest go first.
 const MAX_VERSIONS: usize = 50;
@@ -26,7 +27,7 @@ const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 pub struct NoteVersion {
     /// When this text was written, in whole milliseconds. Unique within a
     /// note, so it also identifies the version.
-    pub saved_at: DateTime<Utc>,
+    pub saved_at: Timestamp,
     pub body: String,
 }
 
@@ -54,7 +55,7 @@ pub(super) fn read(path: &Path) -> Result<Vec<NoteVersion>> {
 
 /// Adds `body`, written at `saved_at`, as the newest version and drops what
 /// exceeds the limits. Nothing is written if it is the newest already.
-pub(super) fn append(path: &Path, body: &str, saved_at: DateTime<Utc>) -> Result<()> {
+pub(super) fn append(path: &Path, body: &str, saved_at: Timestamp) -> Result<()> {
     let mut versions = read(path)?;
     if !push(&mut versions, body, saved_at) {
         return Ok(());
@@ -67,15 +68,16 @@ pub(super) fn append(path: &Path, body: &str, saved_at: DateTime<Utc>) -> Result
     write_atomic(path, &out)
 }
 
-fn push(versions: &mut Vec<NoteVersion>, body: &str, saved_at: DateTime<Utc>) -> bool {
-    let mut saved_at = saved_at.trunc_subsecs(3);
+fn push(versions: &mut Vec<NoteVersion>, body: &str, saved_at: Timestamp) -> bool {
+    // Fewer digits of a time cannot be out of its range.
+    let mut saved_at = Timestamp::from_millisecond(saved_at.as_millisecond()).unwrap_or(saved_at);
     if let Some(newest) = versions.last() {
         if newest.body == body {
             return false;
         }
         // File times can repeat or go backwards (a restored backup, a clock
         // that was set); the order and the identity of versions must not.
-        saved_at = saved_at.max(newest.saved_at + TimeDelta::milliseconds(1));
+        saved_at = later_than(newest.saved_at, saved_at);
     }
     versions.push(NoteVersion {
         saved_at,
@@ -99,10 +101,12 @@ fn push(versions: &mut Vec<NoteVersion>, body: &str, saved_at: DateTime<Utc>) ->
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
 
-    fn at(ms: i64) -> DateTime<Utc> {
-        DateTime::from_timestamp_millis(ms).expect("timestamp")
+    fn at(ms: i64) -> Timestamp {
+        Timestamp::from_millisecond(ms).expect("timestamp")
     }
 
     fn bodies(versions: &[NoteVersion]) -> Vec<&str> {
@@ -155,7 +159,7 @@ mod tests {
         assert!(push(
             &mut versions,
             "c",
-            at(9_000) + TimeDelta::microseconds(1)
+            at(9_000) + SignedDuration::from_micros(1)
         ));
         assert_eq!(versions[3].saved_at, at(9_000));
     }

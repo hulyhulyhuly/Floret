@@ -1,0 +1,61 @@
+# What may come into Floret from other people's crates. CI runs `cargo deny check`;
+# https://embarkstudios.github.io/cargo-deny explains the settings.
+
+[graph]
+# The platforms of the release packages.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+]
+
+[advisories]
+# A crate with a known hole or a withdrawn version fails the check. An exception goes to
+# `ignore`, with the reason why Floret is not affected.
+yanked = "deny"
+# Of crates that nobody looks after any more, only those that Floret names itself: it can
+# replace them, and cannot replace what GPUI is built with.
+unmaintained = "workspace"
+ignore = []
+
+[licenses]
+# The same licenses as in about.toml, which writes THIRD-PARTY-LICENSES.txt.
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "Zlib",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "Unlicense",
+]
+exceptions = [
+    # MPL-2.0 asks for the source of the crate itself, not of the program around it. NOTICE
+    # says where to find that.
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+    # Runs while Floret is built, and is no part of it.
+    { crate = "cbindgen", allow = ["MPL-2.0"] },
+    # Behind a feature that is off.
+    { crate = "dwrote", allow = ["MPL-2.0"] },
+]
+private = { ignore = true }
+
+[bans]
+# GPUI alone brings several versions of many crates; `cargo tree --duplicates` lists them.
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[bans.workspace-dependencies]
+# Versions are named once, in the root Cargo.toml, and only as long as a crate uses them.
+duplicates = "deny"
+include-path-dependencies = true
+unused = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -562,7 +562,7 @@ fn write(path: &Path, board: &Board) -> Result<()> {
 mod tests {
     use std::assert_matches;
 
-    use chrono::TimeDelta;
+    use jiff::SignedDuration;
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
@@ -630,7 +630,7 @@ mod tests {
 
         let (changed, answer) = store
             .update_board(first.id, |board| {
-                board.shown_at = second.shown_at + TimeDelta::seconds(1);
+                board.shown_at = second.shown_at + SignedDuration::from_secs(1);
                 board.rename("Renamed").map(|()| 42)
             })
             .expect("update");

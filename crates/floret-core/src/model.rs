@@ -4,13 +4,14 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub use crate::color::{NoteColor, PRESET_NAMES, Rgb, UnknownColor};
 use crate::error::{CoreError, Result};
 use crate::links::NoteLink;
+use crate::time::later_than;
 
 /// Identifier of a note.
 ///
@@ -39,10 +40,6 @@ impl NoteId {
         hex
     }
 }
-
-/// How far an edit moves [`Note::updated_at`] at the very least, so two
-/// versions of a note never carry the same timestamp.
-pub(crate) const MIN_EDIT_STEP: TimeDelta = TimeDelta::milliseconds(1);
 
 /// Fewest hex digits [`resolve_note_id`] accepts as an id prefix.
 pub const NOTE_ID_PREFIX_MIN_LEN: usize = 4;
@@ -335,13 +332,13 @@ pub struct Note {
     /// [`Note::link_to`] and [`Note::unlink_from`].
     #[serde(default)]
     pub links: Vec<NoteLink>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl Note {
     pub fn new(body: impl Into<String>) -> Self {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Self {
             id: NoteId::new(),
             body: body.into(),
@@ -424,7 +421,7 @@ impl Note {
     /// even if the clock was set back since the last edit: optimistic
     /// concurrency checks compare it and would miss the edit otherwise.
     pub fn touch(&mut self) {
-        self.updated_at = Utc::now().max(self.updated_at + MIN_EDIT_STEP);
+        self.updated_at = later_than(self.updated_at, Timestamp::now());
     }
 }
 
@@ -455,7 +452,7 @@ pub fn search_notes(mut notes: Vec<Note>, query: &str, category: Option<&str>) -
 mod tests {
     use std::assert_matches;
 
-    use chrono::Duration;
+    use jiff::SignedDuration;
 
     use super::*;
 
@@ -803,7 +800,7 @@ mod tests {
 
     fn note_at(body: &str, minutes: i64, pinned: bool) -> Note {
         let mut note = Note::new(body);
-        note.updated_at = DateTime::<Utc>::UNIX_EPOCH + Duration::minutes(minutes);
+        note.updated_at = Timestamp::UNIX_EPOCH + SignedDuration::from_mins(minutes);
         note.pinned = pinned;
         note
     }

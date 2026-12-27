@@ -23,6 +23,7 @@ pub mod markdown;
 pub mod model;
 pub mod search;
 pub mod storage;
+pub mod time;
 pub mod url;
 
 pub use self::error::{CoreError, Result};

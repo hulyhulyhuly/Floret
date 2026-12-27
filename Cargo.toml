@@ -29,7 +29,7 @@ floret-update = { path = "crates/floret-update" }
 # GUI: gpui-kit is the single facade over GPUI, GPUI Base, GPUI Component and
 # the bundled icon assets. Default features are disabled to drop `web-threads`
 # (only meaningful for wasm builds) while keeping the native desktop stack.
-gpui-kit = { version = "1.0.0", default-features = false, features = [
+gpui-kit = { version = "1.1.0", default-features = false, features = [
     "gpui-pre",
     "component",
     "assets",
@@ -40,15 +40,25 @@ gpui-kit = { version = "1.0.0", default-features = false, features = [
 # Core (GUI-free)
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-chrono = { version = "0.4.46", default-features = false, features = ["clock", "std", "serde"] }
-uuid = { version = "1.29.3", features = ["v7", "serde"] }
-thiserror = "2.0.21"
+jiff = { version = "1.1.1", default-features = false, features = [
+    "std",
+    "serde",
+    "tz-system",
+    "tzdb-zoneinfo",
+    "tzdb-bundle-platform",
+] }
+uuid = { version = "1.30.0", features = ["v7", "serde"] }
+thiserror = "2.0.24"
 dirs = "7.0.0"
 trash = "5.4.2"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
 anyhow = "1.0.105"
 tempfile = "3.27.0"
+# `cargo xtask` signs the update manifest, and `floret-update` checks it. `ring` is also
+# what TLS uses there, and base64 the version that ureq has.
+base64 = "0.23.1"
+ring = "0.17.14"
 # Same parser gpui-component uses for `TextView::markdown`, so derived titles
 # match what the renderer shows and the crate is compiled only once.
 markdown = "1.0.0"
@@ -68,7 +78,7 @@ clap = { version = "4.6.10", default-features = false, features = [
 # `ksni` replaces the default GTK/libappindicator backend on Linux: GPUI runs no
 # GTK main loop, and ksni needs no libgtk-3/libappindicator system packages.
 # The feature has no effect on Windows or macOS.
-tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
+tray-icon = { version = "0.29.0", default-features = false, features = ["ksni"] }
 global-hotkey = "0.11.0"
 arboard = "3.7.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }

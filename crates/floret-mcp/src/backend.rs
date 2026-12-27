@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::nonpoison::RwLock;
 
-use chrono::{DateTime, Utc};
 use floret_core::CoreError;
 use floret_core::config::AppConfig;
 use floret_core::groups::{GroupLayout, Side};
@@ -26,6 +25,7 @@ use floret_core::search::SearchQuery;
 use floret_core::storage::{
     AppDirs, DeleteMode, FsNoteStore, MAX_IMPORT_BYTES, NoteStore as _, TileChange,
 };
+use jiff::Timestamp;
 
 use crate::error::{ErrorKind, ServiceError, ServiceResult};
 use crate::note_id::resolve_note_id;
@@ -150,7 +150,7 @@ pub struct NotePatch {
     pub pinned: Option<bool>,
     /// Refuse with [`ErrorKind::Conflict`], changing nothing, if the note's
     /// content was edited after this time (its `updated_at` from a read).
-    pub if_unmodified_since: Option<DateTime<Utc>>,
+    pub if_unmodified_since: Option<Timestamp>,
 }
 
 impl NotePatch {
@@ -171,7 +171,7 @@ pub struct AppendText {
     /// already ends with it. `None`: a newline.
     pub separator: Option<String>,
     /// As [`NotePatch::if_unmodified_since`].
-    pub if_unmodified_since: Option<DateTime<Utc>>,
+    pub if_unmodified_since: Option<Timestamp>,
 }
 
 /// The open library. Replaced as a whole when the settings move it.
@@ -569,7 +569,7 @@ impl McpService {
     pub fn delete_note(
         &self,
         query: &str,
-        if_unmodified_since: Option<DateTime<Utc>>,
+        if_unmodified_since: Option<Timestamp>,
     ) -> ServiceResult<Deleted> {
         self.ensure_writable()?;
         let permanent = self.delete_mode == DeleteMode::Permanent;
@@ -863,7 +863,7 @@ fn after<'a>(change: &'a TileChange, note: &'a Note) -> &'a Note {
     changed.unwrap_or(note)
 }
 
-fn check_unmodified(note: &Note, expected: Option<DateTime<Utc>>) -> ServiceResult<()> {
+fn check_unmodified(note: &Note, expected: Option<Timestamp>) -> ServiceResult<()> {
     match expected {
         Some(expected) if note.updated_at > expected => {
             Err(ServiceError::conflict(note.id, note.updated_at, expected))
@@ -917,6 +917,7 @@ mod tests {
     use floret_core::links::{LinkDirection, LinkOrigin, MAX_LABEL_CHARS};
     use floret_core::model::NoteKind;
     use floret_core::storage::{MOVED_MARKER_FILE_NAME, migrate_data_dir};
+    use jiff::SignedDuration;
     use tempfile::TempDir;
 
     use super::*;
@@ -959,10 +960,8 @@ mod tests {
             .note
     }
 
-    fn time(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .expect("time")
-            .with_timezone(&Utc)
+    fn time(text: &str) -> Timestamp {
+        text.parse().expect("time")
     }
 
     #[test]
@@ -1123,7 +1122,7 @@ mod tests {
                 &note.summary.id,
                 NotePatch {
                     body: Some("lost update".into()),
-                    if_unmodified_since: Some(read_at - chrono::Duration::seconds(1)),
+                    if_unmodified_since: Some(read_at - SignedDuration::from_secs(1)),
                     ..NotePatch::default()
                 },
             )
@@ -1403,7 +1402,7 @@ mod tests {
         let stale = service
             .delete_note(
                 &note.summary.id,
-                Some(read_at - chrono::Duration::seconds(1)),
+                Some(read_at - SignedDuration::from_secs(1)),
             )
             .expect_err("conflict");
         assert_eq!(stale.kind, ErrorKind::Conflict);

@@ -60,11 +60,11 @@ flowchart TD
     update["floret-update<br/>updates from GitHub releases"]
     xtask["xtask<br/>cargo xtask"]
 
-    kit["gpui-kit 1.0.0<br/>GPUI + gpui-component + Lucide assets"]
+    kit["gpui-kit<br/>GPUI + gpui-component + Lucide assets"]
     md["markdown<br/>markdown-rs mdast parser"]
     appio["rfd · arboard · image"]
     clap["clap"]
-    persist["serde · serde_json · uuid · chrono<br/>tempfile · trash · dirs"]
+    persist["serde · serde_json · uuid · jiff<br/>tempfile · trash · dirs"]
     osapi["tray-icon (ksni on Linux) · global-hotkey · notify<br/>raw-window-handle · windows-sys · objc2"]
     net["ureq · rustls · ring · semver<br/>zip (Windows) · tar · flate2"]
 
@@ -821,8 +821,15 @@ bus, so the suite needs no display (the Linux tray-host tests start a private
 `cargo fmt --check` once, then on each system it runs
 `cargo clippy --workspace --all-targets`, `cargo test --workspace` and a release build of
 `floret` and `floret-cli`, all with `--locked`. Every warning fails it
-(`CARGO_BUILD_WARNINGS=deny`). Pull requests are checked on Windows and Linux, `main` and
-releases on macOS, too; for a pull request that is done [on a Mac](#checking-on-a-mac).
+(`CARGO_BUILD_WARNINGS=deny`). Pull requests and `main` are checked on Windows and Linux,
+releases on macOS, too; before a pull request is merged, that is done
+[on a Mac of our own](#checking-on-a-mac).
+
+[`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) looks at the crates that Floret
+is built with: their licenses, where they come from, whether one has a known hole or was
+withdrawn, and whether anyone still looks after those that Floret names itself. The rules
+are in `deny.toml`. A notice about a hole can appear at any time, so this may fail without
+a change in Floret; then update the crate, or write into `deny.toml` why it does no harm.
 
 Everyone, CI and the releases use the same compiler: the nightly that
 `rust-toolchain.toml` names by its date. Dependabot proposes a newer one every week, and
@@ -845,8 +852,8 @@ packages. [RELEASING.md](RELEASING.md) describes how to make a release.
 
 ### Checking on a Mac
 
-GitHub often has no Mac with Apple silicon free for an hour or more. So that nobody waits
-for one, pull requests are checked on a Mac of our own:
+GitHub often has no Mac with Apple silicon free for an hour or more, or gives up looking
+for one. So that nobody waits for that, pull requests are checked on a Mac of our own:
 
 ```sh
 .github/scripts/check-on-mac.sh feat/board    # a branch or a commit on GitHub

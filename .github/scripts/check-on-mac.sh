@@ -34,7 +34,9 @@ if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
     url=https://static.rust-lang.org/rustup/dist/aarch64-apple-darwin/rustup-init
     curl --proto '=https' --tlsv1.2 -sSf "$url" -o "$base/rustup-init" || exit 1
     chmod +x "$base/rustup-init"
-    "$base/rustup-init" -y -q --no-modify-path --default-toolchain none || exit 1
+    # It would complain about the Rust of this Mac.
+    RUSTUP_INIT_SKIP_PATH_CHECK=yes \
+        "$base/rustup-init" -y -q --no-modify-path --default-toolchain none || exit 1
 fi
 
 if [ ! -d "$base/repo/.git" ]; then

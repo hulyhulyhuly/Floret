@@ -3,7 +3,7 @@
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 
 use super::text::{LinkTarget, targets};
@@ -80,7 +80,7 @@ pub struct LinkGraph {
 /// What a note says that matters here, as long as it is not changed.
 #[derive(Debug)]
 struct KnownNote {
-    updated_at: DateTime<Utc>,
+    updated_at: Timestamp,
     title_override: Option<String>,
     category: String,
     targets: Vec<LinkTarget>,

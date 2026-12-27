@@ -3,10 +3,10 @@
 //! Field for field the same as `floret-cli --json` prints, so a note read
 //! through MCP and one read through the CLI look identical to an agent.
 
-use chrono::{DateTime, Utc};
 use floret_core::groups::{GroupLayout, TileGroup};
 use floret_core::links::{LinkDirection, LinkOrigin, LinkedNote};
 use floret_core::model::{Note, NoteColor, NoteId, NoteKind};
+use floret_core::time::rfc3339;
 use serde::{Deserialize, Serialize};
 
 use crate::note_id::{short_id, unique_prefix_len};
@@ -290,12 +290,6 @@ pub struct Info {
     pub read_only: bool,
 }
 
-/// The form every time is printed in, and what `if_unmodified_since` takes:
-/// RFC 3339 in UTC with as many fractional digits as needed to round-trip.
-pub fn rfc3339(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
@@ -356,20 +350,6 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<Layer>("always_on_top".into()).expect("alias"),
             Layer::AlwaysOnTop
-        );
-    }
-
-    #[test]
-    fn times_round_trip_with_full_precision() {
-        let time = DateTime::parse_from_rfc3339("2026-02-01T10:00:00.123456789Z")
-            .expect("time")
-            .with_timezone(&Utc);
-        let text = rfc3339(time);
-        assert_eq!(text, "2026-02-01T10:00:00.123456789Z");
-        assert_eq!(
-            DateTime::parse_from_rfc3339(&text).expect("parse"),
-            time,
-            "a printed time compares equal to the stored one"
         );
     }
 }

@@ -65,6 +65,22 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+  dependencies:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-deny-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # What is allowed is in deny.toml.
+      - name: Check licenses, sources and known holes
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --locked
+
   check-and-test:
     name: check & test (${{ matrix.os }})
     # MACOS_RUNNER: see "When GitHub has no Mac free" in docs/RELEASING.md.
@@ -82,9 +98,14 @@ jobs:
       matrix:
         os: [Windows, macOS, Linux]
         exclude:
-          # GitHub often has no Mac free for an hour. A pull request is checked on a
-          # Mac of our own instead; see "Checking on a Mac" in docs/ARCHITECTURE.md.
-          - os: ${{ github.event_name == 'pull_request' && 'macOS' }}
+          # GitHub often has no Mac free for an hour, or gives up looking for one. Every
+          # change is checked on a Mac of our own instead, before it is merged; see
+          # "Checking on a Mac" in docs/ARCHITECTURE.md. Only releases and runs that
+          # somebody starts wait for one of GitHub's.
+          - os: >-
+              ${{ (github.event_name == 'pull_request'
+              || github.event_name == 'push' && github.ref == 'refs/heads/main')
+              && 'macOS' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -102,7 +123,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           # Pull requests restore main's cache but do not save their own,
-          # keeping three platforms of GPUI artifacts within the cache quota.
+          # keeping the GPUI artifacts of every platform within the cache quota.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy

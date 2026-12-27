@@ -8,18 +8,17 @@
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
-use chrono::{DateTime, Utc};
 use floret_core::boards::Board;
 use floret_core::groups::{GroupLayout, TileGroup};
 use floret_core::links::{LinkDirection, LinkOrigin, LinkedNote};
 use floret_core::markdown::TaskItem;
 use floret_core::model::{Note, NoteColor, NoteId};
 use floret_core::storage::NoteVersion;
+use floret_core::time::rfc3339;
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::args::Layer;
-use crate::error::rfc3339;
 
 /// Writes `text` to stdout as is.
 pub fn stdout(text: &str) -> io::Result<()> {
@@ -468,10 +467,6 @@ fn direction_name(direction: LinkDirection) -> &'static str {
         LinkDirection::Incoming => "incoming",
         LinkDirection::Both => "both",
     }
-}
-
-pub fn time_text(time: DateTime<Utc>) -> String {
-    rfc3339(time)
 }
 
 fn yes_no(value: bool) -> &'static str {
