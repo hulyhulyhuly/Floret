@@ -8,6 +8,9 @@
 //! Meanwhile, the place, the layer and the state of its window are those of the group,
 //! and what the notes say about their own tiles waits for the time after.
 //!
+//! A window that is closed with all of its notes at once is remembered. When one of them
+//! is opened again, they all come back ([`TileGroups::reopen`]).
+//!
 //! [`TILE_GROUPS_FILE_NAME`]: crate::storage::TILE_GROUPS_FILE_NAME
 
 use std::collections::HashSet;
@@ -22,6 +25,9 @@ use crate::model::{Note, NoteGeometry, NoteId, NoteKind};
 /// Most tiles that can share a window. More than fit into one; keeps a runaway script
 /// from making one that nobody can use.
 pub const MAX_GROUP_MEMBERS: usize = 16;
+
+/// Most closed windows to remember. The one closed first is forgotten first.
+const MAX_CLOSED_GROUPS: usize = 10;
 
 /// Identifier of a group. Like a [`NoteId`], it sorts by creation time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -248,61 +254,67 @@ pub struct Joined {
 }
 
 /// All groups of a library. A note is in at most one of them.
+///
+/// Unless something else is said, this is about those whose windows are open.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct TileGroups(Vec<TileGroup>);
+pub struct TileGroups {
+    pub(crate) open: Vec<TileGroup>,
+    /// Those that were closed as a whole, the last one at the end; see [`Self::close`].
+    pub(crate) closed: Vec<TileGroup>,
+}
 
 impl TileGroups {
-    /// Takes `groups` over from where they are stored, as far as they make sense. What
-    /// is left are members that are tiles, as `is_tile` says, each in the first group
-    /// that names it, and groups with at least two of them.
-    pub(crate) fn from_stored(
-        mut groups: Vec<TileGroup>,
-        is_tile: impl Fn(NoteId) -> bool,
-    ) -> Self {
+    /// Drops what does not make sense in groups that were just read. What is left are
+    /// members whose tiles are open, or closed if the window is, as `has_tile` says, each
+    /// in the first group that names it, and groups with at least two of them.
+    pub(crate) fn put_right(mut self, has_tile: impl Fn(NoteId, bool) -> bool) -> Self {
         let mut seen = HashSet::new();
-        for group in &mut groups {
-            let surplus: Vec<_> = group
-                .members
-                .iter()
-                .copied()
-                .filter(|note| !seen.insert(*note) || !is_tile(*note))
-                .collect();
-            for note in surplus {
-                group.remove(note);
+        for (groups, is_open) in [(&mut self.open, true), (&mut self.closed, false)] {
+            for group in groups.iter_mut() {
+                let surplus: Vec<_> = group
+                    .members
+                    .iter()
+                    .copied()
+                    .filter(|note| !has_tile(*note, is_open) || !seen.insert(*note))
+                    .collect();
+                for note in surplus {
+                    group.remove(note);
+                }
+                group.geometry = group.geometry.sanitized();
             }
-            group.geometry = group.geometry.sanitized();
+            groups.retain(|group| group.members.len() > 1);
         }
-        groups.retain(|group| group.members.len() > 1);
-        Self(groups)
-    }
-
-    pub(crate) fn as_slice(&self) -> &[TileGroup] {
-        &self.0
+        self
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &TileGroup> {
-        self.0.iter()
+        self.open.iter()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.open.is_empty()
     }
 
     pub fn get(&self, id: GroupId) -> Option<&TileGroup> {
-        self.0.iter().find(|group| group.id == id)
+        self.open.iter().find(|group| group.id == id)
     }
 
     pub fn get_mut(&mut self, id: GroupId) -> Option<&mut TileGroup> {
-        self.0.iter_mut().find(|group| group.id == id)
+        self.open.iter_mut().find(|group| group.id == id)
     }
 
     /// The group that `note` is in.
     pub fn of(&self, note: NoteId) -> Option<&TileGroup> {
-        self.0.iter().find(|group| group.contains(note))
+        self.open.iter().find(|group| group.contains(note))
     }
 
     pub fn of_mut(&mut self, note: NoteId) -> Option<&mut TileGroup> {
-        self.0.iter_mut().find(|group| group.contains(note))
+        self.open.iter_mut().find(|group| group.contains(note))
+    }
+
+    /// The group that `note` was in when its window was closed as a whole.
+    pub fn closed_of(&self, note: NoteId) -> Option<&TileGroup> {
+        self.closed.iter().find(|group| group.contains(note))
     }
 
     /// Puts the tiles of `guests` into the window of `host`, next to that one and in
@@ -337,12 +349,14 @@ impl TileGroups {
             }
         }
         left_over.retain(|last| !all.contains(&last.note));
+        groups.forget_closed(host.id);
 
-        let (place, mut group) = match groups.0.iter().position(|group| group.contains(host.id)) {
-            Some(place) => (place, groups.0.remove(place)),
+        let place = groups.open.iter().position(|group| group.contains(host.id));
+        let (place, mut group) = match place {
+            Some(place) => (place, groups.open.remove(place)),
             None => {
                 let group = TileGroup::around(host, layout.unwrap_or_default());
-                (groups.0.len(), group)
+                (groups.open.len(), group)
             }
         };
         if let Some(layout) = layout {
@@ -368,7 +382,7 @@ impl TileGroups {
         group.members.splice(index..index, ids);
 
         let id = group.id;
-        groups.0.insert(place, group);
+        groups.open.insert(place, group);
         *self = groups;
         Ok(Joined {
             group: id,
@@ -379,21 +393,66 @@ impl TileGroups {
     /// Gives the tile of `note` a window of its own again. If only one other note is left
     /// then, the group ends, too.
     pub fn leave(&mut self, note: NoteId) -> Option<LastMember> {
-        let index = self.0.iter().position(|group| group.contains(note))?;
-        self.0[index].remove(note);
-        if self.0[index].members.len() > 1 {
+        self.forget_closed(note);
+        let index = self.open.iter().position(|group| group.contains(note))?;
+        self.open[index].remove(note);
+        if self.open[index].members.len() > 1 {
             return None;
         }
-        let group = self.0.remove(index);
+        let group = self.open.remove(index);
         Some(LastMember {
             note: *group.members.first()?,
             window: group.geometry,
         })
     }
 
+    /// Closes the tiles of `notes`. A window that goes with that is remembered for
+    /// [`Self::reopen`]. Where others stay, the notes leave as by [`Self::leave`], and
+    /// those that are left alone then are returned.
+    pub fn close(&mut self, notes: &[NoteId]) -> Vec<LastMember> {
+        let is_closing = |group: &mut TileGroup| {
+            let mut members = group.members.iter();
+            members.all(|member| notes.contains(member))
+        };
+        self.closed.extend(self.open.extract_if(.., is_closing));
+        let surplus = self.closed.len().saturating_sub(MAX_CLOSED_GROUPS);
+        self.closed.drain(..surplus);
+
+        let mut left_over = Vec::new();
+        for note in notes {
+            if self.of(*note).is_some() {
+                left_over.extend(self.leave(*note));
+            }
+        }
+        left_over
+    }
+
+    /// Opens the window again that was closed with `note` in it, which is in front then.
+    /// Returns all notes in it, and none if there is no such window.
+    pub fn reopen(&mut self, note: NoteId) -> Vec<NoteId> {
+        let index = self.closed.iter().position(|group| group.contains(note));
+        let Some(index) = index else {
+            return Vec::new();
+        };
+        let mut group = self.closed.remove(index);
+        group.active_member = Some(note);
+        let members = group.members.clone();
+        self.open.push(group);
+        members
+    }
+
+    /// Takes `note` out of the closed window it was in. There is nothing to come back to
+    /// if only one other was there.
+    fn forget_closed(&mut self, note: NoteId) {
+        for group in &mut self.closed {
+            group.remove(note);
+        }
+        self.closed.retain(|group| group.members.len() > 1);
+    }
+
     /// Ends a group. Each of its notes has a window of its own again.
     pub fn dissolve(&mut self, id: GroupId) {
-        self.0.retain(|group| group.id != id);
+        self.open.retain(|group| group.id != id);
     }
 }
 
@@ -647,30 +706,110 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_is_closed_comes_back_with_all_its_notes() {
+        let [a, b, c, d] = tiles();
+        let mut groups = TileGroups::default();
+        let joined = groups.join(&a, &[&b, &c], Some(GroupLayout::Tabs), Side::After);
+        let id = joined.expect("join").group;
+        let group = groups.get_mut(id).expect("the group");
+        group.active_member = Some(b.id);
+        group.geometry.x = 700.;
+        let before = group.clone();
+
+        assert_eq!(groups.close(&[c.id, a.id, b.id, d.id]), []);
+        assert!(groups.is_empty());
+        assert_eq!((groups.of(a.id), groups.get(id)), (None, None));
+        assert_eq!(groups.closed_of(b.id), Some(&before));
+        // Closing them once more changes nothing.
+        let closed = groups.clone();
+        assert_eq!(groups.close(&[a.id]), []);
+        assert_eq!(groups, closed);
+
+        assert_eq!(groups.reopen(d.id), []);
+        assert_eq!(groups.reopen(c.id), [a.id, b.id, c.id]);
+        let expected = TileGroup {
+            active_member: Some(c.id),
+            ..before
+        };
+        assert_eq!(groups.of(a.id), Some(&expected));
+        assert_eq!(groups.closed_of(c.id), None);
+        assert_eq!(groups.reopen(c.id), [], "it is open");
+    }
+
+    #[test]
+    fn a_window_is_remembered_with_those_that_closed_with_it() {
+        let [a, b, c, d] = tiles();
+        let mut groups = TileGroups::default();
+        let join = |groups: &mut TileGroups, host: &Note, guests: &[&Note]| {
+            let joined = groups.join(host, guests, None, Side::After);
+            joined.expect("join").left_over
+        };
+        join(&mut groups, &a, &[&b, &c]);
+        // One leaves, the others stay.
+        assert_eq!(groups.close(&[a.id]), []);
+        assert_eq!(groups.closed_of(a.id), None);
+        assert_eq!(members(&groups, &b), [b.id, c.id]);
+        groups.close(&[b.id, c.id]);
+
+        // Elsewhere is elsewhere, and one alone is no window to remember.
+        assert_eq!(join(&mut groups, &d, &[&b]), []);
+        assert_eq!(members(&groups, &b), [d.id, b.id]);
+        assert_eq!(groups.closed_of(c.id), None);
+        groups.close(&[b.id, d.id]);
+        join(&mut groups, &b, &[&c]);
+        assert_eq!(groups.closed_of(d.id), None);
+        groups.close(&[b.id, c.id]);
+        assert_eq!(groups.leave(c.id), None, "deleted");
+        assert_eq!(groups, TileGroups::default());
+    }
+
+    #[test]
+    fn only_so_many_closed_windows_are_remembered() {
+        let mut groups = TileGroups::default();
+        let firsts: Vec<_> = (0..MAX_CLOSED_GROUPS + 2)
+            .map(|_| {
+                let [host, guest] = tiles();
+                let joined = groups.join(&host, &[&guest], None, Side::After);
+                joined.expect("join");
+                groups.close(&[host.id, guest.id]);
+                host.id
+            })
+            .collect();
+        let is_remembered = |id: &NoteId| groups.closed_of(*id).is_some();
+        let (forgotten, remembered) = firsts.split_at(2);
+        assert!(!forgotten.iter().any(is_remembered));
+        assert!(remembered.iter().all(is_remembered));
+    }
+
+    #[test]
     fn stored_groups_are_put_right() {
-        let [a, b, c, d, closed] = tiles();
+        let [a, b, c, d, e, f] = tiles();
         let group = |members: &[&Note]| TileGroup {
             members: members.iter().map(|note| note.id).collect(),
-            active_member: Some(closed.id),
+            active_member: Some(e.id),
             geometry: NoteGeometry {
                 height: f32::NAN,
                 ..NoteGeometry::default()
             },
             ..TileGroup::around(&a, GroupLayout::Tabs)
         };
-        let stored = vec![
-            group(&[&a, &closed, &b, &a]),
-            // b is in the first one, and one alone makes no group.
-            group(&[&b, &c]),
-            group(&[&d, &closed]),
-            group(&[]),
-        ];
-        let groups = TileGroups::from_stored(stored, |id| id != closed.id);
-        let ids: Vec<_> = groups
-            .iter()
-            .map(|group| group.members().to_vec())
-            .collect();
-        assert_eq!(ids, [[b.id, a.id]]);
+        let stored = TileGroups {
+            open: vec![
+                group(&[&a, &e, &b, &a]),
+                // b is in the first one, and one alone makes no group.
+                group(&[&b, &c]),
+                group(&[&d, &e]),
+                group(&[]),
+            ],
+            closed: vec![group(&[&c, &e, &f]), group(&[&d, &a])],
+        };
+        let is_open = |id| ![e.id, f.id].contains(&id);
+        let groups = stored.put_right(|id, open| is_open(id) == open);
+        let ids = |groups: &[TileGroup]| -> Vec<Vec<NoteId>> {
+            groups.iter().map(|group| group.members.clone()).collect()
+        };
+        assert_eq!(ids(&groups.open), [[b.id, a.id]]);
+        assert_eq!(ids(&groups.closed), [[e.id, f.id]]);
         let group = groups.of(a.id).expect("the group");
         assert!(group.contains(group.front()));
         assert_eq!(group.geometry, NoteGeometry::default());

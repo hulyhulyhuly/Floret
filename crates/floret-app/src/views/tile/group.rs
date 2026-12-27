@@ -8,22 +8,24 @@
 //! Notes come into a window by the list that [`JoinTile`] opens, by dragging their tile
 //! there ([`super::docking`]), or all at once if they are linked ([`stack_linked_tiles`]).
 
+use std::sync::Arc;
+
 use floret_core::groups::{GroupLayout, Side, TileGroup};
 use floret_core::i18n::TextKey;
 use floret_core::markdown::TaskProgress;
 use floret_core::model::{Note, NoteId};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px,
+    MouseButton, MouseDownEvent, ParentElement as _, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
-use super::{BADGED_TITLE_WIDTH, TASK_BADGE_WIDTH, TileView, tool};
+use super::TileView;
+use super::header::tool;
 use crate::actions::{
     CloseAllTiles, DetachTile, JoinTile, ShortcutId, ShowNextTile, ShowPreviousTile,
     ToggleTileLayout,
@@ -35,18 +37,16 @@ use crate::theme::{NotePalette, note_palette_for, ui_rems};
 use crate::views::color_orb::{PaletteSide, color_orb};
 use crate::views::color_palette::ColorTarget;
 use crate::views::command_palette::PaletteContent;
-use crate::views::note_text::NoteText;
+use crate::views::note_text::{NoteText, text_below_title};
 use crate::views::step_around;
 use crate::views::tile_links::{link_arrow, shows_links};
 use crate::views::tile_placement::place_beside;
-use crate::views::widgets::{color_dot, task_progress_badge};
+use crate::views::widgets::color_dot;
 
 /// Sizes at 100 % UI scale.
 const TAB_ROW_HEIGHT: f32 = 28.;
 const TAB_MAX_WIDTH: f32 = 150.;
 const CARD_HEADER_HEIGHT: f32 = 28.;
-/// The buttons in the header of the card in front, with the space around them.
-const CARD_TOOLS_WIDTH: f32 = 140.;
 /// Rather than to show less of a note than this, with its header, a stack scrolls.
 const CARD_MIN_HEIGHT: f32 = 104.;
 /// Most tiles that are stacked because they are linked.
@@ -54,6 +54,8 @@ const MAX_STACKED: usize = 6;
 
 /// What a window keeps of a note in it.
 pub(super) struct Card {
+    /// All of the text. What is shown of it can do without the title.
+    pub(super) body: Arc<str>,
     pub(super) text: NoteText,
     pub(super) progress: TaskProgress,
     /// How far the text is scrolled, among other things. Still the same when the user
@@ -68,6 +70,7 @@ impl Card {
     fn new(cx: &mut Context<TileView>) -> Self {
         let view = cx.new(|cx| TextViewState::markdown("", cx));
         Self {
+            body: Arc::default(),
             text: NoteText::new(FloretAppGlobal::state(cx).read(cx)),
             progress: TaskProgress::default(),
             source_scroll: ScrollHandle::new(),
@@ -125,87 +128,11 @@ pub(crate) fn stack_linked_tiles(source: NoteId, cx: &mut App) {
 }
 
 /// The button that changes the layout of a window from `layout`: its icon and what it does.
-fn layout_change(layout: GroupLayout) -> (Lucide, AppText) {
+pub(super) fn layout_change(layout: GroupLayout) -> (Lucide, AppText) {
     match layout {
         GroupLayout::Stack => (Lucide::PanelTop, AppText::ShowAsTabs),
         GroupLayout::Tabs => (Lucide::Rows2, AppText::ShowAsStack),
     }
-}
-
-/// What can be done with the tile of `id`, for the menu of its title, its tab or its header.
-fn tile_menu(
-    menu: PopupMenu,
-    tile: &WeakEntity<TileView>,
-    id: NoteId,
-    window: &Window,
-    cx: &App,
-) -> PopupMenu {
-    type Act = fn(&mut TileView, NoteId, &mut Window, &mut Context<TileView>);
-    let item = |text: &'static str, icon: Lucide, act: Act| {
-        let tile = tile.clone();
-        PopupMenuItem::new(text)
-            .icon(Icon::new(icon))
-            .on_click(move |_, window, cx| {
-                let tile = tile.clone();
-                // Once the menu is closed and has given the focus back.
-                window.defer(cx, move |window, cx| {
-                    tile.update(cx, |tile, cx| act(tile, id, window, cx)).ok();
-                });
-            })
-    };
-    let state = FloretAppGlobal::state(cx).read(cx);
-    let layout = state.tile_group(id).map(TileGroup::layout);
-    let can_stack = !stackable_tiles(id, state).is_empty();
-
-    let menu = menu
-        // Menus keep 8 px off the window's edges and have a border.
-        .scrollable(true)
-        .max_h(window.viewport_size().height - px(18.))
-        .item(item(
-            tr_app(cx, AppText::JoinTile),
-            Lucide::Plus,
-            TileView::choose_guest,
-        ))
-        .when(can_stack, |menu| {
-            menu.item(
-                PopupMenuItem::new(tr_app(cx, AppText::StackLinkedTiles))
-                    .icon(Icon::new(Lucide::Rows2))
-                    .on_click(move |_, _, cx| stack_linked_tiles(id, cx)),
-            )
-        })
-        .when_some(layout, |menu, layout| {
-            let (icon, text) = layout_change(layout);
-            menu.item(item(tr_app(cx, text), icon, |tile, _, window, cx| {
-                tile.toggle_layout(window, cx);
-            }))
-            .item(item(
-                tr_app(cx, AppText::DetachTile),
-                Lucide::SquareArrowOutUpRight,
-                TileView::detach,
-            ))
-        })
-        .separator()
-        .item(item(
-            tr_app(cx, AppText::LinkToNote),
-            Lucide::Link,
-            TileView::choose_link,
-        ))
-        .separator()
-        .item(item(
-            tr(cx, TextKey::CloseTile),
-            Lucide::Close,
-            TileView::close_note,
-        ));
-    let tile = tile.clone();
-    menu.when(layout.is_some(), |menu| {
-        menu.item(
-            PopupMenuItem::new(tr_app(cx, AppText::CloseAllTiles)).on_click(
-                move |_, window, cx| {
-                    tile.update(cx, |tile, cx| tile.close(window, cx)).ok();
-                },
-            ),
-        )
-    })
 }
 
 impl TileView {
@@ -214,18 +141,31 @@ impl TileView {
         self.app.read(cx).tile_members(self.note_id).to_vec()
     }
 
-    /// Brings what the window keeps of its notes up to date.
+    /// Brings what the window keeps of its notes up to date, but for what it shows of their
+    /// texts ([`Self::refresh_text`]).
     pub(super) fn refresh_cards(&mut self, cx: &mut Context<Self>) {
         let notes = &self.contents.notes;
         self.cards.retain(|id, _| notes.contains(id));
         for id in notes {
             let card = self.cards.entry(*id).or_insert_with(|| Card::new(cx));
-            let state = self.app.read(cx);
-            if let Some(note) = state.note(*id)
-                && card.text.set(Some(note.id), &note.body, state)
+            if let Some(note) = self.app.read(cx).note(*id)
+                && *card.body != *note.body
             {
+                card.body = Arc::from(note.body.as_str());
                 card.progress = floret_core::markdown::task_progress(&note.body);
             }
+        }
+    }
+
+    /// Brings the text that is shown of `note` up to date. It leaves out the title if that
+    /// is above it anyway, unless there is nothing else.
+    pub(super) fn refresh_text(&mut self, note: &Note, has_title: bool, cx: &App) {
+        let below = has_title.then(|| text_below_title(note));
+        let shown = below
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or(&note.body);
+        if let Some(card) = self.cards.get_mut(&note.id) {
+            card.text.set(Some(note.id), shown, self.app.read(cx));
         }
     }
 
@@ -290,11 +230,11 @@ impl TileView {
     }
 
     /// Lets the user choose a note that comes into this window, next to `id`.
-    fn choose_guest(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_guest(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_palette(PaletteContent::JoinTile(id), window, cx);
     }
 
-    fn choose_link(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_link(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_palette(PaletteContent::LinksOf(id), window, cx);
     }
 
@@ -325,7 +265,7 @@ impl TileView {
     }
 
     /// Gives `id` a window of its own again, next to this one.
-    fn detach(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn detach(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
         if self.contents.layout.is_none() {
             return;
         }
@@ -366,7 +306,7 @@ impl TileView {
         self.toggle_layout(window, cx);
     }
 
-    fn toggle_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = self.contents.layout.map(GroupLayout::toggled) else {
             return;
         };
@@ -410,46 +350,29 @@ impl TileView {
 
     // ----- Rendering --------------------------------------------------------------
 
-    /// Adds the menu of `id` to an element that stands for it, unless the window is
-    /// rolled up: it has no room for a menu then.
-    pub(super) fn with_menu(
-        &self,
-        element: Stateful<Div>,
-        id: NoteId,
-        shaded: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        if shaded {
-            return element.into_any_element();
-        }
-        let tile = cx.weak_entity();
-        element
-            .context_menu(move |menu, window, cx| tile_menu(menu, &tile, id, window, cx))
-            .into_any_element()
-    }
-
-    /// The buttons that only a window with several notes has.
-    pub(super) fn group_tools(&self, layout: GroupLayout, cx: &mut Context<Self>) -> [Button; 2] {
+    pub(super) fn join_tool(&self, cx: &mut Context<Self>) -> Button {
         let hint = ShortcutId::TileJoin.hint(tr_app(cx, AppText::JoinTile), cx);
-        let join =
-            tool("tile-join", Lucide::Plus, hint).on_click(cx.listener(|this, _, window, cx| {
-                this.choose_guest(this.note_id, window, cx);
-            }));
-        let (icon, text) = layout_change(layout);
-        let hint = ShortcutId::TileLayout.hint(tr_app(cx, text), cx);
-        let change = tool("tile-layout", icon, hint)
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_layout(window, cx)));
-        [join, change]
+        tool("tile-join", Lucide::Plus, hint).on_click(cx.listener(|this, _, window, cx| {
+            this.choose_guest(this.note_id, window, cx);
+        }))
     }
 
-    fn detach_tool(&self, id: NoteId, cx: &mut Context<Self>) -> Button {
+    /// The button that shows the notes in the window in the other way.
+    pub(super) fn layout_tool(&self, cx: &mut Context<Self>) -> Button {
+        let (icon, text) = layout_change(self.contents.layout.unwrap_or_default());
+        let hint = ShortcutId::TileLayout.hint(tr_app(cx, text), cx);
+        tool("tile-layout", icon, hint)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_layout(window, cx)))
+    }
+
+    pub(super) fn detach_tool(&self, id: NoteId, cx: &mut Context<Self>) -> Button {
         let hint = ShortcutId::TileDetach.hint(tr_app(cx, AppText::DetachTile), cx);
         tool("tile-detach", Lucide::SquareArrowOutUpRight, hint)
             .on_click(cx.listener(move |this, _, window, cx| this.detach(id, window, cx)))
     }
 
     /// Closes one of several notes.
-    fn close_tool(&self, id: NoteId, cx: &mut Context<Self>) -> Button {
+    pub(super) fn close_tool(&self, id: NoteId, cx: &mut Context<Self>) -> Button {
         let hint = ShortcutId::TileClose.hint(tr(cx, TextKey::CloseTile), cx);
         tool("tile-close-one", Lucide::Close, hint)
             .on_click(cx.listener(move |this, _, window, cx| this.close_note(id, window, cx)))
@@ -521,7 +444,8 @@ impl TileView {
                     .flex_none()
                     .gap_0p5()
                     .child(self.detach_tool(self.note_id, cx))
-                    .children(self.group_tools(GroupLayout::Tabs, cx)),
+                    .child(self.join_tool(cx))
+                    .child(self.layout_tool(cx)),
             )
     }
 
@@ -610,19 +534,10 @@ impl TileView {
         let is_collapsed = self.is_collapsed(id, cx);
         let header = self.render_card_header(index, note, &palette, opacity, window, cx);
         let body = (!is_collapsed).then(|| {
-            div()
-                .id("card-body")
-                .debug_selector(move || format!("tile-card-body-{index}"))
-                .flex_1()
-                .min_h_0()
-                .when(!self.is_edited(id), |this| {
-                    this.capture_any_mouse_down(cx.listener(
-                        move |this, event: &MouseDownEvent, window, cx| {
-                            this.on_body_mouse_down(id, event, window, cx);
-                        },
-                    ))
-                })
-                .child(self.render_body(note, window, cx))
+            self.text_area("card-body", id, cx, |this, cx| {
+                this.debug_selector(move || format!("tile-card-body-{index}"))
+                    .child(self.render_body(note, window, cx))
+            })
         });
         v_flex()
             // Not by its place in the stack, which can change.
@@ -657,10 +572,8 @@ impl TileView {
     ) -> AnyElement {
         let id = note.id;
         let is_front = id == self.note_id;
-        let has_room =
-            has_room_for_progress(is_front, window.viewport_size().width, window.rem_size());
-        let progress = self.cards.get(&id).map(|card| card.progress);
-        let progress = progress.filter(|progress| progress.has_tasks() && has_room);
+        let plan = self.plan_card_header(note, window, cx);
+        let progress = self.progress_badge(note, &plan, cx);
         let (icon, text) = if self.is_collapsed(id, cx) {
             (Lucide::ChevronRight, AppText::ExpandCard)
         } else {
@@ -686,16 +599,9 @@ impl TileView {
         let target = ColorTarget::Note(id);
         let keys = ShortcutId::TileColor;
         let color = color_orb(target, note.color, keys, PaletteSide::Below, window, cx);
-        // Those of the others would only be in the way of their titles.
-        let tools = is_front.then(|| {
-            let tools = h_flex()
-                .debug_selector(|| "card-tools".into())
-                .gap_0p5()
-                .children(self.note_tools(id, cx))
-                .child(self.detach_tool(id, cx))
-                .child(self.close_tool(id, cx));
-            not_dragged(tools)
-        });
+        let frame = self.app.read(cx).tile_frame(id).filter(|_| is_front);
+        let tools =
+            frame.map(|frame| not_dragged(self.card_tools(note, &frame, &plan, window, cx)));
         let header = h_flex()
             .id("card-header")
             .debug_selector(move || format!("tile-card-header-{index}"))
@@ -727,9 +633,7 @@ impl TileView {
             )
             .child(color)
             .child(title)
-            .when_some(progress, |this, progress| {
-                this.child(task_progress_badge(progress, palette, true, cx))
-            })
+            .children(progress)
             .children(tools);
         let header = self.stands_for(header, id, cx);
         self.with_menu(header, id, false, cx)
@@ -744,18 +648,6 @@ fn not_dragged(tools: Div) -> Div {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// Whether the header of a card in a window this wide has room for the badge with its tasks
-/// next to the title.
-fn has_room_for_progress(is_front: bool, window_width: Pixels, rem: Pixels) -> bool {
-    let tools = if is_front {
-        CARD_TOOLS_WIDTH
-    } else {
-        CARD_TOOLS_WIDTH / 2.
-    };
-    let needed = ui_rems(tools + TASK_BADGE_WIDTH + BADGED_TITLE_WIDTH);
-    window_width >= needed.to_pixels(rem)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -763,7 +655,7 @@ mod tests {
     use floret_core::model::NoteGeometry;
     use floret_core::storage::NoteStore as _;
     use gpui_kit::{
-        Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size,
+        Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size,
     };
 
     use super::*;
@@ -828,6 +720,19 @@ mod tests {
             let note = app.other_process().load(*id).expect("load");
             assert!(!note.tile_open);
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_window_that_was_closed_comes_back_with_all_tiles(cx: &mut TestAppContext) {
+        let (app, window) = start(&["first", "second", "third"], GroupLayout::Tabs, cx);
+        let before = frame(&app, 0, cx);
+        act(window, CloseAllTiles, cx);
+        assert!(windows(&app, cx).is_empty());
+
+        let window = app.open_tile(app.notes[1], cx);
+        assert_eq!(windows(&app, cx), [[0, 1, 2]]);
+        assert_eq!(front(&app, window, cx), 1);
+        assert_eq!(frame(&app, 0, cx), before);
     }
 
     #[gpui_kit::test]
@@ -1118,12 +1023,10 @@ mod tests {
                 controls.left() >= px(0.) && controls.right() <= width,
                 "{selector}: {controls:?} in {width:?}"
             );
-            controls
         };
         for width in [min, px(260.), px(400.)] {
             resize(window, size(width, px(500.)), cx);
-            let of_window = within("title-bar-controls", width, cx);
-            assert!(of_window.size.width + px(6.) <= px(super::super::HEADER_CONTROLS_WIDTH));
+            within("title-bar-controls", width, cx);
             within("card-tools", width, cx);
         }
         act(window, ToggleTileLayout, cx);

@@ -653,31 +653,42 @@ impl FsNoteStore {
         Ok((groups, result))
     }
 
-    /// Makes a tile of `id`. With a layer ([`Note::kind`] and [`Note::always_on_top`]),
-    /// it moves there, and so does the window that it shares with others. Returns the
-    /// note, and whether anything has changed.
-    pub fn open_tile(&self, id: NoteId, layer: Option<(NoteKind, bool)>) -> Result<(Note, bool)> {
+    /// Makes a tile of `id`. If its window was closed as a whole, the others come back
+    /// with it; see [`TileGroups::reopen`]. With a layer ([`Note::kind`] and
+    /// [`Note::always_on_top`]), it moves there, and so does the window that it shares
+    /// with others.
+    pub fn open_tile(&self, id: NoteId, layer: Option<(NoteKind, bool)>) -> Result<TileChange> {
         let _guard = self.write_guard()?;
-        let (note, mut is_changed) = self.update_note_unlocked::<CoreError>(id, |note| {
-            let before = note.clone();
+        let stored = self.tile_groups_unlocked()?;
+        let mut groups = stored.clone();
+        let opened = self.edit_tile_unlocked(id, |note| {
             note.tile_open = true;
             if let Some((kind, on_top)) = layer {
                 note.kind = kind;
                 note.always_on_top = on_top;
             }
-            Ok(*note != before)
         })?;
-        if let Some((kind, on_top)) = layer {
-            let stored = self.tile_groups_unlocked()?;
-            let mut groups = stored.clone();
-            if let Some(group) = groups.of_mut(id) {
-                group.kind = kind;
-                group.always_on_top = on_top;
+        let mut notes = Vec::from_iter(opened);
+        for other in groups.reopen(id) {
+            if other == id {
+                continue;
             }
-            is_changed |= groups != stored;
-            self.write_tile_groups_unlocked(&stored, &groups)?;
+            match self.edit_tile_unlocked(other, |note| note.tile_open = true) {
+                Ok(opened) => notes.extend(opened),
+                // The others can do without one that cannot be read right now.
+                Err(error) => {
+                    tracing::warn!(id = %other, %error, "a note stays out of its window");
+                    groups.leave(other);
+                }
+            }
         }
-        Ok((note, is_changed))
+        if let Some((kind, on_top)) = layer
+            && let Some(group) = groups.of_mut(id)
+        {
+            group.kind = kind;
+            group.always_on_top = on_top;
+        }
+        self.store_tiles_unlocked(&stored, groups, notes)
     }
 
     /// Puts the tiles of `guests` into the window of `host`, next to that one; see
@@ -734,20 +745,24 @@ impl FsNoteStore {
         self.store_tiles_unlocked(&stored, groups, notes)
     }
 
-    /// Closes the tiles of `ids`. They leave the windows they share with others.
+    /// Closes the tiles of `ids`. They leave the windows they share with others, and
+    /// windows without others are remembered; see [`TileGroups::close`].
     pub fn close_tiles(&self, ids: &[NoteId]) -> Result<TileChange> {
         let _guard = self.write_guard()?;
         let stored = self.tile_groups_unlocked()?;
         let mut groups = stored.clone();
-        let left_over: Vec<_> = ids.iter().filter_map(|id| groups.leave(*id)).collect();
+        let left_over = groups.close(ids);
         let mut notes = Vec::new();
         for id in ids {
-            notes.extend(self.edit_tile_unlocked(*id, |note| note.tile_open = false)?);
+            match self.edit_tile_unlocked(*id, |note| note.tile_open = false) {
+                Ok(closed) => notes.extend(closed),
+                // One that is gone has no tile. It must not keep the others open.
+                Err(CoreError::NoteNotFound(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
         for last in left_over {
-            if !ids.contains(&last.note) {
-                notes.extend(self.leave_window_unlocked(last)?);
-            }
+            notes.extend(self.leave_window_unlocked(last)?);
         }
         self.store_tiles_unlocked(&stored, groups, notes)
     }
@@ -1245,26 +1260,24 @@ impl FsNoteStore {
 
     fn tile_groups_unlocked(&self) -> Result<TileGroups> {
         let stored = tile_groups::read(&self.tile_groups_file())?;
-        Ok(TileGroups::from_stored(stored, |id| {
-            self.is_tile_unlocked(id)
-        }))
+        Ok(stored.put_right(|id, is_open| self.has_tile_unlocked(id, is_open)))
     }
 
     fn write_tile_groups_unlocked(&self, stored: &TileGroups, groups: &TileGroups) -> Result<()> {
         if groups == stored {
             return Ok(());
         }
-        tile_groups::write(&self.tile_groups_file(), groups.as_slice())
+        tile_groups::write(&self.tile_groups_file(), groups)
     }
 
-    /// Whether `id` is a note that is open as a tile. One that cannot be read right now
-    /// (locked by another program, say) counts as what it was.
-    fn is_tile_unlocked(&self, id: NoteId) -> bool {
+    /// Whether `id` is a note whose tile is open, or closed, as `is_open` says. One that
+    /// cannot be read right now (locked by another program, say) counts as what it was.
+    fn has_tile_unlocked(&self, id: NoteId, is_open: bool) -> bool {
         let exists = self.note_path(id).try_exists().unwrap_or(true);
         exists
-            && self
-                .read_meta_unlocked(id)
-                .map_or(true, |meta| meta.is_some_and(|meta| meta.tile_open))
+            && self.read_meta_unlocked(id).map_or(true, |meta| {
+                meta.is_some_and(|meta| meta.tile_open) == is_open
+            })
     }
 
     pub(super) fn delete_unlocked(&self, id: NoteId, mode: DeleteMode) -> Result<()> {
@@ -2221,6 +2234,47 @@ mod tests {
         assert_eq!(is_open(), [false; 3]);
         assert!(store.tile_groups().expect("groups").is_empty());
         assert_eq!(ids.map(place), before);
+        assert!(!store.close_tiles(&ids).expect("closed already").changed);
+    }
+
+    #[test]
+    fn a_closed_window_comes_back_with_the_notes_that_are_still_there() {
+        let (_dir, store) = store();
+        let tiles: [Note; 4] = std::array::from_fn(|_| saved_tile(&store));
+        let [a, b, c, d] = tiles.each_ref().map(|note| note.id);
+        join(&store, &tiles[0], &[&tiles[1], &tiles[2], &tiles[3]]);
+        store.close_tiles(&[a, b, c, d]).expect("close");
+        let is_open = |id| store.load(id).expect("load").tile_open;
+        store
+            .delete(d, DeleteMode::Permanent)
+            .expect("delete one of them");
+
+        let on_top = (NoteKind::Sticky, true);
+        let opened = store.open_tile(b, Some(on_top)).expect("open");
+        assert_eq!(opened.notes.len(), 3);
+        assert_eq!([a, b, c].map(is_open), [true; 3]);
+        assert_eq!(members(&store), [a, b, c]);
+        let window = opened.groups.of(a).expect("the window");
+        assert_eq!(window.front(), b);
+        assert!(window.always_on_top);
+        assert_eq!(store.tile_groups().expect("groups"), opened.groups);
+
+        // One that cannot be read now does not keep the others away.
+        store.close_tiles(&[a, b, c]).expect("close");
+        std::fs::write(store.note_path(c), [0xff, 0xfe, 0xfd]).expect("write");
+        store.open_tile(a, None).expect("open");
+        assert_eq!([a, b].map(is_open), [true; 2]);
+        assert_eq!(members(&store), [a, b]);
+    }
+
+    #[test]
+    fn a_window_closes_also_if_a_note_in_it_is_gone() {
+        let (_dir, store) = store();
+        let [here, gone] = std::array::from_fn(|_| saved_tile(&store));
+        std::fs::remove_file(store.note_path(gone.id)).expect("remove");
+        let closed = store.close_tiles(&[gone.id, here.id]).expect("close");
+        assert_eq!(closed.notes.len(), 1);
+        assert!(!store.load(here.id).expect("load").tile_open);
     }
 
     #[test]
@@ -2229,19 +2283,20 @@ mod tests {
         let note = Note::new("alone");
         store.save(&note).expect("save");
         let on_top = (NoteKind::Sticky, true);
-        let (opened, is_changed) = store.open_tile(note.id, Some(on_top)).expect("open");
-        assert!(is_changed && opened.tile_open && opened.always_on_top);
+        let opened = store.open_tile(note.id, Some(on_top)).expect("open");
+        assert!(opened.changed);
+        assert!(opened.notes[0].tile_open && opened.notes[0].always_on_top);
         for layer in [None, Some(on_top)] {
-            let (_, is_changed) = store.open_tile(note.id, layer).expect("open");
-            assert!(!is_changed, "{layer:?}");
+            let opened = store.open_tile(note.id, layer).expect("open");
+            assert!(!opened.changed, "{layer:?}");
         }
 
         let other = saved_tile(&store);
         join(&store, &other, &[&note]);
         let desktop = (NoteKind::Tile, false);
         for expected in [true, false] {
-            let (_, is_changed) = store.open_tile(note.id, Some(desktop)).expect("open");
-            assert_eq!(is_changed, expected);
+            let opened = store.open_tile(note.id, Some(desktop)).expect("open");
+            assert_eq!(opened.changed, expected);
             let groups = store.tile_groups().expect("groups");
             let window = groups.of(other.id).expect("a group");
             assert_eq!((window.kind, window.always_on_top), desktop);

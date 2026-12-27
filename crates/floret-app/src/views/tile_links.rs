@@ -1,9 +1,10 @@
 //! Links between desktop tiles.
 //! [`AppConfig::tile_links`](floret_core::config::AppConfig::tile_links) switches them off.
 //!
-//! A tile that is not rolled up ends with a strip: a handle, and a
+//! A tile whose note has links ends with a strip, unless it is rolled up: a handle, and a
 //! chip for every note its own is linked with, which leads to that note's tile. A menu
-//! holds the chips there is no room for. Dragging the handle onto another tile links
+//! holds the chips there is no room for. Without any links, only the handle is there, in
+//! the header of the tile. Dragging the handle onto another tile links
 //! the note to that one; doing it again takes the link back. Clicking the handle offers
 //! the tiles in a menu instead. That works without a mouse, and where nothing tells what
 //! is under the pointer outside of a window (Linux). The menu also leads to a list of
@@ -465,7 +466,21 @@ impl LinkStrip {
 
     // ----- Rendering -----------------------------------------------------
 
-    fn render_handle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The handle, for a tile that has it in its header.
+    pub(crate) fn render_tool(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .flex_none()
+            .child(self.render_handle(Anchor::TopRight, cx))
+            .child(self.drag_listeners(cx))
+    }
+
+    /// Once pressed, the handle is dragged away from where it is.
+    fn drag_listeners(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        pointer_listeners(Self::on_pointer_moved, Self::on_release, cx)
+    }
+
+    /// `anchor` is the corner of the menu that stays at the handle.
+    fn render_handle(&self, anchor: Anchor, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let is_dragged = self.escape.is_some();
         let hint = if self.can_drag {
             AppText::LinkHandleHint
@@ -490,9 +505,7 @@ impl LinkStrip {
                     })
                     .on_click(cx.listener(Self::on_click)),
             );
-        let popup = Popup::new("link-menu", handle)
-            .flex_none()
-            .anchor(Anchor::BottomLeft);
+        let popup = Popup::new("link-menu", handle).flex_none().anchor(anchor);
         match &self.menu {
             Some((menu, _)) => popup.content(menu.clone()),
             None => popup,
@@ -679,7 +692,7 @@ impl Render for LinkStrip {
             .border_color(palette.border)
             .text_xs()
             .text_color(palette.accent)
-            .child(self.render_handle(cx))
+            .child(self.render_handle(Anchor::BottomLeft, cx))
             .map(|this| {
                 if shows_hint {
                     this.child(
@@ -694,12 +707,7 @@ impl Render for LinkStrip {
                     this.child(self.render_chip_row(chips, cx))
                 }
             })
-            // Once pressed, the handle is dragged away from its strip.
-            .child(pointer_listeners(
-                Self::on_pointer_moved,
-                Self::on_release,
-                cx,
-            ))
+            .child(self.drag_listeners(cx))
             .into_any_element()
     }
 }
@@ -980,8 +988,13 @@ mod tests {
     #[gpui_kit::test]
     fn the_strip_goes_with_its_switch_and_when_a_tile_is_rolled_up(cx: &mut TestAppContext) {
         let (app, tiles) = start(&["first", "second"], cx);
-        link(&app, 0, 1, cx);
         let has_strip = |cx: &mut TestAppContext| bounds(tiles[0], "link-strip", cx).is_some();
+        // Without a link, there is only the handle, in the header.
+        assert!(!has_strip(cx));
+        let handle = bounds(tiles[0], "link-handle", cx).expect("drawn");
+        let controls = bounds(tiles[0], "title-bar-controls", cx).expect("drawn");
+        assert!(controls.contains(&handle.center()));
+        link(&app, 0, 1, cx);
         assert!(has_strip(cx));
         for is_there in [false, true] {
             cx.dispatch_action(tiles[0], ToggleTileShade);
@@ -1141,6 +1154,7 @@ mod tests {
     #[gpui_kit::test]
     fn the_pointer_on_a_strip_counts_also_in_a_window_behind(cx: &mut TestAppContext) {
         let (app, tiles) = start(&["first", "second"], cx);
+        link(&app, 0, 1, cx);
         let strip = bounds(tiles[0], "link-strip", cx).expect("drawn").center();
         let shared = cx.update(TileLinks::shared);
         let mut window = VisualTestContext::from_window(tiles[0], cx);

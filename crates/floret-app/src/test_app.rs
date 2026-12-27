@@ -59,7 +59,11 @@ impl TestApp {
         let state = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::keymap::install(&config, cx);
-            let state = cx.new(|_| AppState::new(dirs, config, Locale::English, library));
+            let state = cx.new(|_| {
+                let mut state = AppState::new(dirs, config, Locale::English, library);
+                state.skip_autostart_offer();
+                state
+            });
             cx.set_global(FloretAppGlobal {
                 state: state.clone(),
             });

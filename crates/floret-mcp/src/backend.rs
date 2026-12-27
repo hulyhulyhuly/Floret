@@ -604,19 +604,21 @@ impl McpService {
 
     /// Marks the note as shown on the desktop (moving it to `layer` if
     /// given) and asks a running app to open its tile. A stopped app opens
-    /// it at its next start.
+    /// it at its next start. Those that its window was closed with come back, too.
     pub fn open_tile(&self, query: &str, layer: Option<Layer>) -> ServiceResult<TileChanged> {
         self.ensure_writable()?;
-        let (id, short_ids) = self.resolve(query)?;
+        let (id, notes) = self.find(query)?;
         let layer = layer.map(Layer::note_fields);
-        let (stored, changed) =
-            self.on_library(|library| Ok(library.store.open_tile(id, layer)?))?;
+        let change = self.on_library(|library| Ok(library.store.open_tile(id, layer)?))?;
         // Always sent, so a tile that is already marked open but was closed
         // or hidden in the app comes back.
         let gui_notified = self.notify(&ChangeEvent::OpenTile(id));
         Ok(TileChanged {
-            note: NoteSummary::new(&stored, short_ids),
-            changed,
+            note: NoteSummary::new(
+                after(&change, resolved(&notes, id)?),
+                ShortIds::for_notes(&notes),
+            ),
+            changed: change.changed,
             gui_notified,
         })
     }

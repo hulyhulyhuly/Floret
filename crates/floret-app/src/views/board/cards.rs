@@ -2,7 +2,7 @@
 
 use floret_core::boards::Area;
 use floret_core::i18n::TextKey;
-use floret_core::markdown::{TaskProgress, derive_title};
+use floret_core::markdown::TaskProgress;
 use floret_core::model::{Note, NoteId};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
@@ -20,7 +20,7 @@ use crate::assets::Lucide;
 use crate::state::AppState;
 use crate::theme::{NotePalette, note_palette_for, note_text_size, scaled_px, ui_rems};
 use crate::views::note_links::LinkPlace;
-use crate::views::note_text::NoteText;
+use crate::views::note_text::{NoteText, text_below_title};
 use crate::views::widgets::task_progress_badge;
 
 /// With less zoom than this, nobody can read the text, and a card shows its title only.
@@ -197,34 +197,6 @@ fn render_far(card: &CardText, viewport: Viewport, palette: &NotePalette) -> Any
         .into_any_element()
 }
 
-/// The text without the line that the title is taken from, if that is a heading or a line
-/// of its own. A list or a table would miss its first line.
-fn text_below_title(note: &Note) -> &str {
-    let has_own_title = note
-        .title_override
-        .as_deref()
-        .is_some_and(|title| !title.trim().is_empty());
-    if has_own_title {
-        return &note.body;
-    }
-    let body = note.body.trim_start_matches(['\r', '\n']);
-    let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
-    let heading = first.trim_start_matches('#');
-    let is_heading = heading.len() < first.len() && heading.starts_with([' ', '\t']);
-    let is_line_of_its_own = first.starts_with(char::is_alphanumeric)
-        && rest
-            .lines()
-            .next()
-            .is_none_or(|next| next.trim().is_empty());
-    // One that is too long for a title has to be shown.
-    let is_whole = || derive_title(first).is_some_and(|title| !title.ends_with('…'));
-    if (is_heading || is_line_of_its_own) && is_whole() {
-        rest
-    } else {
-        &note.body
-    }
-}
-
 /// The beginning of a text that has room in a card with this area, or a little more. So a
 /// long note does not take longer to draw than a short one.
 fn visible_part(text: &str, area: Area, font_size: f32) -> &str {
@@ -251,40 +223,6 @@ fn visible_part(text: &str, area: Area, font_size: f32) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_title_is_not_shown_twice() {
-        let below = |body: &str| text_below_title(&Note::new(body)).to_owned();
-        assert_eq!(below("# Trip\n\nPack the bags"), "\nPack the bags");
-        assert_eq!(below("\n\n## Trip\nPack"), "Pack");
-        assert_eq!(below("Trip\n\nPack"), "\nPack");
-        assert_eq!(below("Trip"), "");
-        assert_eq!(below("旅行\r\n\r\n打包"), "\r\n打包");
-        assert_eq!(below(""), "");
-    }
-
-    #[test]
-    fn a_line_that_belongs_to_the_text_stays() {
-        for body in [
-            "- [ ] milk\n- [x] eggs",
-            "Two lines\nof one paragraph",
-            "#tag\n\ntext",
-            "| a | b |\n|---|---|",
-            "```\ncode\n```",
-        ] {
-            assert_eq!(text_below_title(&Note::new(body)), body);
-        }
-        let long = format!("{}\n\nmore", "word ".repeat(80));
-        assert_eq!(
-            text_below_title(&Note::new(&long)),
-            long,
-            "cut in the title"
-        );
-
-        let mut named = Note::new("# Trip\n\nPack");
-        named.title_override = Some("Summer".to_owned());
-        assert_eq!(text_below_title(&named), named.body);
-    }
 
     #[test]
     fn a_card_takes_no_more_text_than_it_can_show() {

@@ -182,12 +182,20 @@ impl<H: RegisteredWindow> WindowRegistry<H> {
         }
     }
 
+    /// Whether the window for `slot` is neither open nor opening.
+    pub fn is_free(&self, slot: WindowSlot) -> bool {
+        self.get(slot).is_none() && !self.opening.contains(&slot)
+    }
+
     /// Reserves `slot`; `false` if that window is already open or opening.
     pub fn begin_open(&mut self, slot: WindowSlot) -> bool {
-        if self.get(slot).is_some() {
+        if !self.is_free(slot) {
             return false;
         }
-        slot == WindowSlot::QuickNote || self.opening.insert(slot)
+        if slot != WindowSlot::QuickNote {
+            self.opening.insert(slot);
+        }
+        true
     }
 
     /// Records the opened window (`None` if opening failed).

@@ -63,6 +63,7 @@ app_text_catalog! {
 
     // The menu of the title bar, and those of notes. Placeholders: `{count}`, `{title}`.
     MoreActions => "More", "更多", "更多";
+    CopySelection => "Copy Selected Text", "複製選取的文字", "复制所选文字";
     ExportAllNotes => "Export All Notes…", "匯出所有筆記…", "导出全部笔记…";
     Help => "Help", "使用說明", "使用说明";
     Duplicate => "Duplicate", "建立副本", "创建副本";
@@ -273,6 +274,7 @@ app_text_catalog! {
     CommandPalettePlaceholder => "Search notes or type > for commands…", "搜尋筆記，或輸入 > 執行命令…", "搜索笔记，或输入 > 执行命令…";
     CommandPaletteNoResults => "No matching notes or commands", "找不到符合的筆記或命令", "没有匹配的笔记或命令";
     PaletteNewQuickNote => "New Quick Note", "新增快速筆記", "新建快速笔记";
+    DiscardNote => "Discard Note", "捨棄筆記", "丢弃笔记";
     // Placeholder: `{color}`.
     PaletteNoteColor => "Note Color: {color}", "筆記顏色：{color}", "笔记颜色：{color}";
     // Placeholder: `{category}`.

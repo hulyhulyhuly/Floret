@@ -175,7 +175,7 @@ pub fn copy_text(text: &str, cx: &mut App) {
 }
 
 /// Puts the text of a note on the clipboard, also what is not saved yet.
-fn copy_note(id: NoteId, cx: &mut App) {
+pub fn copy_note(id: NoteId, cx: &mut App) {
     update_state(cx, |state, cx| state.request_flush(cx));
     cx.defer(move |cx| {
         let note = FloretAppGlobal::state(cx).read(cx).note(id);

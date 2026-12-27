@@ -7,6 +7,9 @@
 //! was written, unless the user kept it on purpose (pinned it as a tile or
 //! moved it to the main window).
 //!
+//! Several can be open. They are called after what is written in them, and none opens
+//! right on top of another one.
+//!
 //! The one header row holds the note's color ([`color_orb`]) and category and
 //! what can be done with the window. In a narrow window "Save & Close" shows
 //! only its icon first, then the title is cut off, then the category: every
@@ -16,6 +19,7 @@
 //! `Ctrl/Cmd+W` and Escape save and close (see [`crate::actions`]).
 
 use floret_core::i18n::TextKey;
+use floret_core::markdown::derive_title;
 use floret_core::model::NoteId;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{self, Icon, Sizable as _, StyledExt as _, v_flex};
@@ -23,26 +27,26 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Render, SharedString, Size, Styled as _, Subscription,
-    WeakEntity, Window, div, px,
+    WeakEntity, Window, WindowBounds, WindowOptions, div, px,
 };
 
 use crate::actions::{
-    CloseWindow, CopyMarkdown, OpenAsTile, OpenInMainWindow, QUICK_NOTE_CONTEXT, SetNoteColor,
-    ShortcutId,
+    CloseWindow, CopyMarkdown, DeleteActiveNote, OpenAsTile, OpenInMainWindow, QUICK_NOTE_CONTEXT,
+    SetNoteColor, ShortcutId,
 };
 use crate::assets::Lucide;
 use crate::state::{AppEvent, AppState, FloretAppGlobal, WindowSlot};
 use crate::text::{AppText, tr, tr_app};
-use crate::theme::{note_palette_for, ui_rems};
+use crate::theme::{current_ui_scale, note_palette_for, ui_rems};
 use crate::views::color_orb::{PaletteSide, color_orb};
 use crate::views::color_palette::ColorTarget;
-use crate::views::editor::NoteEditorPane;
+use crate::views::editor::{NoteEditorEvent, NoteEditorPane};
 use crate::views::widgets::{
     show_window_toast, title_bar, title_bar_controls, title_bar_row, title_bar_separator,
 };
-use crate::views::window_place::window_geometry;
+use crate::views::window_place::{cascaded, window_geometry};
 use crate::views::{
-    TITLE_BAR_START_PADDING, centered_window_options, note_actions, open_in_slot,
+    LONG_TEXT, TITLE_BAR_START_PADDING, centered_window_options, note_actions, open_in_slot,
     rescaled_window_size,
 };
 
@@ -62,6 +66,12 @@ fn has_room_for_save_label(width: Pixels, rem: Pixels) -> bool {
 
 /// Opens a quick-note window for `note_id`, or for a new note when `None`.
 pub fn open_quick_note_window(note_id: Option<NoteId>, cx: &mut App) {
+    // It may be a quick note whose key was pressed. That window has to be out of use to
+    // tell where it stands.
+    cx.defer(move |cx| open(note_id, cx));
+}
+
+fn open(note_id: Option<NoteId>, cx: &mut App) {
     let state = FloretAppGlobal::state(cx);
     let note_id = match note_id {
         Some(id) => id,
@@ -70,16 +80,38 @@ pub fn open_quick_note_window(note_id: Option<NoteId>, cx: &mut App) {
             None => return, // Already toasted.
         },
     };
-    let options = centered_window_options(440., 380., MIN_SIZE, cx);
+    let options = window_options(cx);
     open_in_slot(WindowSlot::QuickNote, options, cx, move |window, cx| {
-        window.set_window_title(tr(cx, TextKey::QuickNote));
         cx.new(|cx| QuickNoteView::new(note_id, window, cx))
     });
+}
+
+/// In the middle of the screen, or next to there if another quick note is in the way.
+fn window_options(cx: &mut App) -> WindowOptions {
+    let mut options = centered_window_options(440., 380., MIN_SIZE, cx);
+    let state = FloretAppGlobal::state(cx);
+    let windows = state.read(cx).windows.quick_note_windows.clone();
+    let others: Vec<_> = windows
+        .into_iter()
+        .filter_map(|handle| {
+            let bounds = handle.update(cx, |_, window, _| window.window_bounds().get_bounds());
+            bounds.ok()
+        })
+        .collect();
+    if let Some(WindowBounds::Windowed(bounds)) = &mut options.window_bounds
+        && let Some(display) = cx.primary_display()
+    {
+        let screen = display.visible_bounds();
+        *bounds = cascaded(*bounds, &others, screen, current_ui_scale(cx));
+    }
+    options
 }
 
 pub struct QuickNoteView {
     app: Entity<AppState>,
     note_id: NoteId,
+    /// What the window is called: the first line of its text, as soon as there is one.
+    title: SharedString,
     editor: Entity<NoteEditorPane>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -137,6 +169,11 @@ impl QuickNoteView {
         let subscriptions = vec![
             cx.observe(&app, |_, _, cx| cx.notify()),
             cx.subscribe_in(&app, window, Self::on_app_event),
+            cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
+                if matches!(event, NoteEditorEvent::TextChanged) {
+                    this.sync_title(window, cx);
+                }
+            }),
             // Activated through the native frame or the taskbar with nothing
             // focused: type (and use shortcuts) right away.
             cx.observe_window_activation(window, |this, window, cx| {
@@ -150,12 +187,34 @@ impl QuickNoteView {
                 async {}
             }),
         ];
-        Self {
+        let mut this = Self {
             app,
             note_id,
+            title: SharedString::default(),
             editor,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
+        };
+        this.sync_title(window, cx);
+        this
+    }
+
+    /// Calls the window what its note is called, so that several can be told apart.
+    fn sync_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.app.read(cx).note(self.note_id) else {
+            return;
+        };
+        let text = self.editor.read(cx).text(cx);
+        // Reading a long text takes a while. What is saved of it will do then.
+        let is_read = note.title_override.is_none() && text.len() <= LONG_TEXT;
+        let title = is_read
+            .then(|| derive_title(&text))
+            .flatten()
+            .unwrap_or_else(|| note.display_title(tr(cx, TextKey::QuickNote)));
+        if self.title != title {
+            window.set_window_title(&title);
+            self.title = title.into();
+            cx.notify();
         }
     }
 
@@ -168,14 +227,15 @@ impl QuickNoteView {
     ) {
         match event {
             AppEvent::ConfigChanged => {
-                window.set_window_title(tr(cx, TextKey::QuickNote));
+                self.sync_title(window, cx);
                 self.fit_min_size(window, cx);
             }
-            // Deleted from another window or by another process: there is
+            // Discarded, deleted from another window or by another process: there is
             // nothing left to show or to write to.
             AppEvent::NotesChanged if self.app.read(cx).note(self.note_id).is_none() => {
                 window.remove_window();
             }
+            AppEvent::NotesChanged => self.sync_title(window, cx),
             AppEvent::Toast(toast) if window.is_window_active() => {
                 show_window_toast(toast.clone(), window, cx);
             }
@@ -200,6 +260,17 @@ impl QuickNoteView {
     fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         finish(&self.editor.downgrade(), self.note_id, cx);
         window.remove_window();
+    }
+
+    /// Closes the window without its note. What was written goes to the trash, once the
+    /// user has confirmed that; the window follows then.
+    fn discard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.read(cx).text(cx).trim().is_empty() {
+            finish(&self.editor.downgrade(), self.note_id, cx);
+            window.remove_window();
+        } else {
+            note_actions::confirm_delete_notes(vec![self.note_id], window, cx);
+        }
     }
 
     // The two hand-offs below open the next window directly rather than
@@ -255,6 +326,10 @@ impl QuickNoteView {
         note_actions::copy_text(&text, cx);
     }
 
+    fn on_discard(&mut self, _: &DeleteActiveNote, window: &mut Window, cx: &mut Context<Self>) {
+        self.discard(window, cx);
+    }
+
     fn on_set_color(&mut self, action: &SetNoteColor, _: &mut Window, cx: &mut Context<Self>) {
         let note_id = self.note_id;
         self.app
@@ -302,7 +377,7 @@ impl Render for QuickNoteView {
                             .text_sm()
                             .font_semibold()
                             .text_color(palette.accent)
-                            .child(tr(cx, TextKey::QuickNote)),
+                            .child(self.title.clone()),
                     )
                     .child(
                         title_bar_controls()
@@ -342,6 +417,20 @@ impl Render for QuickNoteView {
                             )
                             .child(
                                 tool(
+                                    "qn-discard",
+                                    Lucide::Trash,
+                                    ShortcutId::QuickNoteDiscard
+                                        .hint(tr_app(cx, AppText::DiscardNote), cx),
+                                )
+                                .debug_selector(|| "qn-discard".into())
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.discard(window, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                tool(
                                     "qn-save-close",
                                     Lucide::Save,
                                     ShortcutId::QuickNoteClose
@@ -368,6 +457,7 @@ impl Render for QuickNoteView {
             .on_action(cx.listener(Self::on_pin_as_tile))
             .on_action(cx.listener(Self::on_open_in_main))
             .on_action(cx.listener(Self::on_copy))
+            .on_action(cx.listener(Self::on_discard))
             .on_action(cx.listener(Self::on_set_color))
             .size_full()
             .bg(palette.surface_bg)
@@ -380,13 +470,15 @@ impl Render for QuickNoteView {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use floret_core::storage::NoteStore as _;
     use gpui_kit::base::test_support;
-    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+    use gpui_kit::{AnyWindowHandle, TestAppContext, VisualTestContext, size};
 
     use super::*;
     use crate::state::SAVE_RETRY_DELAY;
-    use crate::test_app::{TestApp, bounds, click, close, grant_resize, resize, view};
+    use crate::test_app::{TestApp, bounds, click, close, grant_resize, press, resize, view};
 
     fn open(app: &TestApp, cx: &mut TestAppContext) -> (AnyWindowHandle, NoteId) {
         cx.update(|cx| open_quick_note_window(None, cx));
@@ -411,6 +503,78 @@ mod tests {
         cx.dispatch_action(window, CloseWindow);
         cx.run_until_parked();
         assert_eq!(app.body_on_disk(written), "milk");
+    }
+
+    #[gpui_kit::test]
+    fn several_quick_notes_can_be_told_apart(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["existing"], cx);
+        let (first, _) = open(&app, cx);
+        let name = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+            view::<QuickNoteView>(window, cx).read_with(cx, |view, _| view.title.clone())
+        };
+        assert_eq!(name(first, cx), "Quick Note");
+        // From its own window: that one tells where it is, too.
+        cx.dispatch_action(first, crate::actions::QuickNote);
+        cx.run_until_parked();
+        cx.dispatch_action(first, crate::actions::QuickNote);
+        cx.run_until_parked();
+        let windows = app
+            .state
+            .read_with(cx, |state, _| state.windows.quick_note_windows.clone());
+        assert_eq!(windows.len(), 3);
+        let places = windows.iter().map(|handle| {
+            let bounds = handle.update(cx, |_, window, _| window.window_bounds().get_bounds());
+            bounds.expect("the window is open").origin
+        });
+        let places: Vec<_> = places.collect();
+        for (index, place) in places.iter().enumerate() {
+            assert!(!places[..index].contains(place), "{places:?}");
+        }
+
+        // By the first line that they have now, not just once it is saved.
+        cx.simulate_input(first, "# milk");
+        assert_eq!(name(first, cx), "milk");
+        cx.simulate_keystrokes(first, "enter");
+        cx.simulate_input(first, "and eggs");
+        assert_eq!(name(first, cx), "milk");
+        let title = VisualTestContext::from_window(first, cx).window_title();
+        assert_eq!(title.as_deref(), Some("milk"));
+        assert_eq!(name(windows[1], cx), "Quick Note");
+        for window in windows {
+            close(window, cx);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_quick_note_can_be_discarded(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["existing"], cx);
+        let discard = |window, cx: &mut TestAppContext| {
+            let button = bounds(window, "qn-discard", cx).expect("drawn");
+            click(window, button.center(), cx);
+        };
+        let is_open = |cx: &mut TestAppContext| {
+            let windows = |state: &AppState| !state.windows.quick_note_windows.is_empty();
+            app.state.read_with(cx, |state, _| windows(state))
+        };
+        // Without a question if there is nothing in it.
+        let (window, blank) = open(&app, cx);
+        discard(window, cx);
+        assert!(!is_open(cx));
+        app.other_process().load(blank).unwrap_err();
+
+        let (window, written) = open(&app, cx);
+        cx.simulate_input(window, "milk");
+        discard(window, cx);
+        cx.simulate_keystrokes(window, "escape");
+        assert!(is_open(cx), "that was just the question");
+        assert_eq!(app.body_on_disk(written), "milk");
+        // Until it has faded out, it keeps clicks off what is behind it.
+        app.wait(Duration::from_secs(1), cx);
+        discard(window, cx);
+        press(window, "enter", cx);
+        cx.run_until_parked();
+        assert!(!is_open(cx));
+        app.other_process().load(written).unwrap_err();
     }
 
     #[gpui_kit::test]

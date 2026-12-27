@@ -446,7 +446,8 @@ pub enum CategoryCommand {
 pub enum TileCommand {
     /// List the notes shown as desktop tiles
     List,
-    /// Show the note as a desktop tile (in the running app, or at its next start)
+    /// Show the note as a desktop tile (in the running app, or at its next start), with
+    /// those that its window was closed with
     Open {
         #[arg(help = ID_HELP)]
         id: String,

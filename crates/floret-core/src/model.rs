@@ -193,6 +193,13 @@ pub struct NoteGeometry {
 }
 
 impl NoteGeometry {
+    /// Whether this is a place of its own, and not the one that every note starts out
+    /// with and that nobody has chosen.
+    pub fn has_place(&self) -> bool {
+        let start = Self::default();
+        (self.x, self.y) != (start.x, start.y)
+    }
+
     /// Replaces values no window system can honor (non-finite coordinates,
     /// non-positive sizes) with defaults. JSON cannot represent NaN or
     /// infinity, so persisting such values would corrupt the sidecar file.

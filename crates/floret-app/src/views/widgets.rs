@@ -121,20 +121,38 @@ pub(crate) fn show_window_toast(toast: Toast, window: &mut Window, cx: &mut App)
     } else {
         Notification::success(toast.message)
     };
-    let notification = notification.when_some(toast.action, |notification, action| {
-        let button = move |_: &mut Notification, _: &mut Window, cx: &mut Context<Notification>| {
-            let on_click = cx.listener(move |notification, _, window, cx| {
-                notification.dismiss(window, cx);
-                let state = FloretAppGlobal::state(cx);
-                state.update(cx, |state, cx| state.act(action, cx));
-            });
-            Button::new("toast-action")
-                .label(tr_app(cx, action.label()))
-                .on_click(on_click)
-        };
-        // One with a button would stay until somebody closes it.
-        notification.action(button).autohide(true)
-    });
+    let layer = &cx.theme().notification;
+    let room = window.viewport_size().width - layer.margins.left - layer.margins.right;
+    let is_narrow = room < layer.width;
+    let notification = notification
+        .when_some(toast.action, |notification, action| {
+            let button = move |cx: &mut Context<Notification>| {
+                let on_click = cx.listener(move |notification, _, window, cx| {
+                    notification.dismiss(window, cx);
+                    let state = FloretAppGlobal::state(cx);
+                    state.update(cx, |state, cx| state.act(action, cx));
+                });
+                Button::new("toast-action")
+                    .label(tr_app(cx, action.label()))
+                    .on_click(on_click)
+            };
+            let notification = if is_narrow {
+                // Below the message, which needs all of the width.
+                notification.content(move |_, _, cx| {
+                    h_flex()
+                        .debug_selector(|| "toast-action".into())
+                        .pt_2()
+                        .child(button(cx).small())
+                        .into_any_element()
+                })
+            } else {
+                notification.action(move |_, _, cx| button(cx))
+            };
+            // One with a button would stay until somebody closes it.
+            notification.autohide(true)
+        })
+        // Most tiles are narrower than the layer, which ends at the right edge.
+        .when(is_narrow, |notification| notification.w(room).ml_auto());
     window.push_notification(notification, cx);
 }
 
@@ -339,9 +357,38 @@ pub(crate) fn export_file_name(title: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use gpui_kit::{TestAppContext, size};
     use jiff::civil::date;
 
     use super::*;
+    use crate::state::ToastAction;
+    use crate::test_app::{TestApp, bounds, resize};
+
+    #[gpui_kit::test]
+    fn a_message_fits_into_a_narrow_window(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["note"], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        for width in [200., 320.] {
+            resize(window, size(px(width), px(400.)), cx);
+            let toast = Toast {
+                message: "A message that needs more than one line there".into(),
+                is_error: false,
+                action: Some(ToastAction::UndoDelete),
+            };
+            window
+                .update(cx, |_, window, cx| show_window_toast(toast, window, cx))
+                .expect("the window");
+            app.wait(Duration::from_secs(1), cx);
+            // As wide as the message above it.
+            let place = bounds(window, "toast-action", cx).expect("drawn");
+            assert!(place.left() > px(0.), "{width}: {place:?}");
+            assert!(place.right() < px(width), "{width}: {place:?}");
+            assert!(place.size.width > px(width / 2.), "{width}: {place:?}");
+            app.wait(Duration::from_mins(1), cx);
+        }
+    }
 
     #[test]
     fn ages_are_told_as_people_tell_them() {

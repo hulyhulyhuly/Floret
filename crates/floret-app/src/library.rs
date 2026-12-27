@@ -378,19 +378,35 @@ impl NoteLibrary {
 
     // ----- Tiles -----------------------------------------------------------
 
-    /// Marks the note as shown as a tile. While the store is busy that is kept
-    /// and written by [`Self::save_pending`]; the error is still returned.
+    /// Marks the note as shown as a tile, and with it the others in the window that it was
+    /// closed with. While the store is busy that is kept and written by
+    /// [`Self::save_pending`]; the error is still returned.
     pub fn open_tile(&mut self, id: NoteId) -> Result<bool> {
         self.pending.drop_tile_open(id);
-        let result = self.modify(id, |note| replace(&mut note.tile_open, true));
+        let result = if self.groups.closed_of(id).is_some() {
+            self.reopen_window(id)
+        } else {
+            self.modify(id, |note| replace(&mut note.tile_open, true))
+        };
         if result.as_ref().is_err_and(is_busy) {
             self.pending.keep_tile_open(id, true);
         }
         result
     }
 
+    fn reopen_window(&mut self, id: NoteId) -> Result<bool> {
+        self.ensure_writable()?;
+        let change = self.store.open_tile(id, None)?;
+        let changed = self.adopt(change);
+        for member in self.tile_members(id).to_vec() {
+            self.pending.drop_tile_open(member);
+        }
+        Ok(changed)
+    }
+
     /// Marks the tiles of `ids` as closed. They leave the windows they share with
-    /// others. While the store is busy that is kept like in [`Self::open_tile`].
+    /// others, and a window without others is remembered for [`Self::open_tile`]. While the
+    /// store is busy that is kept like there.
     pub fn close_tiles(&mut self, ids: &[NoteId]) -> Result<bool> {
         for id in ids {
             self.pending.drop_tile_open(*id);
@@ -408,12 +424,12 @@ impl NoteLibrary {
         match result {
             Ok(change) => Ok(self.adopt(change)),
             Err(error) => {
-                for id in open {
-                    if is_busy(&error) {
+                // Nothing shows them any more all the same.
+                self.groups.close(&open);
+                if is_busy(&error) {
+                    for id in open {
                         self.pending.keep_tile_open(id, false);
                     }
-                    // Nothing shows them any more all the same.
-                    self.groups.leave(id);
                 }
                 Err(error)
             }
@@ -849,16 +865,16 @@ impl NoteLibrary {
                 }
             }
         }
-        for (id, open) in tiles {
-            let result = if open {
-                self.open_tile(id)
-            } else {
-                self.close_tiles(&[id])
-            };
+        let (opened, closed): (Vec<_>, Vec<_>) = tiles.into_iter().partition(|(_, open)| *open);
+        // Together, because that makes a window of theirs one to remember.
+        let closed: Vec<_> = closed.into_iter().map(|(id, _)| id).collect();
+        let mut results = vec![self.close_tiles(&closed)];
+        results.extend(opened.into_iter().map(|(id, _)| self.open_tile(id)));
+        for result in results {
             match result {
                 Ok(written) => changed |= written,
                 // Kept again if the store is still busy.
-                Err(error) => tracing::debug!(%id, %error, "tile state not saved"),
+                Err(error) => tracing::debug!(%error, "tile state not saved"),
             }
         }
         changed
@@ -1711,6 +1727,40 @@ mod tests {
         assert!(library.save_pending());
         assert_eq!(reloaded(&library).tile_members(a), [a, c]);
         assert_eq!(library.tile_members(a), [a, c]);
+    }
+
+    #[test]
+    fn a_window_that_was_closed_comes_back_as_it_was() {
+        for is_busy in [false, true] {
+            let (_dir, mut library, ids @ [a, b, _]) = library_with_a_group();
+            library.set_layer(a, NoteKind::Tile, false).expect("layer");
+            let mut window = library.tile_group(a).expect("the window").clone();
+            window.active_member = Some(b);
+
+            library.set_read_only(is_busy);
+            assert_eq!(library.close_tiles(&ids).is_err(), is_busy);
+            assert_eq!(library.tile_members(a), [a]);
+            library.set_read_only(false);
+            assert_eq!(library.save_pending(), is_busy);
+            assert!(reloaded(&library).tile_group(a).is_none());
+
+            assert!(library.open_tile(b).expect("open"));
+            assert_eq!(library.tile_group(a), Some(&window));
+            assert_eq!(library.groups, reloaded(&library).groups);
+            assert_eq!(library.notes(), reloaded(&library).notes());
+        }
+    }
+
+    #[test]
+    fn a_window_can_open_again_before_that_it_closed_is_stored() {
+        let (_dir, mut library, ids @ [a, b, _]) = library_with_a_group();
+        library.set_read_only(true);
+        assert_matches!(library.close_tiles(&ids), Err(CoreError::DataDirBusy));
+        library.set_read_only(false);
+        library.open_tile(b).expect("open");
+        assert_eq!(library.tile_members(a), ids);
+        assert!(!library.has_pending());
+        assert_eq!(reloaded(&library).tile_members(a), ids);
     }
 
     #[test]

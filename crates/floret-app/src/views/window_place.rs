@@ -1,7 +1,16 @@
-//! Where windows open: where they were, as long as that is on a display.
+//! Where windows open: where they were, as long as that is on a display, and never right on
+//! top of another one of their kind.
 
 use floret_core::model::NoteGeometry;
 use gpui_kit::{App, Bounds, DisplayId, Pixels, Window, point, px, size};
+
+use crate::theme::scaled_px;
+
+/// How far a window is moved away from one that it would hide, at 100 % UI scale: so far
+/// that the title bar of that one can be seen and clicked.
+const CASCADE_STEP: f32 = 40.;
+/// How often it is moved before that is given up.
+const MAX_CASCADE_STEPS: u16 = 200;
 
 /// Where a window opens that had the bounds `saved`, and on which display. `None` if its
 /// title bar, which is `bar_height` tall and which it is dragged by, is on none any more (a
@@ -48,6 +57,40 @@ fn place_on_display(
         .min(&(display.bottom_right() - margin));
     let bounds = Bounds::new(saved.origin + (inside - center), saved.size);
     Some((index, bounds))
+}
+
+/// Whether so little of one of two windows can be seen behind the other that somebody
+/// could take them for one.
+pub(crate) fn hides(one: Bounds<Pixels>, other: Bounds<Pixels>, scale: f32) -> bool {
+    let near = scaled_px(CASCADE_STEP, scale) * 0.5;
+    let distance = one.origin - other.origin;
+    distance.x.abs() < near && distance.y.abs() < near
+}
+
+/// Where a window opens that is to be at `wanted` but must not hide one of `others`: there,
+/// or as many steps down and to the right as it takes. Where the `screen` ends, it goes on
+/// at the other side.
+pub(crate) fn cascaded(
+    wanted: Bounds<Pixels>,
+    others: &[Bounds<Pixels>],
+    screen: Bounds<Pixels>,
+    scale: f32,
+) -> Bounds<Pixels> {
+    let step = f32::from(scaled_px(CASCADE_STEP, scale));
+    let along = |from: Pixels, start: Pixels, room: Pixels, steps: u16| {
+        let moved = f32::from(from - start) + step * f32::from(steps);
+        start + px(moved.rem_euclid(f32::from(room).max(1.)))
+    };
+    let room = screen.size - wanted.size;
+    let moved = (1..=MAX_CASCADE_STEPS).map(|steps| {
+        let left = along(wanted.left(), screen.left(), room.width, steps);
+        let top = along(wanted.top(), screen.top(), room.height, steps);
+        Bounds::new(point(left, top), wanted.size)
+    });
+    std::iter::once(wanted)
+        .chain(moved)
+        .find(|place| !others.iter().any(|other| hides(*place, *other, scale)))
+        .unwrap_or(wanted)
 }
 
 /// The bounds that `geometry` stands for.
@@ -111,5 +154,26 @@ mod tests {
         // On a monitor that is gone, or with a title bar that cannot be reached.
         assert_eq!(place(bounds(3000., 100., 320., 240.)), None);
         assert_eq!(place(bounds(100., -100., 320., 240.)), None);
+    }
+
+    #[test]
+    fn windows_that_open_in_the_same_place_can_all_be_seen() {
+        let screen = Bounds::new(point(px(-1000.), px(50.)), size(px(900.), px(700.)));
+        let wanted = Bounds::centered_at(screen.center(), size(px(440.), px(380.)));
+        for scale in [1., 1.5] {
+            let mut open = Vec::new();
+            for _ in 0..12 {
+                let place = cascaded(wanted, &open, screen, scale);
+                assert_eq!(place.intersect(&screen), place, "on the screen");
+                assert!(!open.iter().any(|other| hides(place, *other, scale)));
+                open.push(place);
+            }
+            assert_eq!(open[0], wanted, "as long as nothing is there");
+            let step = px(CASCADE_STEP * scale);
+            assert_eq!(open[1].origin, wanted.origin + point(step, step));
+        }
+        // Without any room, they are where they would be anyway.
+        let large = Bounds::new(screen.origin, screen.size + screen.size);
+        assert_eq!(cascaded(large, &[large], screen, 1.), large);
     }
 }

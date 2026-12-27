@@ -512,6 +512,7 @@ shortcut_table! {
     QuickNoteOpenMain => Shortcut::new(Scope::QuickNote, Local(AppText::OpenInMainWindow), &["secondary-shift-o"], unit::<OpenInMainWindow>),
     QuickNoteCopy => Shortcut::new(Scope::QuickNote, Core(TextKey::CopyMarkdown), &["secondary-shift-c"], unit::<CopyMarkdown>),
     QuickNoteColor => Shortcut::new(Scope::QuickNote, Local(AppText::NoteColorSeries), COLOR_KEYS, set_color).series(),
+    QuickNoteDiscard => Shortcut::new(Scope::QuickNote, Local(AppText::DiscardNote), &["secondary-shift-backspace"], unit::<DeleteActiveNote>),
 
     // Markdown editor, wherever it is hosted.
     // Also while the focus is on the list of notes.
@@ -654,6 +655,7 @@ mod tests {
             TileClose TileJoin TileDetach TileLayout TileNext TilePrevious TileMoveBackward
             TileMoveForward TileCloseAll
             QuickNoteClose QuickNoteTile QuickNoteOpenMain QuickNoteCopy QuickNoteColor
+            QuickNoteDiscard
             EditorSave Bold Italic Strikethrough InlineCode Link Heading BulletList OrderedList
             TaskList Blockquote CodeBlock InsertImage PasteImage
             BoardOpen BoardAdd BoardNext BoardPrevious BoardMove BoardMoveFar BoardFrame

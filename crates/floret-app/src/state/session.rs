@@ -79,6 +79,12 @@ impl AppState {
         .detach();
     }
 
+    /// For tests that are not about that offer. It would be in their way.
+    #[cfg(test)]
+    pub fn skip_autostart_offer(&mut self) {
+        self.session.knows_autostart = true;
+    }
+
     fn schedule_session_save(&mut self, cx: &mut Context<Self>) {
         self.session_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
@@ -158,6 +164,8 @@ mod tests {
     #[gpui_kit::test]
     fn the_first_tile_leads_to_an_offer_to_start_with_the_computer(cx: &mut TestAppContext) {
         let app = TestApp::start(&["one", "two"], cx);
+        app.state
+            .update(cx, |state, _| state.session.knows_autostart = false);
         let offers = Rc::new(Cell::new(0));
         let _subscription = cx.update(|cx| {
             let offers = Rc::clone(&offers);

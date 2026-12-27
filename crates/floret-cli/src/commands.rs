@@ -674,15 +674,15 @@ fn cmd_tile(cmd: TileCommand, ctx: &Context) -> CliResult<Report> {
         }
         TileCommand::Open { id, layer } => {
             let (note_id, notes) = ctx.resolve_note(&id)?;
-            let short_ids = ShortIds::for_notes(&notes);
             let layer = layer.map(Layer::note_fields);
-            let (stored, changed) = ctx.store.open_tile(note_id, layer)?;
+            let change = ctx.store.open_tile(note_id, layer)?;
 
             // Always notify with OpenTile so an already-marked tile still
             // focuses/reopens in the running app.
             let gui_notified =
                 ctx.notify_best_effort(&InstanceMessage::OpenTile(note_id.to_string()));
-            let summary = NoteSummary::new(&stored, &short_ids);
+            let note = after(&change, resolved(&notes, note_id)?);
+            let summary = NoteSummary::new(note, &ShortIds::for_notes(&notes));
             let text = format!(
                 "tile open {} ({}) {}{}\n",
                 summary.short_id,
@@ -692,7 +692,7 @@ fn cmd_tile(cmd: TileCommand, ctx: &Context) -> CliResult<Report> {
             );
             let json = json!({
                 "note": summary,
-                "changed": changed,
+                "changed": change.changed,
                 "gui_notified": gui_notified,
             });
             Ok(Report::new(json, text))
