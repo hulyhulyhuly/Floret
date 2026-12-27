@@ -3,11 +3,8 @@
 use floret_core::boards::BoardId;
 use floret_core::i18n::TextKey;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     App, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, Window, div, px,
@@ -23,6 +20,7 @@ use crate::text::{AppText, tr, tr_app, tr_app_fmt};
 use crate::theme::ui_rems;
 use crate::views::note_actions::{TextPrompt, prompt_for_text};
 use crate::views::note_links::shortened;
+use crate::views::question::Question;
 
 impl BoardView {
     pub(super) fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -216,26 +214,17 @@ impl BoardView {
         else {
             return;
         };
-        window.open_alert_dialog(cx, move |alert, _, cx| {
-            alert
-                .title(tr_app(cx, AppText::DeleteBoard).trim_end_matches('…'))
-                .description(tr_app_fmt(
-                    cx,
-                    AppText::DeleteBoardConfirm,
-                    &[("name", &name)],
-                ))
-                .confirm()
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(tr(cx, TextKey::Delete))
-                        .ok_variant(ButtonVariant::Danger)
-                        .cancel_text(tr(cx, TextKey::Cancel)),
-                )
-                .on_ok(|_, _, cx| {
-                    let state = FloretAppGlobal::state(cx);
-                    state.update(cx, |state, cx| state.delete_board(cx));
-                    true
-                })
+        let question = Question {
+            title: tr_app(cx, AppText::DeleteBoard)
+                .trim_end_matches('…')
+                .into(),
+            description: tr_app_fmt(cx, AppText::DeleteBoardConfirm, &[("name", &name)]).into(),
+            yes: tr(cx, TextKey::Delete),
+            yes_variant: ButtonVariant::Danger,
+        };
+        question.ask(window, cx, |cx| {
+            let state = FloretAppGlobal::state(cx);
+            state.update(cx, |state, cx| state.delete_board(cx));
         });
     }
 

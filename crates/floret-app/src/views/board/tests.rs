@@ -12,7 +12,7 @@ use gpui_kit::{
 use super::GRID;
 use super::scene::Selection;
 use super::testing::{Shown, card_at};
-use crate::test_app::{bounds, close};
+use crate::test_app::{bounds, close, press};
 
 const NONE: Modifiers = Modifiers {
     control: false,
@@ -602,7 +602,7 @@ fn boards_are_made_named_and_deleted(cx: &mut TestAppContext) {
     assert_eq!(shown.board(cx).name(), "Summer");
 
     shown.call(|view, window, cx| view.confirm_delete(window, cx), cx);
-    shown.keys("enter", cx);
+    press(shown.window, "enter", cx);
     assert_eq!(shown.board(cx).id, first, "the other one is shown");
     assert_eq!(shown.app.body_on_disk(shown.app.notes[0]), "one");
 }

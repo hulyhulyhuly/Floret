@@ -34,6 +34,14 @@ use crate::text::{AppText, format_template};
 /// back weeks rather than minutes.
 const HISTORY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
+/// What happens to a note or a board that the user deletes. Tests must not fill the trash
+/// of whoever runs them.
+const DELETED: DeleteMode = if cfg!(test) {
+    DeleteMode::Permanent
+} else {
+    DeleteMode::Trash
+};
+
 /// How long to wait before writing changes the store refused once more.
 pub const SAVE_RETRY_DELAY: Duration = Duration::from_secs(5);
 /// Which tile is in front is stored this long after the user has turned to it.
@@ -1094,7 +1102,7 @@ impl AppState {
     pub fn delete_note(&mut self, id: NoteId, cx: &mut Context<Self>) -> bool {
         let next = self.neighbor_of(id);
         let places = self.window_places();
-        if let Err(error) = self.library.delete_note(id, DeleteMode::Trash) {
+        if let Err(error) = self.library.delete_note(id, DELETED) {
             self.toast_error(AppText::DeleteFailed, &error, cx);
             return false;
         }
@@ -1200,7 +1208,7 @@ impl AppState {
 
     /// Moves the open board to the trash, and opens another one. Its notes stay.
     pub fn delete_board(&mut self, cx: &mut Context<Self>) {
-        let result = self.library.delete_board(DeleteMode::Trash);
+        let result = self.library.delete_board(DELETED);
         if self.report(result, cx).is_some() {
             self.open_board(None, cx);
         }
