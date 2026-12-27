@@ -30,6 +30,14 @@ use crate::text::{AppText, format_template};
 /// back weeks rather than minutes.
 const HISTORY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
+/// What happens to a note that the user deletes. Tests must not fill the trash of whoever
+/// runs them.
+const DELETED: DeleteMode = if cfg!(test) {
+    DeleteMode::Permanent
+} else {
+    DeleteMode::Trash
+};
+
 /// How long to wait before writing changes the store refused once more.
 pub const SAVE_RETRY_DELAY: Duration = Duration::from_secs(5);
 
@@ -694,7 +702,7 @@ impl AppState {
     /// Moves a note to the OS trash and closes its tile.
     pub fn delete_note(&mut self, id: NoteId, cx: &mut Context<Self>) -> bool {
         let next = self.neighbor_of(id);
-        if let Err(error) = self.library.delete_note(id, DeleteMode::Trash) {
+        if let Err(error) = self.library.delete_note(id, DELETED) {
             self.toast_error(AppText::DeleteFailed, &error, cx);
             return false;
         }

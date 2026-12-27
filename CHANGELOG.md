@@ -8,6 +8,11 @@ The section of a version is also the text of its release on GitHub.
 
 ## [Unreleased]
 
+### Added
+
+- On Windows and Linux, text fields also know Ctrl+Insert for copying, Shift+Insert for
+  pasting, and Shift+Delete for cutting.
+
 ### Fixed
 
 - Tables no longer break the longest text of a column into two lines when the UI scale
