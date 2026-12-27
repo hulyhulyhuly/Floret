@@ -189,8 +189,8 @@ text_catalog! {
     NoSearchResults => "No matching notes", "找不到符合的筆記", "没有匹配的笔记";
     Pin => "Pin to Top", "置頂", "置顶";
     Unpin => "Unpin", "取消置頂", "取消置顶";
-    PinAsTile => "Pin as Desktop Tile", "釘選為桌面磁貼", "固定为桌面磁贴";
-    CloseTile => "Close Tile", "關閉磁貼", "关闭磁贴";
+    PinAsTile => "Pin as Desktop Tile", "釘選為桌面便箋", "固定为桌面便笺";
+    CloseTile => "Close Tile", "關閉便箋", "关闭便笺";
     AlwaysOnTop => "Always on Top", "保持在最上層", "窗口置顶";
     ColorLabel => "Color", "顏色", "颜色";
     MoveToCategory => "Move to Category", "移至分類", "移动到分类";
@@ -249,7 +249,7 @@ text_catalog! {
     SettingsGeneral => "General", "一般", "常规";
     SettingsAppearance => "Appearance", "外觀", "外观";
     SettingsEditor => "Editor", "編輯器", "编辑器";
-    SettingsTiles => "Desktop Tiles", "桌面磁貼", "桌面磁贴";
+    SettingsTiles => "Desktop Tiles", "桌面便箋", "桌面便笺";
     SettingsShortcuts => "Shortcuts", "快捷鍵", "快捷键";
     SettingsStorage => "Storage", "儲存空間", "存储";
     SettingsAbout => "About", "關於", "关于";
@@ -267,10 +267,10 @@ text_catalog! {
     AutoSaveDelay => "Auto Save Delay (ms)", "自動儲存延遲（毫秒）", "自动保存延迟（毫秒）";
     CloseToTray => "Close to Tray", "關閉時縮小到系統匣", "关闭时最小化到托盘";
     LaunchAtLogin => "Launch at Login", "登入時自動啟動", "开机时自动启动";
-    TileOpacity => "Tile Opacity", "磁貼不透明度", "磁贴不透明度";
+    TileOpacity => "Tile Opacity", "便箋不透明度", "便笺不透明度";
     RenderRawHtml => "Render Raw HTML", "轉譯原始 HTML", "渲染原始 HTML";
-    TileRenderMarkdown => "Render Markdown in Tiles", "在磁貼中轉譯 Markdown", "在磁贴中渲染 Markdown";
-    TileDoubleClickToEdit => "Double-Click Tile to Edit", "按兩下磁貼以編輯", "双击磁贴进行编辑";
+    TileRenderMarkdown => "Render Markdown in Tiles", "在便箋中轉譯 Markdown", "在便笺中渲染 Markdown";
+    TileDoubleClickToEdit => "Double-Click Tile to Edit", "按兩下便箋以編輯", "双击便笺进行编辑";
     ShortcutNewNote => "New quick note", "新增快速筆記", "新建快速笔记";
     ShortcutToggleNotes => "Show / hide notes", "顯示／隱藏筆記", "显示/隐藏笔记";
     ShortcutToggleMain => "Show / hide main window", "顯示／隱藏主視窗", "显示/隐藏主窗口";
@@ -429,7 +429,7 @@ Floret 會把你的筆記以純 **Markdown** 檔案保存在你自己的電腦�
 - [x] 開啟 Floret
 - [ ] 用「新增筆記」按鈕建立一則筆記
 - [ ] 在任何程式中按 `{keys}`，隨手寫下一則快速筆記
-- [ ] 把筆記釘選到桌面成為磁貼
+- [ ] 把筆記釘選到桌面成為便箋
 - [ ] 在預覽中點擊這個核取方塊來完成它
 
 ## Markdown 速覽
@@ -464,7 +464,7 @@ Floret 会把你的笔记以纯 **Markdown** 文件保存在你自己的电脑�
 - [x] 打开 Floret
 - [ ] 用“新建笔记”按钮创建一条笔记
 - [ ] 在任何程序中按 `{keys}`，随手写下一条快速笔记
-- [ ] 把笔记固定到桌面成为磁贴
+- [ ] 把笔记固定到桌面成为便笺
 - [ ] 在预览中点击这个复选框来完成它
 
 ## Markdown 速览

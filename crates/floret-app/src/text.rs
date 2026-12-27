@@ -43,7 +43,7 @@ macro_rules! app_text_catalog {
 app_text_catalog! {
     Save => "Save", "儲存", "保存";
     Undo => "Undo", "復原", "撤销";
-    TileBadge => "Tile", "磁貼", "磁贴";
+    TileBadge => "Tile", "便箋", "便笺";
     InsertImage => "Insert Image…", "插入圖片…", "插入图片…";
     PasteImage => "Paste Image", "貼上圖片", "粘贴图片";
     NoImageOnClipboard => "The clipboard holds no image.", "剪貼簿中沒有圖片。", "剪贴板中没有图片。";
@@ -135,13 +135,13 @@ app_text_catalog! {
     SameLines => "Unchanged lines: {count}", "{count} 行相同", "{count} 行相同";
 
     // When the first tile is opened.
-    OfferAutostart => "Tiles come back after a restart if Floret starts with the computer.", "讓 Floret 隨電腦啟動，磁貼在重新開機後就會自動回來。", "让 Floret 随电脑启动，磁贴在重新开机后就会自动回来。";
+    OfferAutostart => "Tiles come back after a restart if Floret starts with the computer.", "讓 Floret 隨電腦啟動，便箋在重新開機後就會自動回來。", "让 Floret 随电脑启动，便笺在重新开机后就会自动回来。";
     TurnOnAutostart => "Turn On", "開啟", "开启";
     AutostartIsOn => "Floret starts when you log in", "登入時會自動啟動 Floret", "登录时会自动启动 Floret";
 
     // When the main window is closed for the first time.
     KeepRunningQuestion => "Keep Floret running?", "要讓 Floret 繼續執行嗎？", "要让 Floret 继续运行吗？";
-    KeepRunningDetails => "Tiles and system-wide shortcuts need that. The Floret icon in the system tray brings this window back; it may be behind the ^ next to the clock. Floret does the same the next time. Change it in the settings under “{page}”.", "磁貼與全域快捷鍵都需要它在執行。點一下系統匣中的 Floret 圖示就能叫回這個視窗；圖示可能收在時鐘旁的 ^ 裡。之後也會照這次的選擇，可以在設定的「{page}」頁更改。", "磁贴与全局快捷键都需要它在运行。点击托盘中的 Floret 图标就能叫回这个窗口；图标可能收在时钟旁的 ^ 里。之后也会按这次的选择，可以在设置的“{page}”页更改。";
+    KeepRunningDetails => "Tiles and system-wide shortcuts need that. The Floret icon in the system tray brings this window back; it may be behind the ^ next to the clock. Floret does the same the next time. Change it in the settings under “{page}”.", "便箋與全域快捷鍵都需要它在執行。點一下系統匣中的 Floret 圖示就能叫回這個視窗；圖示可能收在時鐘旁的 ^ 裡。之後也會照這次的選擇，可以在設定的「{page}」頁更改。", "便笺与全局快捷键都需要它在运行。点击托盘中的 Floret 图标就能叫回这个窗口；图标可能收在时钟旁的 ^ 里。之后也会按这次的选择，可以在设置的“{page}”页更改。";
     KeepRunning => "Keep Running", "繼續執行", "继续运行";
     QuitFloret => "Quit Floret", "結束 Floret", "退出 Floret";
 
@@ -159,11 +159,11 @@ app_text_catalog! {
     DoneEditing => "Finish Editing", "完成編輯", "完成编辑";
     SaveAndClose => "Save & Close", "儲存並關閉", "保存并关闭";
     EmptyNote => "Empty note", "空白筆記", "空白笔记";
-    TileOpacityChanged => "Tile opacity: {percent}%", "磁貼不透明度：{percent}%", "磁贴不透明度：{percent}%";
-    TileMarkdownOn => "Tiles now render Markdown", "磁貼現在會轉譯 Markdown", "磁贴现在会渲染 Markdown";
-    TileMarkdownOff => "Tiles now show the Markdown source", "磁貼現在顯示 Markdown 原始碼", "磁贴现在显示 Markdown 源码";
-    RollUpTile => "Roll Up", "收起磁貼", "收起磁贴";
-    ExpandTile => "Expand", "展開磁貼", "展开磁贴";
+    TileOpacityChanged => "Tile opacity: {percent}%", "便箋不透明度：{percent}%", "便笺不透明度：{percent}%";
+    TileMarkdownOn => "Tiles now render Markdown", "便箋現在會轉譯 Markdown", "便笺现在会渲染 Markdown";
+    TileMarkdownOff => "Tiles now show the Markdown source", "便箋現在顯示 Markdown 原始碼", "便笺现在显示 Markdown 源码";
+    RollUpTile => "Roll Up", "收起便箋", "收起便笺";
+    ExpandTile => "Expand", "展開便箋", "展开便笺";
 
     // Tiles that share a window.
     JoinTile => "Add a Note to This Window…", "將筆記加入此視窗…", "将笔记加入此窗口…";
@@ -174,14 +174,14 @@ app_text_catalog! {
     ShowAsTabs => "Show as Tabs", "以分頁顯示", "以标签页显示";
     ShowAsStack => "Show Below Each Other", "上下排列顯示", "上下排列显示";
     ToggleTileLayout => "Switch Between Stack and Tabs", "切換上下排列／分頁", "切换上下排列/标签页";
-    NextTile => "Next Tile in the Window", "視窗中的下一張磁貼", "窗口中的下一张磁贴";
-    PreviousTile => "Previous Tile in the Window", "視窗中的上一張磁貼", "窗口中的上一张磁贴";
-    MoveTileBackward => "Move Tile Before the Previous One", "移到上一張磁貼之前", "移到上一张磁贴之前";
-    MoveTileForward => "Move Tile After the Next One", "移到下一張磁貼之後", "移到下一张磁贴之后";
-    CloseAllTiles => "Close All Tiles in the Window", "關閉視窗中的所有磁貼", "关闭窗口中的所有磁贴";
+    NextTile => "Next Tile in the Window", "視窗中的下一張便箋", "窗口中的下一张便笺";
+    PreviousTile => "Previous Tile in the Window", "視窗中的上一張便箋", "窗口中的上一张便笺";
+    MoveTileBackward => "Move Tile Before the Previous One", "移到上一張便箋之前", "移到上一张便笺之前";
+    MoveTileForward => "Move Tile After the Next One", "移到下一張便箋之後", "移到下一张便笺之后";
+    CloseAllTiles => "Close All Tiles in the Window", "關閉視窗中的所有便箋", "关闭窗口中的所有便笺";
     CollapseCard => "Collapse", "收合", "折叠";
     ExpandCard => "Expand", "展開", "展开";
-    StackLinkedTiles => "Stack Linked Tiles", "將相連的磁貼疊成一疊", "将相连的磁贴叠成一叠";
+    StackLinkedTiles => "Stack Linked Tiles", "將相連的便箋疊成一疊", "将相连的便笺叠成一叠";
     DropAsTab => "Add as a Tab", "加為分頁", "加为标签页";
     DropAbove => "Put Above", "放到上方", "放到上方";
     DropBelow => "Put Below", "放到下方", "放到下方";
@@ -205,23 +205,23 @@ app_text_catalog! {
     LinkLeadsNowhere => "The linked note no longer exists.", "連結的筆記已不存在。", "链接的笔记已不存在。";
 
     // Links between tiles, and where tiles stand.
-    ArrangingTiles => "Arranging Tiles", "排列磁貼", "排列磁贴";
+    ArrangingTiles => "Arranging Tiles", "排列便箋", "排列便笺";
     Links => "Links", "連結", "链接";
-    TileLinks => "Links Between Tiles", "磁貼連結", "磁贴链接";
-    TileLinksHint => "Drag the link icon at the bottom of a tile onto another tile. Linked tiles light up together, and each opens the other.", "將磁貼底部的連結圖示拖到另一張磁貼上。相連的磁貼會一起亮起，也能互相開啟。", "将磁贴底部的链接图标拖到另一张磁贴上。相连的磁贴会一起亮起，也能互相打开。";
-    TileLinkResonance => "Light Up Linked Tiles", "點亮相連的磁貼", "点亮相连的磁贴";
-    TileLinkResonanceHint => "Tiles linked with the one in front get a frame. So do those linked with a tile while the pointer rests on its title or its links.", "與最前面的磁貼相連的磁貼會顯示外框；游標停在某張磁貼的標題或連結列上時也是如此。", "与最前面的磁贴相连的磁贴会显示外框；鼠标停在某张磁贴的标题或链接栏上时也是如此。";
-    TileSnapping => "Snapping Tiles", "磁貼靠齊", "磁贴靠齐";
-    TileSnappingHint => "A tile that you let go near another one or the edge of the screen lines up with it. Hold Alt (Shift on a Mac) to place it freely.", "在其他磁貼或螢幕邊緣附近放開磁貼時，它會自動靠齊。按住 Alt（Mac 為 Shift）即可自由擺放。", "在其他磁贴或屏幕边缘附近松开磁贴时，它会自动靠齐。按住 Alt（Mac 为 Shift）即可自由摆放。";
-    TileDocking => "Dragging Tiles Together", "拖曳合併磁貼", "拖动合并磁贴";
-    TileDockingHint => "Hold a tile over another one for a moment and let go to show both in one window: behind tabs in the middle, below each other at the top or the bottom. Hold Alt (Shift on a Mac) to keep them apart.", "把磁貼拖到另一張上，稍停再放開，兩張就會共用一個視窗：放在中間是分頁，放在上端或下端則上下排列。按住 Alt（Mac 為 Shift）則不合併。", "把磁贴拖到另一张上，稍停再松开，两张就会共用一个窗口：放在中间是标签页，放在上端或下端则上下排列。按住 Alt（Mac 为 Shift）则不合并。";
+    TileLinks => "Links Between Tiles", "便箋連結", "便笺链接";
+    TileLinksHint => "Drag the link icon at the bottom of a tile onto another tile. Linked tiles light up together, and each opens the other.", "將便箋底部的連結圖示拖到另一張便箋上。相連的便箋會一起亮起，也能互相開啟。", "将便笺底部的链接图标拖到另一张便笺上。相连的便笺会一起亮起，也能互相打开。";
+    TileLinkResonance => "Light Up Linked Tiles", "點亮相連的便箋", "点亮相连的便笺";
+    TileLinkResonanceHint => "Tiles linked with the one in front get a frame. So do those linked with a tile while the pointer rests on its title or its links.", "與最前面的便箋相連的便箋會顯示外框；游標停在某張便箋的標題或連結列上時也是如此。", "与最前面的便笺相连的便笺会显示外框；鼠标停在某张便笺的标题或链接栏上时也是如此。";
+    TileSnapping => "Snapping Tiles", "便箋靠齊", "便笺靠齐";
+    TileSnappingHint => "A tile that you let go near another one or the edge of the screen lines up with it. Hold Alt (Shift on a Mac) to place it freely.", "在其他便箋或螢幕邊緣附近放開便箋時，它會自動靠齊。按住 Alt（Mac 為 Shift）即可自由擺放。", "在其他便笺或屏幕边缘附近松开便笺时，它会自动靠齐。按住 Alt（Mac 为 Shift）即可自由摆放。";
+    TileDocking => "Dragging Tiles Together", "拖曳合併便箋", "拖动合并便笺";
+    TileDockingHint => "Hold a tile over another one for a moment and let go to show both in one window: behind tabs in the middle, below each other at the top or the bottom. Hold Alt (Shift on a Mac) to keep them apart.", "把便箋拖到另一張上，稍停再放開，兩張就會共用一個視窗：放在中間是分頁，放在上端或下端則上下排列。按住 Alt（Mac 為 Shift）則不合併。", "把便笺拖到另一张上，稍停再松开，两张就会共用一个窗口：放在中间是标签页，放在上端或下端则上下排列。按住 Alt（Mac 为 Shift）则不合并。";
     LinkTiles => "Link", "連結", "链接";
     RemoveLink => "Remove Link", "取消連結", "取消链接";
     LinkedInText => "Linked in the Text", "已在文字中連結", "已在文字中链接";
-    LinkStripHint => "Drag onto another tile to link", "拖到另一張磁貼即可連結", "拖到另一张磁贴即可链接";
-    LinkHandleHint => "Drag onto another tile to link it, or click to choose", "拖到另一張磁貼即可連結，或點擊選擇", "拖到另一张磁贴即可链接，或点击选择";
-    LinkHandleClickHint => "Choose the tiles to link", "選擇要連結的磁貼", "选择要链接的磁贴";
-    GatherTiles => "Gather Linked Tiles", "收攏相連的磁貼", "收拢相连的磁贴";
+    LinkStripHint => "Drag onto another tile to link", "拖到另一張便箋即可連結", "拖到另一张便笺即可链接";
+    LinkHandleHint => "Drag onto another tile to link it, or click to choose", "拖到另一張便箋即可連結，或點擊選擇", "拖到另一张便笺即可链接，或点击选择";
+    LinkHandleClickHint => "Choose the tiles to link", "選擇要連結的便箋", "选择要链接的便笺";
+    GatherTiles => "Gather Linked Tiles", "收攏相連的便箋", "收拢相连的便笺";
 
     // Boards. Placeholders: `{name}`, `{notes}`, `{count}`.
     Board => "Board", "白板", "白板";
@@ -254,7 +254,7 @@ app_text_catalog! {
     FrameTitle => "Title of the frame", "框架標題", "框架标题";
     RemoveFrame => "Remove Frame", "移除框架", "移除框架";
     FrameToTiles => "Open Its Notes in One Window", "在同一個視窗開啟其中的筆記", "在同一个窗口打开其中的笔记";
-    TilesToFrame => "Frame the Notes in Its Tile Window", "框起磁貼視窗中的筆記", "框起磁贴窗口中的笔记";
+    TilesToFrame => "Frame the Notes in Its Tile Window", "框起便箋視窗中的筆記", "框起便笺窗口中的笔记";
     EditLinkLabel => "Label…", "連線文字…", "连线文字…";
     LinkLabel => "What the link means, such as “next”", "連結的意義，例如「下一步」", "链接的含义，例如“下一步”";
     EditCard => "Edit Beside the Board", "在白板旁編輯", "在白板旁编辑";
@@ -311,26 +311,26 @@ app_text_catalog! {
     CloseWindow => "Close Window", "關閉視窗", "关闭窗口";
     NoteColorSeries => "Note Color, in Palette Order", "筆記顏色（依色盤順序）", "笔记颜色（按色板顺序）";
     ToggleEditing => "Start or Finish Editing", "開始或完成編輯", "开始或完成编辑";
-    ToggleTileShade => "Roll Up / Expand", "收起／展開磁貼", "收起/展开磁贴";
+    ToggleTileShade => "Roll Up / Expand", "收起／展開便箋", "收起/展开便笺";
     IncreaseOpacity => "Increase Opacity", "提高不透明度", "提高不透明度";
     DecreaseOpacity => "Decrease Opacity", "降低不透明度", "降低不透明度";
     ShortcutGroupApp => "Application", "應用程式", "应用程序";
     ShortcutGroupMain => "Main Window", "主視窗", "主窗口";
-    ShortcutGroupTile => "Desktop Tile", "桌面磁貼", "桌面磁贴";
+    ShortcutGroupTile => "Desktop Tile", "桌面便箋", "桌面便笺";
     ShortcutGroupEditor => "Markdown Editor", "Markdown 編輯器", "Markdown 编辑器";
     GlobalShortcuts => "System-wide Shortcuts", "全域快捷鍵", "全局快捷键";
     InAppShortcutsHint => "Click a shortcut to change it. Those inside Floret work while one of its windows is active; text fields keep their own editing keys.", "點一下快捷鍵即可變更。應用程式內的快捷鍵在 Floret 視窗為作用中時可用；輸入框保留自己的編輯按鍵。", "点击快捷键即可更改。应用内的快捷键在 Floret 窗口处于活动状态时可用；输入框保留自己的编辑按键。";
 
     // Settings.
     LanguageHint => "“System Default” follows your OS language.", "「跟隨系統」會使用作業系統的語言。", "“跟随系统”会使用操作系统的语言。";
-    LaunchAtLoginHint => "Starts quietly in the tray and reopens your desktop tiles.", "登入後在系統匣中安靜啟動，並重新開啟桌面磁貼。", "登录后在托盘中静默启动，并重新打开桌面磁贴。";
+    LaunchAtLoginHint => "Starts quietly in the tray and reopens your desktop tiles.", "登入後在系統匣中安靜啟動，並重新開啟桌面便箋。", "登录后在托盘中静默启动，并重新打开桌面便笺。";
     CloseToTrayHint => "Keep Floret running in the tray after closing the main window.", "關閉主視窗後，Floret 仍在系統匣中執行。", "关闭主窗口后，Floret 仍在托盘中运行。";
     NoTrayHint => "No system tray is available on this desktop.", "此桌面環境沒有可用的系統匣。", "此桌面环境没有可用的托盘。";
     LastViewMode => "As Last Time", "與上次相同", "与上次相同";
     KeepLineBreaks => "Keep Line Breaks", "保留換行", "保留换行";
     KeepLineBreaksHint => "Every line you write is shown on its own. Turn this off to join the lines of a paragraph, as Markdown does elsewhere.", "寫成幾行，就顯示成幾行。關閉後會像一般 Markdown 一樣，把同一段的各行接在一起。", "写成几行，就显示成几行。关闭后会像一般 Markdown 一样，把同一段的各行接在一起。";
     TileOpacityHint => "Text stays fully opaque; only the paper becomes translucent.", "文字維持不透明，只有紙張背景會變得半透明。", "文字保持不透明，只有纸张背景会变得半透明。";
-    TileLayersUnavailable => "This desktop can't keep tiles above or below other windows.", "此桌面環境無法讓磁貼保持在其他視窗上方或下方。", "此桌面环境无法让磁贴保持在其他窗口上方或下方。";
+    TileLayersUnavailable => "This desktop can't keep tiles above or below other windows.", "此桌面環境無法讓便箋保持在其他視窗上方或下方。", "此桌面环境无法让便笺保持在其他窗口上方或下方。";
     ShortcutsHint => "System-wide shortcuts work even when Floret is in the background.", "全域快捷鍵在 Floret 位於背景時也能使用。", "全局快捷键在 Floret 位于后台时也能使用。";
     ShortcutsUnavailable => "Global shortcuts are unavailable on this system; changes are saved for later.", "此系統無法使用全域快捷鍵；變更會先保存起來。", "此系统无法使用全局快捷键；更改会先保存下来。";
     ShortcutChange => "Click, then press the new keys", "點一下，再按下新的快捷鍵", "点击后按下新的快捷键";
@@ -436,7 +436,7 @@ app_text_catalog! {
     Done => "Done", "完成", "完成";
 
     // About.
-    AboutTagline => "Lightweight local-first Markdown notes & desktop tiles", "輕巧、本機優先的 Markdown 筆記與桌面磁貼", "轻巧、本地优先的 Markdown 笔记与桌面磁贴";
+    AboutTagline => "Lightweight local-first Markdown notes & desktop tiles", "輕巧、本機優先的 Markdown 筆記與桌面便箋", "轻巧、本地优先的 Markdown 笔记与桌面便笺";
     AboutAcknowledgements => "Acknowledgements", "致謝", "致谢";
     AboutFloralCredit => "Floret's look and feel is inspired by Floral Notepaper by Achilng, released under the MIT License.", "Floret 的外觀與操作靈感來自 Achilng 的 Floral Notepaper（MIT 授權）。", "Floret 的外观与操作灵感来自 Achilng 的 Floral Notepaper（MIT 许可）。";
     AboutLicenseLink => "License", "授權條款", "许可证";
