@@ -5,11 +5,16 @@
 //! shows.
 
 mod format;
+mod line_breaks;
+mod lines;
+mod typing;
 
 use markdown::ParseOptions;
 use markdown::mdast::{ListItem, Node};
 
 pub use self::format::{FormatAction, apply_format};
+pub use self::line_breaks::{HARD_BREAK, soft_breaks};
+pub use self::typing::{CellStep, ItemMove, continue_line, move_item, step_cell};
 use crate::links;
 
 /// Maximum characters of a derived note title, excluding the ellipsis.
@@ -29,6 +34,20 @@ pub fn parse_options() -> ParseOptions {
 /// enable, so `None` indicates a parser bug rather than invalid user input.
 pub fn parse(source: &str) -> Option<Node> {
     markdown::to_mdast(source, &parse_options()).ok()
+}
+
+/// Whether `position` is in code, in a block of it or within a line.
+pub(crate) fn is_in_code(source: &str, position: usize) -> bool {
+    fn walk(node: &Node, position: usize) -> bool {
+        let is_here = node
+            .position()
+            .is_none_or(|at| (at.start.offset..=at.end.offset).contains(&position));
+        let mut children = node.children().into_iter().flatten();
+        is_here
+            && (matches!(node, Node::Code(_) | Node::InlineCode(_))
+                || children.any(|child| walk(child, position)))
+    }
+    parse(source).is_some_and(|root| walk(&root, position))
 }
 
 /// Derives a display title: the first line of the first block with visible

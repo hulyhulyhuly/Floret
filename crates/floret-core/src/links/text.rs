@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use markdown::mdast::Node;
 
-use crate::markdown::{parse, text_source};
+use crate::markdown::{is_in_code, parse, text_source};
 use crate::model::NoteId;
 use crate::url::{percent_decode, percent_encode};
 
@@ -52,6 +52,42 @@ impl LinkTarget {
 pub fn markdown_link(id: NoteId, title: &str) -> String {
     let url = LinkTarget::Id(id.to_string()).to_url();
     format!("[{}]({url})", escaped(title))
+}
+
+/// `[[title]]`, or `None` if a link cannot be written like this, because of what is in the
+/// title. Characters are only escaped if they have to be.
+pub fn wiki_link(title: &str) -> Option<String> {
+    let title = title.trim();
+    let meant = [LinkTarget::Title(title.to_owned())];
+    [format!("[[{title}]]"), format!("[[{}]]", escaped(title))]
+        .into_iter()
+        .find(|link| targets(link) == meant)
+}
+
+/// The start of a link by title that somebody is typing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenLink {
+    /// From the first bracket on, up to the closing ones if they are there already.
+    pub range: Range<usize>,
+    /// What stands between the brackets and the cursor.
+    pub typed: String,
+}
+
+/// The link that is being typed at `cursor`, as long as that is still in its title.
+pub fn open_link(text: &str, cursor: usize) -> Option<OpenLink> {
+    let line_start = text[..cursor].rfind('\n').map_or(0, |at| at + 1);
+    let start = line_start + text[line_start..cursor].rfind("[[")?;
+    let typed = &text[start + 2..cursor];
+    let is_escaped = (start - text[..start].trim_end_matches('\\').len()) % 2 == 1;
+    // Brackets in code are common, in a shell script for example.
+    if typed.contains(['[', ']', '|']) || is_escaped || is_in_code(text, start) {
+        return None;
+    }
+    let closing = text[cursor..].bytes().take(2).take_while(|b| *b == b']');
+    Some(OpenLink {
+        range: start..cursor + closing.count(),
+        typed: typed.to_owned(),
+    })
 }
 
 /// `[[…]]` as it stands in a text.
@@ -294,6 +330,52 @@ mod tests {
         let (mut text, mut urls) = (String::new(), Vec::new());
         walk(&parse(body).expect("Markdown"), &mut text, &mut urls);
         (text, urls)
+    }
+
+    #[test]
+    fn a_title_becomes_a_link_that_leads_to_it() {
+        for (title, link) in [
+            ("Plan B", "[[Plan B]]"),
+            ("2027-01-05: 旅行", "[[2027-01-05: 旅行]]"),
+            (" spaced ", "[[spaced]]"),
+            ("a [draft]", "[[a \\[draft\\]]]"),
+        ] {
+            assert_eq!(wiki_link(title).as_deref(), Some(link));
+        }
+        assert_eq!(
+            wiki_link("*bold* title")
+                .map(|link| titles(&link))
+                .as_deref(),
+            Some(&["*bold* title".to_owned()][..])
+        );
+        assert_eq!(wiki_link(""), None);
+        assert_eq!(wiki_link("a | b"), None, "that is a title and a text");
+    }
+
+    #[test]
+    fn a_link_is_open_until_its_title_is_done() {
+        let open = |marked: &str| {
+            let cursor = marked.find('‸').expect("a cursor");
+            let text = marked.replacen('‸', "", 1);
+            open_link(&text, cursor).map(|link| (text[link.range].to_owned(), link.typed))
+        };
+        let link = |source: &str, typed: &str| Some((source.to_owned(), typed.to_owned()));
+        assert_eq!(open("see [[‸"), link("[[", ""));
+        assert_eq!(open("see [[Pla‸]] and"), link("[[Pla]]", "Pla"));
+        assert_eq!(open("[[計‸] x"), link("[[計]", "計"));
+        assert_eq!(open("[[a]] [[b‸"), link("[[b", "b"));
+        for done in [
+            "‸[[a",
+            "[[a]]‸",
+            "[[a|text‸",
+            "[[a\nb‸",
+            "[a‸",
+            "\\[[a‸",
+            "`[[a‸`",
+            "```\nif [[ -f‸\n```",
+        ] {
+            assert_eq!(open(done), None, "{done:?}");
+        }
     }
 
     #[test]

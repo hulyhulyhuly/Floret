@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::graph::{FoundNote, LinkDirection, LinkGraph, LinkOrigin, LinkedNote, LinkedPair};
 pub(crate) use self::text::without_brackets;
-pub use self::text::{LinkTarget, markdown_link, with_plain_links};
+pub use self::text::{LinkTarget, OpenLink, markdown_link, open_link, wiki_link, with_plain_links};
 use crate::error::{CoreError, Result};
 use crate::model::{Note, NoteId};
 
