@@ -273,7 +273,7 @@ impl Render for MarkdownPreviewPane {
         let place = LinkPlace::MainWindow;
         let text = self.text.prepared();
         let room = self.adder.update(cx, |adder, cx| {
-            adder.set_text(note_id, text, cx);
+            adder.set_text(note_id, text, window, cx);
             adder.room_below(PADDING)
         });
         let view = self
@@ -538,6 +538,12 @@ mod tests {
         cx.run_until_parked();
         assert!(bounds(window, "new-task", cx).is_none());
         assert_eq!(app.body_on_disk(app.notes[0]), "- [ ] one\n- [ ] three\n");
+        // Whoever has written it can go on with the keyboard.
+        let main = view::<MainWindow>(window, cx);
+        cx.update_window(window, |_, window, cx| {
+            assert!(main.focus_handle(cx).contains_focused(window, cx));
+        })
+        .expect("the window is open");
     }
 
     const FOLDED: &str = "- [ ] zero\n\n<details>\n<summary>More</summary>\n\n- [ ] one\n\

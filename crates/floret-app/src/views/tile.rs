@@ -1234,7 +1234,7 @@ impl TileView {
             });
             let prepared = card.text.prepared();
             let room = card.adder.update(cx, |adder, cx| {
-                adder.set_text(note_id, prepared, cx);
+                adder.set_text(note_id, prepared, window, cx);
                 adder.room_below(PADDING_BELOW)
             });
             let text = card
@@ -1259,6 +1259,8 @@ impl TileView {
                 .child(card.adder.clone())
                 .into_any_element()
         } else {
+            card.adder
+                .update(cx, |adder, cx| adder.put_away(window, cx));
             div()
                 .id("tile-text")
                 .size_full()
@@ -1646,6 +1648,24 @@ mod tests {
         cx.run_until_parked();
         assert!(bounds(window, "new-task", cx).is_none());
         assert!(tile.read_with(cx, |tile, _| tile.editor.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_task_is_kept_if_the_tile_shows_something_else(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["- [ ] one"], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        point_at(window, point(px(100.), px(80.)), cx);
+        cx.run_until_parked();
+        let plus = bounds(window, "add-task", cx).expect("there is a plus");
+        click(window, plus.center(), cx);
+        cx.simulate_input(window, "two");
+        cx.dispatch_action(window, ToggleTileMarkdown);
+        cx.run_until_parked();
+        assert_eq!(app.body_on_disk(app.notes[0]), "- [ ] one\n- [ ] two");
+        // And the keys are those of the tile again.
+        press(window, "enter", cx);
+        let tile = view::<TileView>(window, cx);
+        assert!(tile.read_with(cx, |tile, _| tile.editor.is_some()));
     }
 
     #[test]

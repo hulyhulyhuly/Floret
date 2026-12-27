@@ -85,22 +85,38 @@ impl TaskAdder {
     }
 
     /// Takes over what is shown now. To be called whenever that is drawn.
-    pub fn set_text(&mut self, note: NoteId, text: &PreparedMarkdown, cx: &mut Context<Self>) {
-        let has_line = |text: &PreparedMarkdown, line: &Line| list_of(text, line.list).is_some();
+    pub fn set_text(
+        &mut self,
+        note: NoteId,
+        text: &PreparedMarkdown,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let is_lost = self.line.as_ref().is_some_and(|line| {
             // The list is gone, or it is that of another note.
-            self.note != Some(note) || !has_line(text, line)
+            self.note != Some(note) || list_of(text, line.list).is_none()
         });
-        if is_lost && let Some(line) = self.line.take() {
-            let written_in = self.note;
-            // Not while the window is being drawn.
-            cx.defer(move |cx| add(written_in, &line, cx));
+        if is_lost {
+            self.put_away(window, cx);
         }
         let is_same = self.text.as_ref().is_some_and(|known| known.is_same(text));
         if !is_same {
             self.text = Some(text.clone());
         }
         self.note = Some(note);
+    }
+
+    /// Ends the line because there is no list any more that it could be below of. To be
+    /// called instead of [`Self::set_text`] if something else is drawn.
+    pub fn put_away(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(line) = self.line.take() {
+            let note = self.note;
+            // Not while the window is being drawn.
+            window.defer(cx, move |window, cx| {
+                line.add_to(note, cx);
+                line.return_focus(window, cx);
+            });
+        }
     }
 
     /// Whether the user is writing a task.
@@ -292,7 +308,7 @@ impl TaskAdder {
             self.close(false, window, cx);
             return;
         }
-        add(self.note, line, cx);
+        line.add_to(self.note, cx);
         line.is_moved = true;
         line.input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -303,15 +319,9 @@ impl TaskAdder {
             return;
         };
         if adds {
-            add(self.note, &line, cx);
+            line.add_to(self.note, cx);
         }
-        // Unless the user has gone somewhere else already.
-        if line.input.focus_handle(cx).is_focused(window) {
-            match &line.returns_to {
-                Some(handle) => window.focus(handle, cx),
-                None => window.blur(cx),
-            }
-        }
+        line.return_focus(window, cx);
         self.place = None;
         cx.notify();
     }
@@ -361,14 +371,26 @@ impl TaskAdder {
     }
 }
 
-/// Adds what is written in a line to `note`.
-fn add(note: Option<NoteId>, line: &Line, cx: &mut App) {
-    let text = line.input.read(cx).value().to_string();
-    if let Some(note) = note.filter(|_| !text.trim().is_empty()) {
-        let list = line.list;
-        FloretAppGlobal::state(cx).update(cx, |state, cx| {
-            state.add_task(note, Some(list), text, cx);
-        });
+impl Line {
+    /// Adds what is written here to its list in `note`.
+    fn add_to(&self, note: Option<NoteId>, cx: &mut App) {
+        let text = self.input.read(cx).value().to_string();
+        if let Some(note) = note.filter(|_| !text.trim().is_empty()) {
+            let list = self.list;
+            FloretAppGlobal::state(cx).update(cx, |state, cx| {
+                state.add_task(note, Some(list), text, cx);
+            });
+        }
+    }
+
+    /// Gives the focus back, unless the user has gone somewhere else already.
+    fn return_focus(&self, window: &mut Window, cx: &mut App) {
+        if self.input.focus_handle(cx).is_focused(window) {
+            match &self.returns_to {
+                Some(handle) => window.focus(handle, cx),
+                None => window.blur(cx),
+            }
+        }
     }
 }
 
