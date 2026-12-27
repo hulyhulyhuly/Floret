@@ -44,7 +44,6 @@ use crate::theme::quote_line;
 /// Called with the index of the clicked task checkbox, in document order.
 pub type TaskToggleHandler = Arc<dyn Fn(usize, &mut Window, &mut App) + Send + Sync>;
 
-
 /// What `TextView` has in pixels: the space above and below the text in the cell of a table,
 /// and in a block of code. The height of a line of code is a multiple of the size of its
 /// text.
@@ -214,7 +213,12 @@ impl PreparedMarkdown {
 
     /// What a click at `point` of the window does something with. `state` shows the text
     /// there, see [`Self::view_in`], with this size of a rem.
-    pub fn spot_at(&self, state: &TextViewState, point: Point<Pixels>, rem: Pixels) -> Option<Spot> {
+    pub fn spot_at(
+        &self,
+        state: &TextViewState,
+        point: Point<Pixels>,
+        rem: Pixels,
+    ) -> Option<Spot> {
         self.rendered.spot_at(state, point, rem)
     }
 
@@ -331,7 +335,6 @@ impl PreparedMarkdown {
         self.rendered.find_block_in(&new.rendered, block)
     }
 }
-
 
 /// What the theme says, plus the padding of table cells, which it does not name.
 ///

@@ -141,14 +141,15 @@ impl BoardView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let waiting = self.fittings.iter();
-        let waiting =
-            waiting.filter(|fitting| fitting.fitted.is_none() && !fitting.whole.is_being_read(cx));
-        let waiting: Vec<_> = waiting.take(MAX_AT_ONCE).collect();
-        let laid_out: Vec<_> = waiting
-            .into_iter()
-            .filter_map(|fitting| self.lay_out(fitting, window, cx))
-            .collect();
+        let mut laid_out = Vec::new();
+        for fitting in &self.fittings {
+            if laid_out.len() == MAX_AT_ONCE {
+                break;
+            }
+            if fitting.fitted.is_none() && !fitting.whole.is_being_read(cx) {
+                laid_out.extend(self.lay_out(fitting, window, cx));
+            }
+        }
         if laid_out.is_empty() {
             return None;
         }

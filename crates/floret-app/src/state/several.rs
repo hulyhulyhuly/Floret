@@ -126,11 +126,7 @@ impl AppState {
     }
 
     /// Tells what has become of the files.
-    fn finish_import(
-        &mut self,
-        results: Vec<Result<Note>>,
-        cx: &mut Context<Self>,
-    ) -> Vec<NoteId> {
+    fn finish_import(&mut self, results: Vec<Result<Note>>, cx: &mut Context<Self>) -> Vec<NoteId> {
         let count = results.len();
         let (mut notes, mut failure) = (Vec::with_capacity(count), None);
         for result in results {

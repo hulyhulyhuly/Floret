@@ -277,7 +277,6 @@ impl MainWindow {
         Some(button)
     }
 
-    #[cfg(test)]
     pub(crate) fn board_view(&self) -> Option<&Entity<BoardView>> {
         self.board.as_ref().map(|pane| &pane.view)
     }

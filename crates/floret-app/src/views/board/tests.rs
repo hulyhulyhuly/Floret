@@ -358,7 +358,11 @@ fn several_cards_become_as_large_as_their_notes_at_once(cx: &mut TestAppContext)
     toggle(cx);
     let whole = heights(cx);
     assert!(before[0] < whole[0] && whole[0] < whole[1], "{whole:?}");
-    assert!([0, 1].into_iter().all(|ix| shows_everything(&shown, ix, cx)));
+    assert!(
+        [0, 1]
+            .into_iter()
+            .all(|ix| shows_everything(&shown, ix, cx))
+    );
 
     // One of them has another size again, so both of them get as large as their notes.
     double_click_corner(&shown, 0, cx);
@@ -490,7 +494,11 @@ fn a_box_on_a_card_can_be_ticked(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn links_on_a_card_lead_somewhere(cx: &mut TestAppContext) {
-    let bodies = ["# One\n\nSee [[Two]] and [web](https://example.com).", "# Two", "# Three"];
+    let bodies = [
+        "# One\n\nSee [[Two]] and [web](https://example.com).",
+        "# Two",
+        "# Three",
+    ];
     let shown = Shown::start(&bodies, &[(0., 0.), (3_000., 2_000.)], cx);
     let link = place_on_card(&shown, 0, "Two", cx);
     let before = shown.sight(cx);
@@ -910,7 +918,11 @@ fn dropped_files_become_cards(cx: &mut TestAppContext) {
     assert_eq!(board.cards().len(), 4);
     let areas: Vec<_> = board.cards().iter().map(|card| card.area).collect();
     for (index, area) in areas.iter().enumerate() {
-        assert!(areas[index + 1..].iter().all(|other| !area.overlaps(*other)));
+        assert!(
+            areas[index + 1..]
+                .iter()
+                .all(|other| !area.overlaps(*other))
+        );
     }
     assert!(shown.sight(cx).width > 900., "no note is shown beside it");
 }
@@ -921,7 +933,11 @@ fn a_shortcut_is_about_all_cards_that_are_selected(cx: &mut TestAppContext) {
     shown.click(on_title(shown.area(0, cx)), NONE, cx);
     shown.click(on_title(shown.area(1, cx)), SHIFT, cx);
     shown.act(TogglePinNote, cx);
-    let pinned = shown.app.notes.iter().map(|id| shown.app.on_disk(*id).pinned);
+    let pinned = shown
+        .app
+        .notes
+        .iter()
+        .map(|id| shown.app.on_disk(*id).pinned);
     assert_eq!(pinned.collect::<Vec<_>>(), [true, true, false]);
 }
 

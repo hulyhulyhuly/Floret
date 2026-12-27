@@ -39,12 +39,7 @@ impl BoardView {
     }
 
     /// Does what a click there is for.
-    pub(super) fn use_spot(
-        &mut self,
-        spot: CardSpot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn use_spot(&mut self, spot: CardSpot, window: &mut Window, cx: &mut Context<Self>) {
         let note = spot.note;
         match &spot.spot {
             Spot::Task(index) => {

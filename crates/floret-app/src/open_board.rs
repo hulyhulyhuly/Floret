@@ -133,7 +133,11 @@ impl OpenBoard {
         };
         self.undo.push(Step {
             layout: first.layout.clone(),
-            links: steps.into_iter().rev().flat_map(|step| step.links).collect(),
+            links: steps
+                .into_iter()
+                .rev()
+                .flat_map(|step| step.links)
+                .collect(),
         });
         self.count = count + 1;
     }
