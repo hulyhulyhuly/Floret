@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -323,7 +323,7 @@ pub struct Board {
     frames: Vec<Frame>,
     /// When it was on the screen last. The app opens the one that was.
     #[serde(default)]
-    pub shown_at: DateTime<Utc>,
+    pub shown_at: Timestamp,
 }
 
 impl Board {
@@ -334,7 +334,7 @@ impl Board {
             camera: None,
             cards: Vec::new(),
             frames: Vec::new(),
-            shown_at: Utc::now(),
+            shown_at: Timestamp::now(),
         })
     }
 

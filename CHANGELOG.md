@@ -87,6 +87,8 @@ Tiles*:
   middle of the main screen before, and far too big.
 - Windows that open on a second monitor with another scale have the right size.
 - The shortcuts of a tile still work after it was rolled up while its text had the focus.
+- *Yesterday* in the list of notes means yesterday. It was also there for notes from the
+  evening before that.
 
 ## [1.0.0] - 2026-12-25
 

@@ -12,9 +12,9 @@ publish = false
 anyhow.workspace = true
 floret-update.workspace = true
 serde_json.workspace = true
-# To sign the update manifest. floret-update checks it with the same crates.
-base64 = "0.23.1"
-ring = "0.17.14"
+# To sign the update manifest.
+base64.workspace = true
+ring.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

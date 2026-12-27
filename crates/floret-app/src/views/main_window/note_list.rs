@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
 use floret_core::i18n::TextKey;
 use floret_core::markdown::TaskProgress;
 use floret_core::model::{Note, NoteId};
@@ -18,6 +17,7 @@ use gpui_kit::{
     ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, ScrollEvent, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, list, px,
 };
+use jiff::Timestamp;
 
 use super::MainWindow;
 use crate::assets::Lucide;
@@ -48,7 +48,7 @@ pub(super) struct NoteList {
 /// three parse Markdown).
 #[derive(Default)]
 struct RowText {
-    updated_at: DateTime<Utc>,
+    updated_at: Timestamp,
     title: SharedString,
     excerpt: SharedString,
     task_progress: TaskProgress,

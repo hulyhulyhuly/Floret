@@ -9,13 +9,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The version that ureq uses.
-base64 = "0.23.1"
+base64.workspace = true
 # `zip` uses it too, and leaves the choice of its implementation to us.
 flate2 = "1.1.11"
-# Also checks the signature and the checksums, so TLS brings no second
-# implementation of either.
-ring = "0.17.14"
+ring.workspace = true
 semver = { version = "1.0.28", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true

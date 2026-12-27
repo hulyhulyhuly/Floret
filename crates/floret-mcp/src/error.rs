@@ -6,13 +6,13 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Utc};
 use floret_core::CoreError;
 use floret_core::model::NoteId;
+use floret_core::time::rfc3339;
+use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
 use crate::note_id::NoteIdLookupError;
-use crate::output::rfc3339;
 
 /// What kind of failure ended an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +89,7 @@ impl ServiceError {
     }
 
     /// The note was edited at `stored`, after the time the caller expected.
-    pub fn conflict(id: NoteId, stored: DateTime<Utc>, expected: DateTime<Utc>) -> Self {
+    pub fn conflict(id: NoteId, stored: Timestamp, expected: Timestamp) -> Self {
         let stored = rfc3339(stored);
         Self::new(
             ErrorKind::Conflict,
@@ -195,6 +195,8 @@ impl From<NoteIdLookupError> for ServiceError {
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
 
     #[test]
@@ -263,10 +265,8 @@ mod tests {
         assert_eq!(moved.to_json()["error"]["retryable"], false);
         assert_eq!(moved.to_json()["error"]["moved_to"], "/new");
 
-        let stored = DateTime::parse_from_rfc3339("2026-02-01T10:00:00.5Z")
-            .expect("time")
-            .with_timezone(&Utc);
-        let conflict = ServiceError::conflict(a, stored, stored - chrono::Duration::seconds(1));
+        let stored: Timestamp = "2026-02-01T10:00:00.5Z".parse().expect("time");
+        let conflict = ServiceError::conflict(a, stored, stored - SignedDuration::from_secs(1));
         assert_eq!(conflict.kind, ErrorKind::Conflict);
         assert_eq!(
             conflict.to_json()["error"]["updated_at"],

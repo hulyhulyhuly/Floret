@@ -5,6 +5,7 @@ paths:
   - "Cargo.lock"
   - "rust-toolchain.toml"
   - "clippy.toml"
+  - "deny.toml"
   - "rustfmt.toml"
   - ".cargo/config.toml"
 ---
@@ -15,8 +16,9 @@ Floret is written for the newest nightly and edition 2024. Older compilers do no
 never choose an older way of writing something for their sake.
 
 What a tool can check, a tool checks: the lints in the root `Cargo.toml` with `clippy.toml`,
-and the format in `rustfmt.toml`. This file has only the rest. If you notice an old habit that
-a lint could catch, switch that lint on instead of adding a line here.
+the format in `rustfmt.toml`, and other people's crates in `deny.toml`. This file has only
+the rest. If you notice an old habit that a lint could catch, switch that lint on instead of
+adding a line here.
 
 ## Toolchain
 
@@ -57,6 +59,7 @@ a lint could catch, switch that lint on instead of adding a line here.
 | `strip_prefix(x).unwrap_or(text)` | `trim_prefix(x)`, `trim_suffix(x)` | |
 | `windows(2)` and indexes | `array_windows()` with `[a, b]` | |
 | `retain` and a second list | `extract_if` (`Vec` and `BTreeMap` take a range first) | |
+| `chrono`, `time` | `jiff`: `Timestamp`, `ZonedDateTime`, `SignedDuration` | |
 | nested `if let`, `match` with an early `return` | `let … else`, `if let … && let …`, `if let` in the guard of a `match` | |
 
 ## Judgement
@@ -77,7 +80,8 @@ a lint could catch, switch that lint on instead of adding a line here.
   what the call does. No reference to a `static mut`; `&raw const` and `&raw mut` for pointers.
 - **Dependencies.** First the standard library, then a crate that is in `Cargo.lock` already,
   only then a new one: looked after, with its default features off if they are not needed, and
-  with its version in the root `Cargo.toml`.
+  with its version in the root `Cargo.toml`. If `cargo-deny` rejects it, look for another one
+  before you add an exception to `deny.toml`.
 - **Imports** from a child module begin with `self::`, so that rustfmt puts them with those
   of the crate and not with those from other crates.
 - **Comments** say why. The code says what.

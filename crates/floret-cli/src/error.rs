@@ -2,11 +2,12 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Utc};
 use floret_core::CoreError;
 use floret_core::model::{NoteId, NoteIdLookupError};
+use floret_core::time::rfc3339;
 use floret_mcp::ServiceError;
 use floret_platform::PlatformError;
+use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
 /// What kind of failure ended the command; decides the exit code and the
@@ -99,7 +100,7 @@ impl CliError {
     }
 
     /// The note was edited at `stored`, after the time the caller expected.
-    pub fn conflict(id: NoteId, stored: DateTime<Utc>, expected: DateTime<Utc>) -> Self {
+    pub fn conflict(id: NoteId, stored: Timestamp, expected: Timestamp) -> Self {
         let stored = rfc3339(stored);
         let mut error = Self::new(
             ErrorKind::Conflict,
@@ -234,13 +235,10 @@ impl From<NoteIdLookupError> for CliError {
     }
 }
 
-/// The form every time is printed in: what `--if-unmodified-since` takes.
-pub fn rfc3339(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
-}
-
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
 
     #[test]
@@ -319,10 +317,8 @@ mod tests {
         );
         assert_eq!(json["error"]["candidates"][1], b.to_string());
 
-        let stored = DateTime::parse_from_rfc3339("2026-02-01T10:00:00.5Z")
-            .expect("time")
-            .with_timezone(&Utc);
-        let conflict = CliError::conflict(a, stored, stored - chrono::Duration::seconds(1));
+        let stored: Timestamp = "2026-02-01T10:00:00.5Z".parse().expect("time");
+        let conflict = CliError::conflict(a, stored, stored - SignedDuration::from_secs(1));
         assert_eq!(conflict.kind.exit_code(), 4);
         assert_eq!(
             conflict.to_json()["error"]["updated_at"],

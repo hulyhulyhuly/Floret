@@ -1,6 +1,5 @@
 //! Small building blocks shared by several windows.
 
-use chrono::{DateTime, Local, Utc};
 use floret_core::markdown::TaskProgress;
 use floret_core::model::NoteColor;
 use floret_core::storage::IMAGE_EXTENSIONS;
@@ -10,6 +9,8 @@ use gpui_kit::{
     App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Rems, SharedString,
     Styled as _, Window, div, img, px,
 };
+use jiff::civil::Date;
+use jiff::{Timestamp, ZonedDateTime};
 
 use crate::assets::Lucide;
 use crate::text::{AppText, tr_app, tr_app_fmt};
@@ -193,22 +194,45 @@ pub(crate) fn action_pill(icon: Lucide, text: AppText, palette: &NotePalette, cx
 }
 
 /// "Just now", "5 min ago", "Yesterday" or a local date.
-pub(crate) fn relative_time(timestamp: DateTime<Utc>, cx: &App) -> String {
-    let elapsed = Utc::now().signed_duration_since(timestamp);
-    let minutes = elapsed.num_minutes();
-    if minutes < 1 {
-        tr_app(cx, AppText::JustNow).to_owned()
-    } else if minutes < 60 {
-        tr_app_fmt(cx, AppText::MinutesAgo, &[("count", &minutes)])
-    } else if elapsed.num_hours() < 24 {
-        tr_app_fmt(cx, AppText::HoursAgo, &[("count", &elapsed.num_hours())])
-    } else if elapsed.num_hours() < 48 {
-        tr_app(cx, AppText::Yesterday).to_owned()
-    } else {
-        timestamp
-            .with_timezone(&Local)
-            .format("%Y-%m-%d")
-            .to_string()
+pub(crate) fn relative_time(time: Timestamp, cx: &App) -> String {
+    match Age::of(time, &ZonedDateTime::now()) {
+        Age::JustNow => tr_app(cx, AppText::JustNow).to_owned(),
+        Age::Minutes(count) => tr_app_fmt(cx, AppText::MinutesAgo, &[("count", &count)]),
+        Age::Hours(count) => tr_app_fmt(cx, AppText::HoursAgo, &[("count", &count)]),
+        Age::Yesterday => tr_app(cx, AppText::Yesterday).to_owned(),
+        Age::Days(date) => date.to_string(),
+    }
+}
+
+/// How long ago something was, as precisely as people say it.
+#[derive(Debug, PartialEq, Eq)]
+enum Age {
+    /// Or in the future, if the clock was set back.
+    JustNow,
+    Minutes(i64),
+    /// Fewer than 24, no matter whether a midnight was among them.
+    Hours(i64),
+    Yesterday,
+    /// It was on this day.
+    Days(Date),
+}
+
+impl Age {
+    /// Days begin where the time zone of `now` says.
+    fn of(time: Timestamp, now: &ZonedDateTime) -> Self {
+        let elapsed = now.timestamp().duration_since(time);
+        match (elapsed.as_mins(), elapsed.as_hours()) {
+            (..1, _) => Self::JustNow,
+            (minutes @ ..60, _) => Self::Minutes(minutes),
+            (_, hours @ ..24) => Self::Hours(hours),
+            _ => {
+                let day = time.to_zoned_datetime(now.time_zone().clone()).date();
+                match now.date().yesterday() {
+                    Ok(yesterday) if yesterday == day => Self::Yesterday,
+                    _ => Self::Days(day),
+                }
+            }
+        }
     }
 }
 
@@ -287,7 +311,32 @@ pub(crate) fn export_file_name(title: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use jiff::civil::date;
+
     use super::*;
+
+    #[test]
+    fn ages_are_told_as_people_tell_them() {
+        let now: ZonedDateTime = "2026-03-04T08:00:00+08:00[+08:00]".parse().expect("now");
+        let age = |time: &str| Age::of(time.parse().expect("time"), &now);
+        assert_eq!(
+            age("2026-03-04T08:05:00+08:00"),
+            Age::JustNow,
+            "clock set back"
+        );
+        assert_eq!(age("2026-03-04T07:59:01+08:00"), Age::JustNow);
+        assert_eq!(age("2026-03-04T07:59:00+08:00"), Age::Minutes(1));
+        assert_eq!(age("2026-03-04T07:00:01+08:00"), Age::Minutes(59));
+        assert_eq!(age("2026-03-04T07:00:00+08:00"), Age::Hours(1));
+        assert_eq!(age("2026-03-03T08:00:01+08:00"), Age::Hours(23));
+        assert_eq!(age("2026-03-03T08:00:00+08:00"), Age::Yesterday);
+        assert_eq!(age("2026-03-03T00:00:00+08:00"), Age::Yesterday);
+        // Only 33 hours ago, but not yesterday. In UTC, it would be.
+        assert_eq!(
+            age("2026-03-02T23:00:00+08:00"),
+            Age::Days(date(2026, 3, 2))
+        );
+    }
 
     #[test]
     fn export_file_names_are_safe() {

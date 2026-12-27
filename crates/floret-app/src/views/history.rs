@@ -1,7 +1,6 @@
 //! The version history dialog: the earlier texts of one note, any of which
 //! can be read and brought back.
 
-use chrono::{DateTime, Local, Utc};
 use floret_core::model::{Note, NoteId};
 use floret_core::storage::NoteVersion;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -14,6 +13,8 @@ use gpui_kit::{
     IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::state::{AppState, FloretAppGlobal};
 use crate::text::{AppText, tr, tr_app, tr_app_fmt};
@@ -77,7 +78,7 @@ pub fn open_version_history(
 
 /// One earlier version, ready to be drawn.
 struct Row {
-    saved_at: DateTime<Utc>,
+    saved_at: Timestamp,
     time: SharedString,
     excerpt: SharedString,
 }
@@ -146,7 +147,7 @@ impl HistoryView {
     }
 
     /// The version the preview shows, if there is any.
-    fn selected_version(&self) -> Option<DateTime<Utc>> {
+    fn selected_version(&self) -> Option<Timestamp> {
         match &self.versions {
             Versions::Loaded { rows, .. } => rows.get(self.selected).map(|row| row.saved_at),
             Versions::Loading | Versions::Failed(_) => None,
@@ -247,10 +248,10 @@ fn loaded(versions: Vec<NoteVersion>) -> Versions {
 
 /// When a version was written, in local time and to the second: several can
 /// fall into one minute.
-fn version_time(saved_at: DateTime<Utc>) -> String {
+fn version_time(saved_at: Timestamp) -> String {
     saved_at
-        .with_timezone(&Local)
-        .format("%Y-%m-%d %H:%M:%S")
+        .to_zoned_datetime(TimeZone::system())
+        .strftime("%Y-%m-%d %H:%M:%S")
         .to_string()
 }
 
@@ -356,7 +357,7 @@ mod tests {
     #[test]
     fn rows_show_what_tells_versions_apart() {
         let version = |body: &str| NoteVersion {
-            saved_at: Utc::now(),
+            saved_at: Timestamp::now(),
             body: body.to_owned(),
         };
         let Versions::Loaded { rows, .. } =

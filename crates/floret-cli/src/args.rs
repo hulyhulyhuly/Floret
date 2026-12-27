@@ -7,11 +7,11 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use floret_core::groups::GroupLayout;
 use floret_core::model::{NoteColor, NoteKind, PRESET_NAMES};
 use floret_platform::ai_clients::AiClient;
+use jiff::Timestamp;
 
 const ID_HELP: &str = "Note id: the full UUID or a unique prefix of at least 4 hex digits";
 const TARGET_HELP: &str = "Id of the note the link leads to, given like <ID>";
@@ -229,7 +229,7 @@ pub enum NoteCommand {
         #[arg(long)]
         permanent: bool,
         #[arg(long, value_name = "TIME", value_parser = parse_time, help = IF_UNMODIFIED_HELP)]
-        if_unmodified_since: Option<DateTime<Utc>>,
+        if_unmodified_since: Option<Timestamp>,
     },
     /// List a note's earlier texts, newest first, or print one of them
     ///
@@ -239,16 +239,16 @@ pub enum NoteCommand {
         #[arg(help = ID_HELP)]
         id: String,
         #[arg(value_name = "VERSION", value_parser = parse_time, help = VERSION_HELP)]
-        saved_at: Option<DateTime<Utc>>,
+        saved_at: Option<Timestamp>,
     },
     /// Bring back an earlier text of a note, keeping the one it replaces
     Restore {
         #[arg(help = ID_HELP)]
         id: String,
         #[arg(value_name = "VERSION", value_parser = parse_time, help = VERSION_HELP)]
-        saved_at: DateTime<Utc>,
+        saved_at: Timestamp,
         #[arg(long, value_name = "TIME", value_parser = parse_time, help = IF_UNMODIFIED_HELP)]
-        if_unmodified_since: Option<DateTime<Utc>>,
+        if_unmodified_since: Option<Timestamp>,
     },
     /// Find notes matching a search query
     Search {
@@ -350,7 +350,7 @@ pub struct UpdateArgs {
     #[arg(long)]
     pub unpin: bool,
     #[arg(long, value_name = "TIME", value_parser = parse_time, help = IF_UNMODIFIED_HELP)]
-    pub if_unmodified_since: Option<DateTime<Utc>>,
+    pub if_unmodified_since: Option<Timestamp>,
 }
 
 #[derive(Debug, Args)]
@@ -377,7 +377,7 @@ pub struct AppendArgs {
     )]
     pub separator: String,
     #[arg(long, value_name = "TIME", value_parser = parse_time, help = IF_UNMODIFIED_HELP)]
-    pub if_unmodified_since: Option<DateTime<Utc>>,
+    pub if_unmodified_since: Option<Timestamp>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -394,7 +394,7 @@ pub enum TaskCommand {
         /// Task number, counted from 0 in document order (see `task list`)
         index: usize,
         #[arg(long, value_name = "TIME", value_parser = parse_time, help = IF_UNMODIFIED_HELP)]
-        if_unmodified_since: Option<DateTime<Utc>>,
+        if_unmodified_since: Option<Timestamp>,
     },
 }
 
@@ -548,9 +548,9 @@ impl Layer {
     }
 }
 
-fn parse_time(raw: &str) -> Result<DateTime<Utc>, String> {
-    DateTime::parse_from_rfc3339(raw.trim())
-        .map(|time| time.with_timezone(&Utc))
+fn parse_time(raw: &str) -> Result<Timestamp, String> {
+    raw.trim()
+        .parse()
         .map_err(|error| format!("expected an RFC 3339 time such as 2026-01-31T09:30:00Z: {error}"))
 }
 

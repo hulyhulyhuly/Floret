@@ -1,6 +1,5 @@
 //! What a card shows of its note: the title, and as much of the text as there is room for.
 
-use chrono::{DateTime, Utc};
 use floret_core::boards::Area;
 use floret_core::i18n::TextKey;
 use floret_core::markdown::{TaskProgress, derive_title};
@@ -12,6 +11,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Pixels, SharedString, Styled as _, Window, div,
 };
+use jiff::Timestamp;
 
 use super::BoardView;
 use super::scaled::Scaled;
@@ -33,7 +33,7 @@ const CORNER_RADIUS: f32 = 8.;
 /// The note of a card, ready to be drawn. It is only read again if it has changed.
 #[derive(Default)]
 pub(super) struct CardText {
-    updated_at: DateTime<Utc> = DateTime::<Utc>::MIN_UTC,
+    updated_at: Timestamp = Timestamp::MIN,
     title: SharedString,
     progress: TaskProgress,
     /// Only once it has been shown. With little zoom there are many cards without it.

@@ -9,10 +9,10 @@
 //! (malformed `tools/call` params or unknown tool names) return JSON-RPC
 //! `-32602` (`Invalid params`).
 
-use chrono::{DateTime, Utc};
 use floret_core::groups::{GroupLayout, MAX_GROUP_MEMBERS};
 use floret_core::links::MAX_LABEL_CHARS;
 use floret_core::model::{NoteColor, PRESET_NAMES};
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -397,16 +397,16 @@ fn parse_args<T: DeserializeOwned>(arguments: Value) -> ServiceResult<T> {
         .map_err(|error| ServiceError::invalid(format!("invalid arguments: {error}")))
 }
 
-fn parse_optional_rfc3339(raw: Option<&str>) -> ServiceResult<Option<DateTime<Utc>>> {
+fn parse_optional_rfc3339(raw: Option<&str>) -> ServiceResult<Option<Timestamp>> {
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let parsed = DateTime::parse_from_rfc3339(raw.trim()).map_err(|error| {
+    let time = raw.trim().parse().map_err(|error| {
         ServiceError::invalid(format!(
             "if_unmodified_since must be an RFC 3339 timestamp such as 2026-01-31T09:30:00Z: {error}"
         ))
     })?;
-    Ok(Some(parsed.with_timezone(&Utc)))
+    Ok(Some(time))
 }
 
 fn to_json_value(value: impl Serialize) -> ServiceResult<Value> {

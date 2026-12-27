@@ -8,7 +8,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use floret_core::boards::{Board, BoardId, Camera};
 use floret_core::groups::{GroupLayout, Side, TileGroup, TileGroups};
 use floret_core::links::{FoundNote, LinkGraph, LinkTarget, LinkedNote, LinkedPair};
@@ -18,6 +17,7 @@ use floret_core::model::{
 use floret_core::search::{SearchQuery, collect_tags};
 use floret_core::storage::{DeleteMode, FsNoteStore, ImportedBoard, NoteStore as _, TileChange};
 use floret_core::{CoreError, Result};
+use jiff::Timestamp;
 
 use crate::open_board::{HistoryStep, OpenBoard};
 use crate::pending::PendingChanges;
@@ -231,7 +231,7 @@ impl NoteLibrary {
     ///
     /// Text still waiting to be saved goes first: it becomes a version too,
     /// instead of replacing the restored text once the store takes it.
-    pub fn restore_version(&mut self, id: NoteId, saved_at: DateTime<Utc>) -> Result<bool> {
+    pub fn restore_version(&mut self, id: NoteId, saved_at: Timestamp) -> Result<bool> {
         self.ensure_writable()?;
         let saved = self.save_pending();
         let (stored, restored) = self
@@ -553,7 +553,7 @@ impl NoteLibrary {
     /// Says that a board is shown now, by which it is the first one the next time. It can
     /// be shown all the same if that cannot be stored.
     fn with_show_date(&self, mut board: Board) -> Board {
-        board.shown_at = Utc::now();
+        board.shown_at = Timestamp::now();
         let stored = self.ensure_writable().and_then(|()| {
             self.store.update_board(board.id, |stored| {
                 stored.shown_at = board.shown_at;

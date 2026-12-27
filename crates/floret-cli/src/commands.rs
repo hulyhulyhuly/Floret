@@ -5,7 +5,6 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
 use floret_core::CoreError;
 use floret_core::boards::Board;
 use floret_core::groups::{Side, TileGroup};
@@ -16,7 +15,9 @@ use floret_core::search::SearchQuery;
 use floret_core::storage::{
     DeleteMode, ImportedBoard, MAX_IMPORT_BYTES, NoteStore as _, TileChange,
 };
+use floret_core::time::rfc3339;
 use floret_platform::single_instance::InstanceMessage;
+use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::json;
 
@@ -29,7 +30,7 @@ use crate::error::{CliError, CliResult, ErrorKind};
 use crate::output::{
     BoardView, GroupView, LinkView, NoteDetail, NoteSummary, Report, ShortIds, TaskView,
     VersionSummary, board_line, group_text, layer_name, link_line, link_table, note_line,
-    note_table, note_text, notified_suffix, task_table, time_text, version_table,
+    note_table, note_text, notified_suffix, task_table, version_table,
 };
 
 /// Result of running one command: either a dual JSON/text report or verbatim
@@ -361,7 +362,7 @@ fn cmd_note_append(args: AppendArgs, ctx: &Context, stdin: &mut impl Read) -> Cl
 fn cmd_note_delete(
     query: &str,
     permanent: bool,
-    if_unmodified_since: Option<DateTime<Utc>>,
+    if_unmodified_since: Option<Timestamp>,
     ctx: &Context,
 ) -> CliResult<Report> {
     if permanent && query.trim().parse::<NoteId>().is_err() {
@@ -414,7 +415,7 @@ fn cmd_note_history(query: &str, ctx: &Context) -> CliResult<Report> {
 }
 
 /// The text of one version: verbatim, or inside a JSON document with `--json`.
-fn cmd_note_version(query: &str, saved_at: DateTime<Utc>, ctx: &Context) -> CliResult<Report> {
+fn cmd_note_version(query: &str, saved_at: Timestamp, ctx: &Context) -> CliResult<Report> {
     let (id, notes) = ctx.resolve_note(query)?;
     let version = ctx
         .store
@@ -425,7 +426,7 @@ fn cmd_note_version(query: &str, saved_at: DateTime<Utc>, ctx: &Context) -> CliR
     let json = json!({
         "id": id.to_string(),
         "short_id": ShortIds::for_notes(&notes).of(id),
-        "saved_at": time_text(version.saved_at),
+        "saved_at": rfc3339(version.saved_at),
         "body": version.body,
     });
     Ok(Report::new(json, version.body))
@@ -433,8 +434,8 @@ fn cmd_note_version(query: &str, saved_at: DateTime<Utc>, ctx: &Context) -> CliR
 
 fn cmd_note_restore(
     query: &str,
-    saved_at: DateTime<Utc>,
-    if_unmodified_since: Option<DateTime<Utc>>,
+    saved_at: Timestamp,
+    if_unmodified_since: Option<Timestamp>,
     ctx: &Context,
 ) -> CliResult<Report> {
     let (id, notes) = ctx.resolve_note(query)?;
@@ -537,7 +538,7 @@ fn cmd_task(cmd: TaskCommand, ctx: &Context) -> CliResult<Report> {
                 "note_id": note_id.to_string(),
                 "short_id": short_id,
                 "task": task,
-                "updated_at": time_text(stored.updated_at),
+                "updated_at": rfc3339(stored.updated_at),
                 "gui_notified": gui_notified,
             });
             Ok(Report::new(json, text))
@@ -906,7 +907,7 @@ fn resolved(notes: &[Note], id: NoteId) -> CliResult<&Note> {
         .ok_or_else(|| CoreError::NoteNotFound(id).into())
 }
 
-fn check_unmodified(note: &Note, expected: Option<DateTime<Utc>>) -> CliResult<()> {
+fn check_unmodified(note: &Note, expected: Option<Timestamp>) -> CliResult<()> {
     if let Some(expected) = expected
         && note.updated_at > expected
     {

@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs::{File, TryLockError};
+use std::fs::{File, Metadata, TryLockError};
 use std::io::{ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::nonpoison::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -26,7 +26,8 @@ use crate::error::{CoreError, Result};
 use crate::groups::{GroupLayout, LastMember, Side, TileGroups, place_outside};
 use crate::i18n::{Locale, TextKey};
 use crate::links::{self, NoteLink};
-use crate::model::{CategoryName, MIN_EDIT_STEP, Note, NoteColor, NoteGeometry, NoteId, NoteKind};
+use crate::model::{CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind};
+use crate::time::later_than;
 
 /// Version written into every metadata sidecar, for future migrations.
 const META_SCHEMA_VERSION: u32 = 1;
@@ -73,8 +74,8 @@ struct NoteMeta {
     title_override: Option<String>,
     #[serde(deserialize_with = "deserialize_leniently")]
     links: Vec<NoteLink>,
-    created_at: Option<DateTime<Utc>>,
-    updated_at: Option<DateTime<Utc>>,
+    created_at: Option<Timestamp>,
+    updated_at: Option<Timestamp>,
     /// [`body_hash`] of the body `updated_at` belongs to. A different body on
     /// disk was written by something other than Floret, which did not update
     /// this file. Absent in sidecars written before the field existed.
@@ -134,7 +135,7 @@ impl NoteMeta {
     /// would let a conditional write overwrite an edit it was meant to
     /// detect. Sync tools restore old file times, hence at least one step
     /// past the stored timestamp.
-    fn content_updated_at(&self, body: &str, file_modified: DateTime<Utc>) -> DateTime<Utc> {
+    fn content_updated_at(&self, body: &str, file_modified: Timestamp) -> Timestamp {
         let Some(stored) = self.updated_at else {
             return file_modified;
         };
@@ -143,7 +144,7 @@ impl NoteMeta {
             .as_ref()
             .is_some_and(|hash| *hash != body_hash(body));
         if edited_outside {
-            file_modified.max(stored + MIN_EDIT_STEP)
+            later_than(stored, file_modified)
         } else {
             stored
         }
@@ -504,7 +505,7 @@ impl FsNoteStore {
     pub fn restore_version<E: From<CoreError>>(
         &self,
         id: NoteId,
-        saved_at: DateTime<Utc>,
+        saved_at: Timestamp,
         check: impl FnOnce(&Note) -> std::result::Result<(), E>,
     ) -> std::result::Result<(Note, bool), E> {
         let _guard = self.write_guard()?;
@@ -945,7 +946,7 @@ impl FsNoteStore {
         };
         // Written after the note: a crash in between leaves a note behind,
         // which by itself prevents a second welcome note.
-        let stamp = format!("{}\n", Utc::now().to_rfc3339());
+        let stamp = format!("{}\n", Timestamp::now());
         write_atomic(&marker, stamp.as_bytes())?;
         Ok(seeded)
     }
@@ -1523,23 +1524,20 @@ impl Drop for DataDirLock {
 
 /// Creation and modification times of a file, for synthesized metadata.
 struct FileTimes {
-    created: DateTime<Utc>,
-    modified: DateTime<Utc>,
+    created: Timestamp,
+    modified: Timestamp,
 }
 
 impl FileTimes {
     fn of(path: &Path) -> Self {
         let metadata = std::fs::metadata(path).ok();
-        let modified = metadata
-            .as_ref()
-            .and_then(|m| m.modified().ok())
-            .map_or_else(Utc::now, DateTime::<Utc>::from);
+        let time = |read: fn(&Metadata) -> std::io::Result<SystemTime>| {
+            let time = read(metadata.as_ref()?).ok()?;
+            Timestamp::try_from(time).ok()
+        };
+        let modified = time(Metadata::modified).unwrap_or_else(Timestamp::now);
         // Not every platform/filesystem records a creation time.
-        let created = metadata
-            .as_ref()
-            .and_then(|m| m.created().ok())
-            .map_or(modified, DateTime::<Utc>::from)
-            .min(modified);
+        let created = time(Metadata::created).unwrap_or(modified).min(modified);
         Self { created, modified }
     }
 }
@@ -1754,7 +1752,7 @@ mod tests {
     use std::assert_matches;
     use std::sync::Arc;
 
-    use chrono::TimeZone as _;
+    use jiff::SignedDuration;
     use tempfile::TempDir;
 
     use super::*;
@@ -1769,6 +1767,10 @@ mod tests {
         let mut note = Note::new(body);
         note.category = category.to_owned();
         note
+    }
+
+    fn time(text: &str) -> Timestamp {
+        text.parse().expect("time")
     }
 
     fn set_mtime(path: &Path, time: SystemTime) {
@@ -1907,7 +1909,7 @@ mod tests {
         assert_eq!(note.body, "# Hand written\n\n- [ ] item", "BOM stripped");
         assert_eq!(note.color, NoteColor::default());
         assert_eq!(note.category, "");
-        assert_eq!(note.updated_at, DateTime::<Utc>::from(mtime));
+        assert_eq!(note.updated_at, Timestamp::try_from(mtime).expect("time"));
         assert!(note.created_at <= note.updated_at);
         assert_eq!(store.list().expect("list"), vec![note]);
     }
@@ -1942,12 +1944,7 @@ mod tests {
         assert_eq!(loaded_foreign.color, NoteColor::Blue);
         assert_eq!(loaded_foreign.category, "", "invalid category dropped");
         assert_eq!(loaded_foreign.geometry, NoteGeometry::default());
-        assert_eq!(
-            loaded_foreign.created_at,
-            Utc.with_ymd_and_hms(2024, 1, 2, 3, 4, 5)
-                .single()
-                .expect("date")
-        );
+        assert_eq!(loaded_foreign.created_at, time("2024-01-02T03:04:05Z"));
         // A self-healed note can always be saved back.
         store.save(&loaded_foreign).expect("save healed note");
     }
@@ -2277,10 +2274,7 @@ mod tests {
     fn an_external_edit_moves_updated_at_forward() {
         let (_dir, store) = store();
         let mut note = Note::new("original");
-        note.updated_at = Utc
-            .with_ymd_and_hms(2024, 1, 2, 3, 4, 5)
-            .single()
-            .expect("date");
+        note.updated_at = time("2024-01-02T03:04:05Z");
         store.save(&note).expect("save");
         assert_eq!(
             store.load(note.id).expect("load").updated_at,
@@ -2294,7 +2288,7 @@ mod tests {
         let mtime = SystemTime::UNIX_EPOCH + Duration::from_hours(500000);
         set_mtime(&path, mtime);
         let edited = store.load(note.id).expect("load");
-        assert_eq!(edited.updated_at, DateTime::<Utc>::from(mtime));
+        assert_eq!(edited.updated_at, Timestamp::try_from(mtime).expect("time"));
         assert_eq!(store.load(note.id).expect("again"), edited, "stable");
 
         // A sync tool that restores an old file time.
@@ -2596,20 +2590,11 @@ mod tests {
         let (_dir, store) = store();
         let mut old_pinned = note_in("milk and honey", "Home");
         old_pinned.pinned = true;
-        old_pinned.updated_at = Utc
-            .with_ymd_and_hms(2020, 1, 1, 0, 0, 0)
-            .single()
-            .expect("date");
+        old_pinned.updated_at = time("2020-01-01T00:00:00Z");
         let mut recent = note_in("Buy MILK", "");
-        recent.updated_at = Utc
-            .with_ymd_and_hms(2025, 1, 1, 0, 0, 0)
-            .single()
-            .expect("date");
+        recent.updated_at = time("2025-01-01T00:00:00Z");
         let mut older = note_in("# Milkshake recipe", "Home");
-        older.updated_at = Utc
-            .with_ymd_and_hms(2023, 1, 1, 0, 0, 0)
-            .single()
-            .expect("date");
+        older.updated_at = time("2023-01-01T00:00:00Z");
         let unrelated = note_in("bread", "Home");
         for note in [&old_pinned, &recent, &older, &unrelated] {
             store.save(note).expect("save");
@@ -3020,7 +3005,7 @@ mod tests {
             .collect()
     }
 
-    fn restore(store: &FsNoteStore, id: NoteId, saved_at: DateTime<Utc>) -> Result<(Note, bool)> {
+    fn restore(store: &FsNoteStore, id: NoteId, saved_at: Timestamp) -> Result<(Note, bool)> {
         store.restore_version::<CoreError>(id, saved_at, |_| Ok(()))
     }
 
@@ -3132,7 +3117,7 @@ mod tests {
             Err::<(), _>(UpdateError::Precondition)
         });
         assert_matches!(refused, Err(UpdateError::Precondition));
-        let unknown = version.saved_at + chrono::TimeDelta::seconds(1);
+        let unknown = version.saved_at + SignedDuration::from_secs(1);
         assert_matches!(
             restore(&store, note.id, unknown),
             Err(CoreError::VersionNotFound { id, .. }) if id == note.id

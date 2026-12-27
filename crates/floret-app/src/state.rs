@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use floret_core::boards::{Board, BoardId, Camera};
 use floret_core::config::{AppConfig, ZoomStep, ui_scale_percent};
 use floret_core::groups::{GroupId, GroupLayout, Side, TileGroup};
@@ -25,6 +24,7 @@ use floret_platform::window_ext::{WindowCapabilities, WindowLayer};
 use gpui_kit::{
     AnyWindowHandle, App, Context, Entity, EventEmitter, Global, SharedString, Task, WindowId,
 };
+use jiff::Timestamp;
 
 use crate::library::{CategoryFilter, NoteLibrary};
 use crate::open_board::HistoryStep;
@@ -1085,7 +1085,7 @@ impl AppState {
     pub fn restore_version(
         &mut self,
         id: NoteId,
-        saved_at: DateTime<Utc>,
+        saved_at: Timestamp,
         cx: &mut Context<Self>,
     ) -> bool {
         let result = self.library.restore_version(id, saved_at);
