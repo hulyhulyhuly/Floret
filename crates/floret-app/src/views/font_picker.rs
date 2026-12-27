@@ -270,7 +270,7 @@ pub(crate) fn update_font(slot: FontSlot, family: Option<String>, cx: &mut App) 
 /// Lists the installed font families on a background thread: the platform
 /// text system can take a noticeable moment to enumerate them.
 pub(crate) fn load_installed_fonts(cx: &App) -> Task<Arc<[String]>> {
-    let text_system = cx.text_system().clone();
+    let text_system = Arc::clone(cx.text_system());
     cx.background_executor()
         .spawn(async move { text_system.all_font_names().into() })
 }

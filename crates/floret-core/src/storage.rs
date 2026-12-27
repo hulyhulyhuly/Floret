@@ -32,22 +32,21 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::nonpoison::RwLock;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize as _, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::error::{CoreError, Result};
-use crate::model::{Note, NoteId};
-
-pub use boards::ImportedBoard;
-pub use fs_store::{
+pub use self::boards::ImportedBoard;
+pub use self::fs_store::{
     FsNoteStore, NoteListing, TileChange, UnreadableNote, WriterHold, is_safe_image_file_name,
     read_bounded,
 };
-pub use history::NoteVersion;
-pub use migrate::migrate_data_dir;
+pub use self::history::NoteVersion;
+pub use self::migrate::migrate_data_dir;
+use crate::error::{CoreError, Result};
+use crate::model::{Note, NoteId};
 
 /// Directory of note bodies, relative to the data directory.
 pub const NOTES_DIR_NAME: &str = "notes";
@@ -198,46 +197,35 @@ pub struct InMemoryNoteStore {
 
 impl NoteStore for InMemoryNoteStore {
     fn list(&self) -> Result<Vec<Note>> {
-        Ok(read_lock(&self.notes).values().cloned().collect())
+        Ok(self.notes.read().values().cloned().collect())
     }
 
     fn load(&self, id: NoteId) -> Result<Note> {
-        read_lock(&self.notes)
+        self.notes
+            .read()
             .get(&id)
             .cloned()
             .ok_or(CoreError::NoteNotFound(id))
     }
 
     fn save(&self, note: &Note) -> Result<()> {
-        write_lock(&self.notes).insert(note.id, note.clone());
+        self.notes.write().insert(note.id, note.clone());
         Ok(())
     }
 
     fn delete(&self, id: NoteId, _mode: DeleteMode) -> Result<()> {
-        write_lock(&self.notes)
+        self.notes
+            .write()
             .remove(&id)
             .map(drop)
             .ok_or(CoreError::NoteNotFound(id))
     }
 }
 
-// A poisoned lock only means another thread panicked mid-operation; every
-// operation guarded by these locks leaves the protected state consistent (or
-// is itself crash-safe on disk), so recovering the guard is sound.
-pub(crate) fn read_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
-    lock.read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-pub(crate) fn write_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
-    lock.write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// `bytes` without the UTF-8 byte-order mark some editors add, which a JSON
 /// parser rejects.
 pub(crate) fn strip_bom(bytes: &[u8]) -> &[u8] {
-    bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes)
+    bytes.trim_prefix("\u{feff}".as_bytes())
 }
 
 /// Reads the items of a list one by one, so that one that makes no sense, written by
@@ -417,6 +405,8 @@ pub(crate) fn is_temp_file_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use serde_json::json;
 
     use super::*;
@@ -469,14 +459,11 @@ mod tests {
         store
             .delete(note.id, DeleteMode::Permanent)
             .expect("delete");
-        assert!(matches!(
-            store.load(note.id),
-            Err(CoreError::NoteNotFound(id)) if id == note.id
-        ));
-        assert!(matches!(
+        assert_matches!(store.load(note.id), Err(CoreError::NoteNotFound(id)) if id == note.id);
+        assert_matches!(
             store.delete(note.id, DeleteMode::Permanent),
             Err(CoreError::NoteNotFound(_))
-        ));
+        );
     }
 
     #[test]

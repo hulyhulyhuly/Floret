@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -32,7 +33,7 @@ use crate::text::{AppText, format_template};
 /// While the user edits a note, how often its text is kept as a version.
 /// Frequent enough to get a thought back, rare enough that the versions reach
 /// back weeks rather than minutes.
-const HISTORY_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const HISTORY_INTERVAL: Duration = Duration::from_mins(10);
 
 /// What happens to a note or a board that the user deletes. Tests must not fill the trash
 /// of whoever runs them.
@@ -540,8 +541,8 @@ impl AppState {
     }
 
     /// The store, shareable with background work (it locks internally).
-    pub fn shared_store(&self) -> std::sync::Arc<FsNoteStore> {
-        self.library.store().clone()
+    pub fn shared_store(&self) -> Arc<FsNoteStore> {
+        Arc::clone(self.library.store())
     }
 
     /// Every note in sidebar order.
@@ -749,8 +750,7 @@ impl AppState {
         let untitled = self.locale.tr(TextKey::Untitled);
         let title = self
             .note(id)
-            .map(|note| note.display_title(untitled))
-            .unwrap_or_default();
+            .map_or_default(|note| note.display_title(untitled));
         let message = self.text_fmt(AppText::UnsavedTextKept, &[("title", &title)]);
         self.toast(message, true, cx);
         self.schedule_pending_save(cx);
@@ -1327,7 +1327,7 @@ impl AppState {
         self.notes_changed(cx);
         self.set_search_query("", cx);
         self.set_active_note(Some(note.id), cx);
-        let title = note.display_title(self.locale.tr(floret_core::i18n::TextKey::Untitled));
+        let title = note.display_title(self.locale.tr(TextKey::Untitled));
         let message = self.text_fmt(AppText::ImportedNote, &[("title", &title)]);
         self.toast(message, false, cx);
         Some(note.id)
@@ -2065,7 +2065,7 @@ mod tests {
         let app = TestApp::start(&["note"], cx);
         let toasts = Rc::new(RefCell::new(Vec::new()));
         let _subscription = cx.update(|cx| {
-            let toasts = toasts.clone();
+            let toasts = Rc::clone(&toasts);
             cx.subscribe(&app.state, move |_, event: &AppEvent, _| {
                 if let AppEvent::Toast { message, .. } = event {
                     toasts.borrow_mut().push(message.to_string());
@@ -2135,11 +2135,12 @@ mod tests {
 
     #[test]
     fn windows_follow_the_tiles_that_belong_into_them() {
+        type Windows<'a> = &'a [(NoteId, u64)];
+
         let notes: [NoteId; 4] = std::array::from_fn(|_| NoteId::new());
         let [a, b, c, d] = notes;
         // The windows until now, the notes that belong together, those that stay where
         // they are, and what is to become of the windows.
-        type Windows<'a> = &'a [(NoteId, u64)];
         let plan = |shown: Windows, groups: &[&[NoteId]], staying: &[NoteId]| {
             let shown: HashMap<_, _> = shown
                 .iter()

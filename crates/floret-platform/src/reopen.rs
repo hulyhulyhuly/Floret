@@ -15,13 +15,9 @@ use crate::Result;
 ///
 /// Must be called on the main thread after the app event loop has started.
 pub fn report_every_reopen() -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::report_every_reopen()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(())
+    cfg_select! {
+        target_os = "macos" => macos::report_every_reopen(),
+        _ => Ok(()),
     }
 }
 
@@ -116,11 +112,12 @@ mod tests {
     fn a_visible_window_no_longer_hides_the_request() {
         let mut builder =
             ClassBuilder::new(c"FloretTestAppDelegate", NSObject::class()).expect("a new class");
+        let method: extern "C-unwind" fn(_, _, _, _) -> _ = delegate_reopen;
         // SAFETY: the function has the signature of the selector.
         unsafe {
             builder.add_method(
                 sel!(applicationShouldHandleReopen:hasVisibleWindows:),
-                delegate_reopen as extern "C-unwind" fn(_, _, _, _) -> _,
+                method,
             );
         }
         let class = builder.register();

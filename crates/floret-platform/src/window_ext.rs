@@ -17,8 +17,6 @@
 use raw_window_handle::HasWindowHandle;
 pub use raw_window_handle::RawWindowHandle;
 
-#[cfg(target_os = "linux")]
-use crate::PlatformError;
 use crate::Result;
 
 /// Stacking layer of a note window.
@@ -56,27 +54,14 @@ impl WindowCapabilities {
     /// (Wayland without layer-shell); X11 sessions may support more, which a
     /// runtime probe can report later.
     pub const fn current() -> Self {
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
-        {
-            Self {
-                always_on_top: true,
-                desktop_layer: true,
-                skip_taskbar: true,
-                click_through: true,
-                window_at: true,
-                placement: true,
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            Self {
-                always_on_top: false,
-                desktop_layer: false,
-                skip_taskbar: false,
-                click_through: false,
-                window_at: false,
-                placement: false,
-            }
+        let supported = !cfg!(target_os = "linux");
+        Self {
+            always_on_top: supported,
+            desktop_layer: supported,
+            skip_taskbar: supported,
+            click_through: supported,
+            window_at: supported,
+            placement: supported,
         }
     }
 
@@ -148,32 +133,33 @@ pub unsafe fn apply_hints_to_raw_handle(
     handle: RawWindowHandle,
     hints: &WindowHints,
 ) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        win32::apply(handle, hints)
-    }
-    #[cfg(target_os = "macos")]
-    {
+    cfg_select! {
+        target_os = "windows" => win32::apply(handle, hints),
         // SAFETY: forwarded from this function's own contract.
-        unsafe { appkit::apply(handle, hints) }
+        target_os = "macos" => unsafe { appkit::apply(handle, hints) },
+        target_os = "linux" => {
+            // Nothing is applied, so the handle is never inspected.
+            let _ = handle;
+            refuse_hints(hints)
+        }
     }
-    #[cfg(target_os = "linux")]
-    {
-        // Nothing is applied, so the handle is never inspected.
-        let _ = handle;
-        if hints.click_through {
-            return Err(PlatformError::unsupported("click-through windows"));
-        }
-        if hints.skip_taskbar {
-            return Err(PlatformError::unsupported(
-                "hiding windows from the taskbar",
-            ));
-        }
-        match hints.layer {
-            WindowLayer::Normal => Ok(()),
-            WindowLayer::AlwaysOnTop => Err(PlatformError::unsupported("always-on-top layer")),
-            WindowLayer::Desktop => Err(PlatformError::unsupported("desktop layer")),
-        }
+}
+
+/// Fails if `hints` ask for anything: Wayland leaves none of it to a program.
+#[cfg(target_os = "linux")]
+fn refuse_hints(hints: &WindowHints) -> Result<()> {
+    if hints.click_through {
+        return Err(crate::PlatformError::unsupported("click-through windows"));
+    }
+    if hints.skip_taskbar {
+        return Err(crate::PlatformError::unsupported(
+            "hiding windows from the taskbar",
+        ));
+    }
+    match hints.layer {
+        WindowLayer::Normal => Ok(()),
+        WindowLayer::AlwaysOnTop => Err(crate::PlatformError::unsupported("always-on-top layer")),
+        WindowLayer::Desktop => Err(crate::PlatformError::unsupported("desktop layer")),
     }
 }
 
@@ -201,23 +187,20 @@ pub unsafe fn window_at(
     scale_factor: f32,
     windows: &[RawWindowHandle],
 ) -> Result<Option<usize>> {
-    #[cfg(target_os = "windows")]
-    {
-        win32::window_at(source, position, scale_factor, windows)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // Points on macOS are logical pixels already.
-        let _ = scale_factor;
-        // SAFETY: forwarded from this function's own contract.
-        unsafe { appkit::window_at(source, position, windows) }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = (source, position, scale_factor, windows);
-        Err(PlatformError::unsupported(
-            "looking up the window under the pointer",
-        ))
+    cfg_select! {
+        target_os = "windows" => win32::window_at(source, position, scale_factor, windows),
+        target_os = "macos" => {
+            // Points on macOS are logical pixels already.
+            let _ = scale_factor;
+            // SAFETY: forwarded from this function's own contract.
+            unsafe { appkit::window_at(source, position, windows) }
+        }
+        target_os = "linux" => {
+            let _ = (source, position, scale_factor, windows);
+            Err(crate::PlatformError::unsupported(
+                "looking up the window under the pointer",
+            ))
+        }
     }
 }
 
@@ -236,19 +219,11 @@ pub(crate) mod win32 {
         WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
         WS_EX_TRANSPARENT, WindowFromPoint,
     };
-    #[cfg(any(
-        target_arch = "aarch64",
-        target_arch = "arm64ec",
-        target_arch = "x86_64"
-    ))]
+    #[cfg(target_pointer_width = "64")]
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW as get_window_long, SetWindowLongPtrW as set_window_long,
     };
-    #[cfg(not(any(
-        target_arch = "aarch64",
-        target_arch = "arm64ec",
-        target_arch = "x86_64"
-    )))]
+    #[cfg(target_pointer_width = "32")]
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetWindowLongW as get_window_long, SetWindowLongW as set_window_long,
     };
@@ -276,7 +251,7 @@ pub(crate) mod win32 {
             y: (y * scale_factor).round() as i32,
         };
         // SAFETY: plain call on a window handle; `point` outlives it.
-        if unsafe { ClientToScreen(hwnd(source)?, &mut point) } == 0 {
+        if unsafe { ClientToScreen(hwnd(source)?, &raw mut point) } == 0 {
             return Err(io::Error::last_os_error().into());
         }
         // SAFETY: read-only queries; both return null if there is no window.
@@ -441,7 +416,7 @@ pub(crate) mod win32 {
         // SAFETY: as in `read_ex_style`.
         unsafe { SetLastError(0) };
         // SAFETY: GWL_EXSTYLE takes a plain integer, no pointer.
-        let previous = unsafe { set_window_long(hwnd, GWL_EXSTYLE, style as _) };
+        let previous = unsafe { set_window_long(hwnd, GWL_EXSTYLE, style.cast_signed() as isize) };
         if previous == 0 {
             let err = io::Error::last_os_error();
             if err.raw_os_error() != Some(0) {
@@ -571,6 +546,8 @@ pub(crate) mod appkit {
 
     #[cfg(test)]
     mod tests {
+        use std::assert_matches;
+
         use super::*;
 
         #[test]
@@ -585,13 +562,15 @@ pub(crate) mod appkit {
             let handle = RawWindowHandle::AppKit(raw_window_handle::AppKitWindowHandle::new(view));
             // SAFETY: rejected before `ns_view` is read (asserted below).
             let result = unsafe { apply(handle, &WindowHints::default()) };
-            assert!(matches!(result, Err(PlatformError::InvalidWindowHandle(_))));
+            assert_matches!(result, Err(PlatformError::InvalidWindowHandle(_)));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -647,19 +626,10 @@ mod tests {
         let found = unsafe { window_at(foreign, (0., 0.), 1., &[foreign]) };
         if cfg!(target_os = "linux") {
             result.expect("Linux accepts default hints for any handle");
-            assert!(matches!(
-                found,
-                Err(crate::PlatformError::Unsupported { .. })
-            ));
+            assert_matches!(found, Err(crate::PlatformError::Unsupported { .. }));
         } else {
-            assert!(matches!(
-                result,
-                Err(crate::PlatformError::InvalidWindowHandle(_))
-            ));
-            assert!(matches!(
-                found,
-                Err(crate::PlatformError::InvalidWindowHandle(_))
-            ));
+            assert_matches!(result, Err(crate::PlatformError::InvalidWindowHandle(_)));
+            assert_matches!(found, Err(crate::PlatformError::InvalidWindowHandle(_)));
         }
         assert_eq!(
             WindowCapabilities::current().window_at,
@@ -691,8 +661,9 @@ mod tests {
         ] {
             // SAFETY: the Linux path never dereferences the handle.
             let result = unsafe { apply_hints_to_raw_handle(handle, &hints) };
-            assert!(
-                matches!(result, Err(crate::PlatformError::Unsupported { .. })),
+            assert_matches!(
+                result,
+                Err(crate::PlatformError::Unsupported { .. }),
                 "{hints:?}"
             );
             assert!(!WindowCapabilities::current().supports(&hints));
@@ -703,7 +674,7 @@ mod tests {
     mod win32 {
         use std::num::NonZeroIsize;
         use std::ptr;
-        use std::sync::{Mutex, MutexGuard, PoisonError};
+        use std::sync::nonpoison::{Mutex, MutexGuard};
 
         use raw_window_handle::{HandleError, Win32WindowHandle, WindowHandle};
         use windows_sys::Win32::Foundation::HWND;
@@ -721,12 +692,14 @@ mod tests {
         static WINDOW_TESTS: Mutex<()> = Mutex::new(());
 
         /// A hidden, never-shown popup owned by the test thread.
-        struct TestWindow(HWND, #[allow(dead_code)] MutexGuard<'static, ()>);
+        struct TestWindow(
+            HWND,
+            #[expect(dead_code, reason = "held until the window is gone")] MutexGuard<'static, ()>,
+        );
 
         impl TestWindow {
             fn new() -> Self {
-                // A test that failed while holding the lock must not fail the rest.
-                let turn = WINDOW_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+                let turn = WINDOW_TESTS.lock();
                 let class = to_wide("STATIC");
                 // SAFETY: the system "STATIC" class needs no registration or
                 // instance handle; every other argument is a plain value.
@@ -868,7 +841,7 @@ mod tests {
         fn hints_apply_through_a_raw_handle_taken_earlier() {
             let window = TestWindow::new();
             let handle = raw_handle(&window).expect("handle");
-            assert!(matches!(handle, RawWindowHandle::Win32(_)));
+            assert_matches!(handle, RawWindowHandle::Win32(_));
             let hints = WindowHints {
                 layer: WindowLayer::AlwaysOnTop,
                 skip_taskbar: true,

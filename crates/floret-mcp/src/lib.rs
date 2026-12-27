@@ -15,12 +15,16 @@
 //! use floret_mcp::{ChangeEvent, McpService, ServiceOptions, run_process_stdio};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let service = McpService::open(&ServiceOptions::default())?
-//!     .with_notifier(|_event: &ChangeEvent| false);
+//! let service =
+//!     McpService::open(&ServiceOptions::default())?.with_notifier(|_event: &ChangeEvent| false);
 //! run_process_stdio(&service)?;
 //! # Ok(())
 //! # }
 //! ```
+
+// Locks without poisoning.
+#![feature(sync_nonpoison, nonpoison_rwlock)]
+#![cfg_attr(test, feature(nonpoison_mutex))]
 
 pub mod backend;
 pub mod error;
@@ -31,6 +35,6 @@ pub mod resources;
 pub mod server;
 pub mod tools;
 
-pub use backend::{ChangeEvent, McpService, NoopNotifier, NoteNotifier, ServiceOptions};
-pub use error::{ErrorKind, ServiceError, ServiceResult};
-pub use server::{Server, run_process_stdio, run_stdio};
+pub use self::backend::{ChangeEvent, McpService, NoopNotifier, NoteNotifier, ServiceOptions};
+pub use self::error::{ErrorKind, ServiceError, ServiceResult};
+pub use self::server::{Server, run_process_stdio, run_stdio};

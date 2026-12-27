@@ -536,7 +536,7 @@ impl NoteEditorPane {
                     }
                     return true;
                 }
-                _ => {}
+                ClipboardEntry::String(_) => {}
             }
         }
         false
@@ -794,29 +794,18 @@ fn tab_size_of(size: u8) -> TabSize {
 /// The smallest single edit turning `old` into `new`: the byte range of
 /// `old` to replace and its replacement. Both ends stay on char boundaries.
 fn minimal_edit(old: &str, new: &str) -> (Range<usize>, String) {
-    let mut prefix = old
-        .bytes()
-        .zip(new.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) {
-        prefix -= 1;
-    }
-    let max_suffix = old.len().min(new.len()) - prefix;
-    let mut suffix = old
-        .bytes()
-        .rev()
-        .zip(new.bytes().rev())
-        .take(max_suffix)
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
-        suffix -= 1;
-    }
-    (
-        prefix..old.len() - suffix,
-        new[prefix..new.len() - suffix].to_owned(),
-    )
+    // Up to where bytes are the same, characters are as well. So a boundary found in one of
+    // the texts is one in the other, too.
+    let same = |(a, b): &(u8, u8)| a == b;
+    let prefix = old.bytes().zip(new.bytes()).take_while(same).count();
+    let (kept, old) = old.split_at(old.floor_char_boundary(prefix));
+    let new = &new[kept.len()..];
+
+    let suffix = old.bytes().rev().zip(new.bytes().rev());
+    let suffix = suffix.take_while(same).count();
+    let end = old.ceil_char_boundary(old.len() - suffix);
+    let new_end = new.len() - (old.len() - end);
+    (kept.len()..kept.len() + end, new[..new_end].to_owned())
 }
 
 /// Where `selection` ends up after `replaced` became `new_len` bytes long:

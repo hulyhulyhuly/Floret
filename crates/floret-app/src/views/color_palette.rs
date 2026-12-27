@@ -171,7 +171,7 @@ impl Swatches {
     /// The place of one color. With its ring it has the same size everywhere in
     /// a palette.
     fn frame(&self, id: impl Into<ElementId>, choice: Choice, hint: SharedString) -> Stateful<Div> {
-        let on_choice = self.on_choice.clone();
+        let on_choice = Rc::clone(&self.on_choice);
         div()
             .id(id)
             .flex_none()

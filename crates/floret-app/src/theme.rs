@@ -18,8 +18,8 @@ use floret_core::config::{AppConfig, ColorTheme, ThemePreference, sanitize_ui_sc
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode, TypographyTokens};
 use gpui_kit::{App, Global, Hsla, Pixels, Rems, SharedString, WindowAppearance, px, rems};
 
-pub use color_theme::add_fonts;
-pub use paper::{NotePalette, color_code, note_palette, note_palette_for, stationery};
+pub use self::color_theme::add_fonts;
+pub use self::paper::{NotePalette, color_code, note_palette, note_palette_for, stationery};
 
 /// Embedded brand app-icon path (full rounded-square tile) for the active theme.
 pub fn brand_icon_path(is_dark: bool) -> &'static str {

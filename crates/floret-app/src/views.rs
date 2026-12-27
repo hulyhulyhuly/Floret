@@ -144,6 +144,12 @@ pub(crate) fn update_view_in<V: Render + 'static>(
         .ok();
 }
 
+/// The place that is `step` places after `at` in a list of `len`. The first one follows
+/// the last.
+fn step_around(at: usize, step: isize, len: usize) -> usize {
+    (at + len).saturating_add_signed(step % len.cast_signed()) % len
+}
+
 /// Options for a window with Floret's custom title bar, centered on the
 /// primary display.
 ///
@@ -292,6 +298,14 @@ fn fit_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_in_a_list_go_around() {
+        assert_eq!([0, 1, 2].map(|at| step_around(at, 1, 3)), [1, 2, 0]);
+        assert_eq!([0, 1, 2].map(|at| step_around(at, -1, 3)), [2, 0, 1]);
+        assert_eq!([-7, 7].map(|step| step_around(0, step, 3)), [2, 1]);
+        assert_eq!([-1, 1].map(|step| step_around(0, step, 1)), [0, 0]);
+    }
 
     #[test]
     fn windows_keep_their_size_at_100_percent() {

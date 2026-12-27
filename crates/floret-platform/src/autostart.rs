@@ -33,17 +33,10 @@ pub enum AutostartMechanism {
 
 impl AutostartMechanism {
     pub const fn current() -> Self {
-        #[cfg(target_os = "windows")]
-        {
-            Self::WindowsRunKey
-        }
-        #[cfg(target_os = "macos")]
-        {
-            Self::MacLaunchAgent
-        }
-        #[cfg(target_os = "linux")]
-        {
-            Self::XdgAutostart
+        cfg_select! {
+            target_os = "windows" => Self::WindowsRunKey,
+            target_os = "macos" => Self::MacLaunchAgent,
+            target_os = "linux" => Self::XdgAutostart,
         }
     }
 }
@@ -580,12 +573,12 @@ fn write_atomically(path: &Path, contents: &[u8]) -> Result<()> {
         .to_string_lossy();
     let temp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
 
-    let result = (|| -> std::io::Result<()> {
+    let result = try {
         let mut file = std::fs::File::create(&temp)?;
         file.write_all(contents)?;
         file.sync_all()?;
-        std::fs::rename(&temp, path)
-    })();
+        std::fs::rename(&temp, path)?;
+    };
     if result.is_err() {
         // Best effort: the original error is what matters to the caller.
         let _ = std::fs::remove_file(&temp);
@@ -732,6 +725,8 @@ mod windows_run_key {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     fn entry(executable: PathBuf, args: &[&str]) -> AutostartEntry {
@@ -800,11 +795,9 @@ mod tests {
             "nul\0",
             too_long.as_str(),
         ] {
-            assert!(
-                matches!(
-                    validate_app_id(invalid),
-                    Err(PlatformError::InvalidArgument { .. })
-                ),
+            assert_matches!(
+                validate_app_id(invalid),
+                Err(PlatformError::InvalidArgument { .. }),
                 "{invalid:?} should be rejected"
             );
         }
@@ -813,13 +806,13 @@ mod tests {
     #[test]
     fn entries_require_absolute_executables() {
         let relative = entry(PathBuf::from("floret"), &[]);
-        assert!(matches!(
+        assert_matches!(
             validate_entry(&relative),
             Err(PlatformError::InvalidArgument {
                 what: "executable path",
                 ..
             })
-        ));
+        );
         validate_entry(&entry(absolute_exe(), &[])).expect("absolute path accepted");
     }
 
@@ -845,13 +838,13 @@ mod tests {
             backend.refresh(&translocated),
             backend.set_enabled(&translocated, true),
         ] {
-            assert!(matches!(
+            assert_matches!(
                 result,
                 Err(PlatformError::InvalidArgument {
                     what: "executable path",
                     ..
                 })
-            ));
+            );
         }
         assert_eq!(std::fs::read_to_string(&path).expect("read"), before);
         backend
@@ -1010,10 +1003,10 @@ mod tests {
         // Counted in UTF-16 units: each of these is two.
         validate_windows_run_command(&"\u{1F33C}".repeat(130)).expect("at the limit");
         for long in ["a".repeat(261), "\u{1F33C}".repeat(131)] {
-            assert!(matches!(
+            assert_matches!(
                 validate_windows_run_command(&long),
                 Err(PlatformError::InvalidArgument { .. })
-            ));
+            );
         }
     }
 
@@ -1149,7 +1142,7 @@ mod tests {
         let mut evil = entry(absolute_exe(), &[]);
         evil.app_id = "../escape".to_owned();
         assert!(backend.set_enabled(&evil, true).is_err());
-        assert!(backend.is_enabled(&evil).is_err());
+        backend.is_enabled(&evil).unwrap_err();
         assert!(
             !temp
                 .path()
@@ -1178,11 +1171,11 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     mod registry {
-        use super::*;
         use windows_sys::Win32::System::Registry::{
             HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_BINARY, RegSetKeyValueW,
         };
 
+        use super::*;
         use crate::registry::{RegKey, ScratchKey};
         use crate::win32::to_wide;
 
@@ -1336,7 +1329,7 @@ mod tests {
             bad.executable = PathBuf::from(r"C:\floret.exe");
             bad.app_id = r"..\Run".to_owned();
             assert!(autostart.set_enabled(&bad, true).is_err());
-            assert!(autostart.is_enabled(&bad).is_err());
+            autostart.is_enabled(&bad).unwrap_err();
             assert!(
                 RegKey::open(&scratch.0, KEY_QUERY_VALUE)
                     .expect("open")

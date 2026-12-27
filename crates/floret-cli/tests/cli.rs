@@ -3,6 +3,8 @@
 //! concurrency, tasks, categories, tiles, and live IPC delivery to a test
 //! primary instance.
 
+#![expect(clippy::expect_used, reason = "a failed test panics")]
+
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
@@ -717,7 +719,7 @@ fn links_can_be_added_listed_and_removed() {
     };
     assert_eq!(found("has:links").len(), 2);
     assert_eq!(found(&format!("links:{idea}")), [json!(plan)]);
-    assert_eq!(found("-has:links"), [] as [Value; 0]);
+    assert!(found("-has:links").is_empty());
 
     link(&["add", &idea, &plan]);
     run_json(&["note", "delete", &plan, "--permanent"]);
@@ -1118,7 +1120,7 @@ fn mcp_subcommand_forwards_live_ipc_and_reports_app_not_running() {
         &["--data-dir", data_str, "--instance-key", &key, "mcp"],
         Some(&create_req),
     );
-    let created: Value = json_stdout(&created_out);
+    let created = json_stdout(&created_out);
     let created: Value = serde_json::from_str(
         created["result"]["content"][0]["text"]
             .as_str()
@@ -1190,7 +1192,7 @@ fn mcp_subcommand_forwards_live_ipc_and_reports_app_not_running() {
     );
     let muted = json_stdout(&muted_out);
     assert_eq!(muted["result"]["isError"], true);
-    assert!(rx.try_recv().is_err());
+    rx.try_recv().unwrap_err();
 }
 
 /// Starts `floret-cli mcp` with a piped stderr and `RUST_LOG` set to `filter`.

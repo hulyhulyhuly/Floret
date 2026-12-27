@@ -25,8 +25,10 @@ contributors. For using Floret, see the [README](../README.md).
 ```text
 floret/
 ├── Cargo.toml              workspace, shared dependency versions, lints, profiles
-├── rust-toolchain.toml     stable + rustfmt + clippy
-├── .cargo/config.toml      the alias `cargo xtask`
+├── rust-toolchain.toml     the nightly version of Rust that everything is built with
+├── clippy.toml, rustfmt.toml
+├── .cargo/config.toml      the alias `cargo xtask`, and how old a new dependency has to be
+├── .claude/rules/          how Rust is written here, for Claude Code (and for people)
 ├── crates/
 │   ├── floret-core/        lib: domain model, storage, config, i18n, search, Markdown helpers
 │   ├── floret-platform/    lib: tray, hotkeys, autostart, single instance, file watcher, window hints, PATH, AI tools
@@ -816,12 +818,18 @@ A sketch of the change:
 No test opens a visible window or a tray icon, or talks to the user's session
 bus, so the suite needs no display (the Linux tray-host tests start a private
 `dbus-daemon` and skip without one). [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs
-`cargo fmt --check` once, then on Windows, macOS and Linux it runs
-`cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace` and a release build of `floret` and `floret-cli`, all
-with `--locked`. A separate Ubuntu job runs
-`cargo check --workspace --all-targets --locked` on Rust 1.100, the
-`rust-version` declared in the root `Cargo.toml`.
+`cargo fmt --check` once, then on each system it runs
+`cargo clippy --workspace --all-targets`, `cargo test --workspace` and a release build of
+`floret` and `floret-cli`, all with `--locked`. Every warning fails it
+(`CARGO_BUILD_WARNINGS=deny`). Pull requests are checked on Windows and Linux, `main` and
+releases on macOS, too; for a pull request that is done [on a Mac](#checking-on-a-mac).
+
+Everyone, CI and the releases use the same compiler: the nightly that
+`rust-toolchain.toml` names by its date. Dependabot proposes a newer one every week, and
+CI tells whether Floret still builds and passes with it. There is no oldest version of
+Rust that has to work. The lints are in the root `Cargo.toml`, their settings in
+`clippy.toml`, and what no tool can check is in
+[`.claude/rules/rust-modern.md`](../.claude/rules/rust-modern.md).
 
 A commit or pull request that changes only `docs/` or Markdown files does not
 start CI. Remove that exception if the build ever embeds such a file.
@@ -834,6 +842,19 @@ secrets, and no check needs more.
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) calls the same
 workflow for a tagged version, then builds, tests, signs and publishes the
 packages. [RELEASING.md](RELEASING.md) describes how to make a release.
+
+### Checking on a Mac
+
+GitHub often has no Mac with Apple silicon free for an hour or more. So that nobody waits
+for one, pull requests are checked on a Mac of our own:
+
+```sh
+.github/scripts/check-on-mac.sh feat/board    # a branch or a commit on GitHub
+```
+
+The script does there what CI does on the other systems, in a folder and with a Rust of
+its own. The first run takes about ten minutes. This is no self-hosted runner: only a
+person, or an agent that a person has asked, starts it, and only for commits they trust.
 
 ### Linux build dependencies
 

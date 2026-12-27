@@ -199,7 +199,7 @@ impl TileGroup {
         self.members.remove(index);
         self.collapsed_members.retain(|member| *member != note);
         if self.active_member == Some(note) {
-            let next = self.members.get(index).or(self.members.last());
+            let next = self.members.get(index).or_else(|| self.members.last());
             self.active_member = next.copied();
         }
     }
@@ -399,6 +399,8 @@ impl TileGroups {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     fn tile(width: f32, height: f32) -> Note {
@@ -555,7 +557,7 @@ mod tests {
         let before = groups.clone();
         for guests in [&[][..], &[&a], &[&b, &b], &many] {
             let joined = groups.join(&a, guests, Some(GroupLayout::Tabs), Side::After);
-            assert!(matches!(joined, Err(CoreError::InvalidGroup(_))));
+            assert_matches!(joined, Err(CoreError::InvalidGroup(_)));
             assert_eq!(groups, before);
         }
     }

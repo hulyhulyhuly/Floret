@@ -14,8 +14,6 @@ use std::time::Duration;
 
 use floret_core::config::HotkeyConfig;
 use floret_core::i18n::{Locale, TextKey};
-use floret_platform::PlatformError;
-use floret_platform::app_icon;
 use floret_platform::autostart::{Autostart as _, AutostartEntry, NativeAutostart};
 use floret_platform::hotkey::{HotkeyAction, HotkeyActionMap, HotkeyRegistry, poll_hotkey_events};
 use floret_platform::reopen::report_every_reopen;
@@ -25,6 +23,7 @@ use floret_platform::tray::{
     host_available, poll_menu_commands, poll_tray_clicks, surface_is_dark,
 };
 use floret_platform::watcher::DataDirWatcher;
+use floret_platform::{PlatformError, app_icon};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, BorrowAppContext as _, Global, WindowAppearance};
 
@@ -118,10 +117,7 @@ pub fn install(
     let hotkeys = HotkeyRegistry::new()
         .inspect_err(|error| tracing::warn!(%error, "global shortcuts are unavailable"))
         .ok();
-    let hotkey_map = hotkeys
-        .as_ref()
-        .map(HotkeyRegistry::action_map)
-        .unwrap_or_default();
+    let hotkey_map = hotkeys.as_ref().map_or_default(HotkeyRegistry::action_map);
     if let Err(error) = report_every_reopen() {
         tracing::warn!(%error, "opening the app again only works while no tile is open");
     }

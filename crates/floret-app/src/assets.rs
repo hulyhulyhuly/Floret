@@ -9,9 +9,8 @@
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
-use gpui_kit::{AssetSource, SharedString};
-
 pub use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::{AssetSource, SharedString};
 
 gpui_kit::assets::icon_assets!(
     FloretIcons,

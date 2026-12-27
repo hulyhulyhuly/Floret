@@ -31,23 +31,13 @@ const MIN_FAR_TITLE_SIZE: f32 = 10.5;
 const CORNER_RADIUS: f32 = 8.;
 
 /// The note of a card, ready to be drawn. It is only read again if it has changed.
+#[derive(Default)]
 pub(super) struct CardText {
-    updated_at: DateTime<Utc>,
+    updated_at: DateTime<Utc> = DateTime::<Utc>::MIN_UTC,
     title: SharedString,
     progress: TaskProgress,
     /// Only once it has been shown. With little zoom there are many cards without it.
     text: Option<(NoteText, Entity<TextViewState>)>,
-}
-
-impl Default for CardText {
-    fn default() -> Self {
-        Self {
-            updated_at: DateTime::<Utc>::MIN_UTC,
-            title: SharedString::default(),
-            progress: TaskProgress::default(),
-            text: None,
-        }
-    }
 }
 
 impl CardText {

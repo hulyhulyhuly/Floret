@@ -153,6 +153,10 @@ fn dispatch(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::empty_structs_with_brackets,
+    reason = "serde reads one without braces from `null`"
+)]
 struct EmptyArgs {}
 
 #[derive(Debug, Deserialize)]
@@ -810,10 +814,8 @@ mod tests {
         let (_home, rw) = test_service(false);
         let (_home_ro, ro) = test_service(true);
 
-        let rw_names: Vec<&str> = list(&rw).tools.into_iter().map(|t| t.name).collect();
+        assert_eq!(list(&rw).tools.len(), 18);
         let ro_names: Vec<&str> = list(&ro).tools.into_iter().map(|t| t.name).collect();
-
-        assert_eq!(rw_names.len(), 18);
         assert_eq!(
             ro_names,
             vec![

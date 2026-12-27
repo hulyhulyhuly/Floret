@@ -1,7 +1,7 @@
 //! Small helpers shared by the Win32 code paths.
 
 use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::OsStrExt as _;
 
 /// Encodes `text` as a NUL-terminated UTF-16 string for `PCWSTR` parameters.
 ///

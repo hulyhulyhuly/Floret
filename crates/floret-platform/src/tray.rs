@@ -221,11 +221,11 @@ const fn rgb(hex: u32) -> Rgb {
     ]
 }
 
-const GOLD_TIP: Rgb = rgb(0xFFC83D);
-const AMBER_HEART: Rgb = rgb(0xF0961C);
-const AMBER_RIM: Rgb = rgb(0xC46A0A);
-const HONEY_CORE: Rgb = rgb(0xFFF3C4);
-const HONEY_EDGE: Rgb = rgb(0xB8661C);
+const GOLD_TIP: Rgb = rgb(0xffc83d);
+const AMBER_HEART: Rgb = rgb(0xf0961c);
+const AMBER_RIM: Rgb = rgb(0xc46a0a);
+const HONEY_CORE: Rgb = rgb(0xfff3c4);
+const HONEY_EDGE: Rgb = rgb(0xb8661c);
 
 fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let t = t.clamp(0.0, 1.0);
@@ -299,13 +299,9 @@ fn blossom_color(x: f32, y: f32) -> Option<Rgb> {
 /// gives up after 200 ms, and no answer counts as no host: a window too many
 /// is better than an unreachable process.
 pub fn host_available() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        sni_host::available()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        true
+    cfg_select! {
+        target_os = "linux" => sni_host::available(),
+        _ => true,
     }
 }
 
@@ -321,20 +317,15 @@ pub fn host_available() -> bool {
 /// - Linux: GNOME's top bar is dark in both appearances; other desktops
 ///   follow the system appearance.
 pub fn surface_is_dark(system_is_dark: bool) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        windows_surface::is_dark(windows_surface::PERSONALIZE_KEY, system_is_dark)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        system_is_dark
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux_surface_is_dark(
-            std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
-            system_is_dark,
-        )
+    cfg_select! {
+        target_os = "windows" => {
+            windows_surface::is_dark(windows_surface::PERSONALIZE_KEY, system_is_dark)
+        }
+        target_os = "macos" => system_is_dark,
+        target_os = "linux" => {
+            let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+            linux_surface_is_dark(desktop.as_deref(), system_is_dark)
+        }
     }
 }
 
@@ -379,7 +370,7 @@ mod windows_surface {
                 RRF_RT_REG_DWORD,
                 ptr::null_mut(),
                 (&raw mut value).cast(),
-                &mut size,
+                &raw mut size,
             )
         };
         if status == ERROR_SUCCESS {
@@ -392,7 +383,8 @@ mod windows_surface {
 
 #[cfg(target_os = "linux")]
 mod sni_host {
-    use std::sync::{Mutex, PoisonError, mpsc};
+    use std::sync::mpsc;
+    use std::sync::nonpoison::Mutex;
     use std::time::{Duration, Instant};
 
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -407,7 +399,7 @@ mod sni_host {
     pub(super) fn available() -> bool {
         static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
         // Held across the query, so concurrent callers share one.
-        let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cache = CACHE.lock();
         if let Some((asked, answer)) = *cache
             && asked.elapsed() < CACHE_TTL
         {
@@ -644,6 +636,8 @@ impl TrayHandle {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use tray_icon::dpi::PhysicalPosition;
     use tray_icon::{Rect, TrayIconId};
 
@@ -694,10 +688,10 @@ mod tests {
     fn from_rgba_validates_buffer_length() {
         IconImage::from_rgba(vec![0; 2 * 3 * 4], 2, 3).expect("exact size");
         for (len, width, height) in [(23, 2, 3), (25, 2, 3), (0, 0, 0)] {
-            assert!(matches!(
+            assert_matches!(
                 IconImage::from_rgba(vec![0; len], width, height),
                 Err(PlatformError::InvalidArgument { .. })
-            ));
+            );
         }
     }
 

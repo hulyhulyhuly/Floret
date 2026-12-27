@@ -3,11 +3,12 @@
 //! Every test runs against its own temporary directory so tests execute in
 //! parallel without interfering with each other or with a real Floret library.
 
-use std::fs;
+#![expect(clippy::expect_used, reason = "a failed test panics")]
+
 use std::io::Write as _;
 use std::path::Path;
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{assert_matches, fs, thread};
 
 use floret_platform::PlatformError;
 use floret_platform::watcher::{DataDirWatcher, WatchEvent};
@@ -395,12 +396,12 @@ fn watch_rejects_missing_directory_and_regular_file() {
     let dir = tempfile::tempdir().expect("tempdir");
 
     let missing = dir.path().join("does-not-exist");
-    assert!(DataDirWatcher::watch(&missing).is_err());
+    DataDirWatcher::watch(&missing).unwrap_err();
 
     let regular_file = dir.path().join("not-a-dir.txt");
     fs::write(&regular_file, "hello").expect("write regular file");
-    assert!(matches!(
+    assert_matches!(
         DataDirWatcher::watch(&regular_file),
         Err(PlatformError::InvalidArgument { .. })
-    ));
+    );
 }

@@ -165,12 +165,13 @@ jobs:
             pkg-config libfontconfig-dev libfreetype-dev \
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
 
+      # The version is in rust-toolchain.toml.
       - name: Install Rust
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup target add --toolchain stable "$TARGET"
+          rustup toolchain install
+          rustup target add "$TARGET"
 
       - name: Build the packages
         env:
@@ -287,7 +288,7 @@ jobs:
       # compiled and run their build scripts.
       - name: Build xtask
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install
           cargo build --locked -p xtask
 
       - name: Write and sign the update manifest

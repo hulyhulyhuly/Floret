@@ -23,7 +23,8 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::nonpoison::Mutex;
+use std::sync::{Arc, OnceLock};
 
 use floret_core::storage::{IMAGES_DIR_NAME, MAX_IMAGE_BYTES, is_safe_image_file_name};
 use floret_core::url::{percent_decode, percent_encode};
@@ -499,7 +500,7 @@ fn local_image_name(raw: &str) -> Option<String> {
         .strip_prefix('<')
         .and_then(|inner| inner.strip_suffix('>'))
         .unwrap_or(raw);
-    let raw = raw.strip_prefix("./").unwrap_or(raw);
+    let raw = raw.trim_prefix("./");
     let rest = raw.strip_prefix(IMAGES_DIR_NAME)?.strip_prefix('/')?;
     image_name_in_url_path(rest)
 }
@@ -573,15 +574,12 @@ struct DecodedImages(Arc<Mutex<HashMap<String, Arc<Image>>>>);
 
 impl DecodedImages {
     fn get(&self, url: &str) -> Option<Arc<Image>> {
-        let mut cache = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = self.0.lock();
         if let Some(image) = cache.get(url) {
-            return Some(image.clone());
+            return Some(Arc::clone(image));
         }
         let image = Arc::new(decode_data_url(url)?);
-        cache.insert(url.to_owned(), image.clone());
+        cache.insert(url.to_owned(), Arc::clone(&image));
         Some(image)
     }
 }
@@ -609,10 +607,7 @@ impl LocalImages {
 
     fn resolve(&self, url: &str) -> Option<PathBuf> {
         let name = local_image_name_in(&self.url_prefix, url)?;
-        let mut found = self
-            .found
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut found = self.found.lock();
         found
             .entry(name)
             .or_insert_with_key(|name| {
@@ -704,14 +699,14 @@ fn decode_data_url(url: &str) -> Option<Image> {
 /// Standard or URL-safe base64; whitespace and padding are ignored.
 fn decode_base64(text: &str) -> Option<Vec<u8>> {
     fn value(byte: u8) -> Option<u32> {
-        Some(match byte {
+        Some(u32::from(match byte {
             b'A'..=b'Z' => byte - b'A',
             b'a'..=b'z' => byte - b'a' + 26,
             b'0'..=b'9' => byte - b'0' + 52,
             b'+' | b'-' => 62,
             b'/' | b'_' => 63,
             _ => return None,
-        } as u32)
+        }))
     }
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
     let mut buffer = 0u32;
@@ -733,6 +728,8 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use gpui_kit::base::Root;
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Context, InteractiveElement as _, IntoElement, Render,
@@ -973,13 +970,15 @@ mod tests {
             DecodedImages::default(),
         );
         let resolve = |url: &str| resolver(&SharedUri::from(url.to_owned()));
+        // `ImageSource` cannot be printed, so `assert_matches!` is not possible.
         assert!(matches!(
             resolve(&fixture.url("cat.png")),
             ImageSource::Resource(gpui_kit::Resource::Path(path)) if *path == *fixture.images.join("cat.png")
         ));
         for url in ["file://attacker.example/share/x.png", "FILE:///etc/passwd"] {
+            let source = resolve(url);
             assert!(
-                matches!(resolve(url), ImageSource::Custom(_)),
+                matches!(source, ImageSource::Custom(_)),
                 "{url} must not load"
             );
         }
@@ -1015,8 +1014,9 @@ mod tests {
                 let rendered = prepared.rendered(raw_html);
                 let root = floret_core::markdown::parse(&rendered.text).expect("parses");
                 let children = root.children().expect("root");
-                assert!(
-                    matches!(children.as_slice(), [Node::List(_)]),
+                assert_matches!(
+                    children.as_slice(),
+                    [Node::List(_)],
                     "{source:?} {children:?}"
                 );
                 // Only the image destination changed length, after the task.

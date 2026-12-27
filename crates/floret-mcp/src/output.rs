@@ -70,7 +70,7 @@ impl ShortIds {
 }
 
 /// A note in listings: everything but the body.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NoteSummary {
     pub id: String,
     pub short_id: String,
@@ -114,7 +114,7 @@ impl NoteSummary {
 }
 
 /// A note with its body.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NoteDetail {
     #[serde(flatten)]
     pub summary: NoteSummary,
@@ -131,7 +131,7 @@ impl NoteDetail {
 }
 
 /// Notes matching a filter, and how many matched before the limit.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NoteList {
     pub notes: Vec<NoteSummary>,
     pub total: usize,
@@ -155,7 +155,7 @@ pub struct Edited {
 }
 
 /// Result of `delete_note`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Deleted {
     pub id: String,
     pub short_id: String,
@@ -165,7 +165,7 @@ pub struct Deleted {
 }
 
 /// Result of `open_tile`, `close_tile` and `ungroup_tile`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TileChanged {
     pub note: NoteSummary,
     pub changed: bool,
@@ -173,7 +173,7 @@ pub struct TileChanged {
 }
 
 /// Notes whose tiles share a window.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GroupRow {
     pub layout: GroupLayout,
     /// That of the window; the `layer` of each note is for the time after.
@@ -216,7 +216,7 @@ pub struct GroupChanged {
 }
 
 /// A note at the other end of a link.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LinkRow {
     pub direction: LinkDirection,
     pub origin: LinkOrigin,
@@ -245,7 +245,7 @@ pub struct LinkList {
 }
 
 /// Result of `link_notes` and `unlink_notes`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LinkChanged {
     /// The note the link starts at.
     pub note: NoteSummary,
@@ -257,7 +257,7 @@ pub struct LinkChanged {
 }
 
 /// Result of `open_note`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Focused {
     pub id: String,
     pub short_id: String,

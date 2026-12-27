@@ -1,5 +1,10 @@
 //! Command-line grammar.
 
+#![expect(
+    clippy::doc_markdown,
+    reason = "clap prints these comments as they are"
+)]
+
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
@@ -551,7 +556,9 @@ fn parse_time(raw: &str) -> Result<DateTime<Utc>, String> {
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory;
+    use std::assert_matches;
+
+    use clap::CommandFactory as _;
 
     use super::*;
 
@@ -600,11 +607,11 @@ mod tests {
 
         let argv = "floret-cli setup mcp add --client gemini --client codex --client gemini";
         let cli = Cli::try_parse_from(argv.split(' ')).expect("parses");
-        assert!(matches!(
+        assert_matches!(
             cli.command,
             Command::Setup(SetupCommand::Mcp(McpSetup::Add(args)))
                 if args.clients() == [AiClient::Codex, AiClient::Gemini]
-        ));
+        );
     }
 
     #[test]
@@ -612,7 +619,7 @@ mod tests {
         let utc = parse_time("2026-01-31T09:30:00Z").expect("utc");
         let offset = parse_time("2026-01-31T17:30:00+08:00").expect("offset");
         assert_eq!(utc, offset);
-        assert!(parse_time("yesterday").is_err());
+        parse_time("yesterday").unwrap_err();
     }
 
     #[test]
@@ -632,11 +639,11 @@ mod tests {
             "- [ ] buy milk\n- [x] call mom",
         ])
         .expect("create with markdown list");
-        assert!(matches!(
+        assert_matches!(
             create.command,
             Command::Note(NoteCommand::Create(args))
                 if args.body.body.as_deref() == Some("- [ ] buy milk\n- [x] call mom")
-        ));
+        );
 
         let append = Cli::try_parse_from([
             "floret-cli",
@@ -648,19 +655,19 @@ mod tests {
             "\n---\n",
         ])
         .expect("append markdown task");
-        assert!(matches!(
+        assert_matches!(
             append.command,
             Command::Note(NoteCommand::Append(args))
                 if args.text.as_deref() == Some("- [ ] follow up") && args.separator == "\n---\n"
-        ));
+        );
 
         let append_stdin =
             Cli::try_parse_from(["floret-cli", "note", "append", "0193abcd", "--stdin"])
                 .expect("append --stdin still works");
-        assert!(matches!(
+        assert_matches!(
             append_stdin.command,
             Command::Note(NoteCommand::Append(args)) if args.stdin && args.text.is_none()
-        ));
+        );
     }
 
     #[test]
@@ -669,11 +676,11 @@ mod tests {
             .expect("mcp rw");
         assert!(rw.no_notify);
         assert_eq!(rw.data_dir, Some(PathBuf::from("/tmp/d")));
-        assert!(matches!(rw.command, Command::Mcp { read_only: false }));
+        assert_matches!(rw.command, Command::Mcp { read_only: false });
 
         let ro = Cli::try_parse_from(["floret-cli", "mcp", "--read-only", "--no-notify"])
             .expect("mcp ro");
         assert!(ro.no_notify);
-        assert!(matches!(ro.command, Command::Mcp { read_only: true }));
+        assert_matches!(ro.command, Command::Mcp { read_only: true });
     }
 }

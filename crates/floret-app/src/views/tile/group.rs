@@ -36,6 +36,7 @@ use crate::views::color_orb::{PaletteSide, color_orb};
 use crate::views::color_palette::ColorTarget;
 use crate::views::command_palette::PaletteContent;
 use crate::views::note_text::NoteText;
+use crate::views::step_around;
 use crate::views::tile_links::{link_arrow, shows_links};
 use crate::views::tile_placement::place_beside;
 use crate::views::widgets::{color_dot, task_progress_badge};
@@ -250,8 +251,8 @@ impl TileView {
         let Some(index) = members.iter().position(|id| *id == self.note_id) else {
             return;
         };
-        let next = (index as isize + step).rem_euclid(members.len() as isize);
-        self.bring_to_front(members[next as usize], window, cx);
+        let next = step_around(index, step, members.len());
+        self.bring_to_front(members[next], window, cx);
         self.scroll_to_front(cx);
     }
 

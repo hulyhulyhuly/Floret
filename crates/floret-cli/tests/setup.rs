@@ -2,6 +2,8 @@
 //! temporary folder, a user with a temporary home folder and, on Windows, a
 //! scratch registry key. The only AI tools on the `PATH` are fake ones.
 
+#![expect(clippy::expect_used, reason = "a failed test panics")]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -194,7 +196,7 @@ fn the_folder_goes_on_the_users_path_and_off_again() {
         "REG_EXPAND_SZ",
         "/d",
         // The last backslash would escape the closing quote.
-        &format!(r"{before}."),
+        &format!("{before}."),
         "/f",
     ]);
     assert!(created.status.success());
@@ -294,7 +296,7 @@ fn a_link_is_made_where_the_login_shell_looks() {
     assert_eq!(success_json(&status)["program"], text(&program));
 
     assert_eq!(run(&["path", "remove"])["changed"], true);
-    assert!(link.symlink_metadata().is_err());
+    assert!(!link.is_symlink());
     assert_eq!(run(&["path", "remove"])["changed"], false);
 }
 

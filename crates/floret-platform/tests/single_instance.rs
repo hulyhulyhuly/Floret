@@ -4,14 +4,16 @@
 //! Every test uses its own random key, so tests run in parallel and never
 //! interfere with a Floret instance the developer has running.
 
+#![expect(clippy::expect_used, reason = "a failed test panics")]
+
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{assert_matches, thread};
 
 use floret_platform::PlatformError;
 use floret_platform::single_instance::{
-    InstanceGuard, InstanceMessage, InstanceRole, NativeInstanceGuard,
+    InstanceGuard as _, InstanceMessage, InstanceRole, NativeInstanceGuard,
     notify_running_primary_with_key, quit_running_primary_with_key,
 };
 
@@ -69,10 +71,10 @@ fn primary_receives_every_message_kind_from_a_secondary() {
 fn only_a_secondary_may_notify() {
     let key = unique_key();
     let (primary, _receiver) = acquire_primary(&key);
-    assert!(matches!(
+    assert_matches!(
         primary.notify_primary(&InstanceMessage::Activate),
         Err(PlatformError::NotSecondary)
-    ));
+    );
 }
 
 #[test]
@@ -314,7 +316,7 @@ fn open_silent_connection(key: &str) -> std::fs::File {
     let ok = unsafe {
         windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
             std::process::id(),
-            &mut session,
+            &raw mut session,
         )
     };
     assert_ne!(ok, 0);

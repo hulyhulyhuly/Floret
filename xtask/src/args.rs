@@ -232,7 +232,7 @@ mod tests {
     fn manifest_has_to_be_told_where_the_packages_are() {
         let expected = Command::Manifest { dir: "out".into() };
         assert_eq!(parse_line("manifest --dir out").unwrap(), expected);
-        assert!(parse_line("manifest").is_err());
+        parse_line("manifest").unwrap_err();
     }
 
     #[test]

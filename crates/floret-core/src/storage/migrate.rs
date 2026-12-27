@@ -279,8 +279,10 @@ fn remove_even_if_read_only(path: &Path) -> std::io::Result<()> {
             return Err(error);
         }
         let mut permissions = std::fs::metadata(path)?.permissions();
-        // Deleted right away, so who else may write it does not matter.
-        #[allow(clippy::permissions_set_readonly_false)]
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "deleted right away, so who else may write it does not matter"
+        )]
         permissions.set_readonly(false);
         std::fs::set_permissions(path, permissions)?;
         std::fs::remove_file(path)
@@ -289,11 +291,13 @@ fn remove_even_if_read_only(path: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::boards::Board;
     use crate::groups::{GroupLayout, Side};
     use crate::model::Note;
-    use crate::storage::{FsNoteStore, LOCK_FILE_NAME, NoteStore};
+    use crate::storage::{FsNoteStore, LOCK_FILE_NAME, NoteStore as _};
 
     fn populated_source(root: &Path) -> (PathBuf, FsNoteStore, Note) {
         let source = root.join("source");
@@ -378,12 +382,10 @@ mod tests {
         std::fs::write(target.join("unrelated.txt"), "hi").expect("unrelated");
 
         migrate_data_dir(&source, &target).expect("migrate");
-        assert!(
-            FsNoteStore::open(&target)
-                .expect("open")
-                .load(note.id)
-                .is_ok()
-        );
+        FsNoteStore::open(&target)
+            .expect("open")
+            .load(note.id)
+            .unwrap();
         assert!(target.join("unrelated.txt").exists());
     }
 
@@ -398,11 +400,9 @@ mod tests {
             source.join("..").join("source").join("sub"),
             source.join("."),
         ] {
-            assert!(
-                matches!(
-                    migrate_data_dir(&source, &target),
-                    Err(CoreError::Migration(_))
-                ),
+            assert_matches!(
+                migrate_data_dir(&source, &target),
+                Err(CoreError::Migration(_)),
                 "{}",
                 target.display()
             );
@@ -423,26 +423,26 @@ mod tests {
             .expect("open")
             .save(&Note::new("existing"))
             .expect("save");
-        assert!(matches!(
+        assert_matches!(
             migrate_data_dir(&source, &with_notes),
             Err(CoreError::Migration(_))
-        ));
+        );
 
         let with_categories = dir.path().join("with-categories");
         std::fs::create_dir(&with_categories).expect("mkdir");
         std::fs::write(with_categories.join(CATEGORIES_FILE_NAME), "[]").expect("write");
-        assert!(matches!(
+        assert_matches!(
             migrate_data_dir(&source, &with_categories),
             Err(CoreError::Migration(_))
-        ));
+        );
 
         let file_in_place = dir.path().join("file-in-place");
         std::fs::create_dir(&file_in_place).expect("mkdir");
         std::fs::write(file_in_place.join(NOTES_DIR_NAME), "not a dir").expect("write");
-        assert!(matches!(
+        assert_matches!(
             migrate_data_dir(&source, &file_in_place),
             Err(CoreError::Migration(_))
-        ));
+        );
 
         // Empty data directories and the lock file (a store that was opened
         // and read, but never written) are fine.
@@ -461,10 +461,10 @@ mod tests {
 
         let file = dir.path().join("file");
         std::fs::write(&file, "x").expect("write");
-        assert!(matches!(
+        assert_matches!(
             migrate_data_dir(&file, &dir.path().join("to")),
             Err(CoreError::Migration(_))
-        ));
+        );
     }
 
     #[test]

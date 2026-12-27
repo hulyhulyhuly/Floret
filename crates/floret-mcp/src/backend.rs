@@ -13,7 +13,8 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
+use std::sync::nonpoison::RwLock;
 
 use chrono::{DateTime, Utc};
 use floret_core::CoreError;
@@ -730,7 +731,7 @@ impl McpService {
     fn library(&self) -> Arc<Library> {
         // The lock only guards swapping one `Arc` for another, so a poisoned
         // one still holds a whole library.
-        Arc::clone(&self.library.read().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&self.library.read())
     }
 
     /// Runs `op` on the open library. If the library moved and the settings
@@ -766,7 +767,7 @@ impl McpService {
             }
         };
         tracing::info!(data_dir = %library.store.data_dir().display(), "reopened the library");
-        *self.library.write().unwrap_or_else(PoisonError::into_inner) = Arc::clone(&library);
+        *self.library.write() = Arc::clone(&library);
         Some(library)
     }
 
@@ -911,7 +912,7 @@ pub fn append_body(body: &str, addition: &str, separator: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::nonpoison::Mutex;
 
     use floret_core::links::{LinkDirection, LinkOrigin, MAX_LABEL_CHARS};
     use floret_core::model::NoteKind;
@@ -934,7 +935,7 @@ mod tests {
         .expect("open")
         .with_delete_mode(DeleteMode::Permanent)
         .with_notifier(move |event: &ChangeEvent| {
-            sink.lock().expect("events").push(event.clone());
+            sink.lock().push(event.clone());
             delivered
         });
         (home, service, events)
@@ -945,7 +946,7 @@ mod tests {
     }
 
     fn taken(events: &Events) -> Vec<ChangeEvent> {
-        std::mem::take(&mut *events.lock().expect("events"))
+        std::mem::take(&mut *events.lock())
     }
 
     fn create(service: &McpService, body: &str) -> NoteDetail {
@@ -1396,7 +1397,7 @@ mod tests {
             .delete_note(&note.summary.short_id, None)
             .expect_err("permanent delete requires full UUID");
         assert_eq!(short_refused.kind, ErrorKind::InvalidInput);
-        assert!(service.get_note(&note.summary.id).is_ok());
+        service.get_note(&note.summary.id).unwrap();
         assert!(taken(&events).is_empty());
 
         let stale = service
@@ -1410,7 +1411,7 @@ mod tests {
             stale.details()["updated_at"],
             note.summary.updated_at.as_str()
         );
-        assert!(service.get_note(&note.summary.id).is_ok());
+        service.get_note(&note.summary.id).unwrap();
         assert!(taken(&events).is_empty());
 
         let deleted = service

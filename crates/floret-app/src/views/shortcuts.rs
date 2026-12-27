@@ -552,54 +552,40 @@ mod tests {
         });
     }
 
-    fn mods(control: bool, alt: bool, shift: bool, platform: bool) -> Modifiers {
-        Modifiers {
-            control,
-            alt,
-            shift,
-            platform,
-            function: false,
-        }
+    /// What pressing `keys`, written as in a key binding of GPUI, is recorded as.
+    fn recorded(keys: &'static str) -> Result<String, RecordError> {
+        let Keystroke { modifiers, key, .. } = Keystroke::parse(keys).expect(keys);
+        accelerator_for(&modifiers, &key)
     }
 
     #[test]
     fn combinations_become_parseable_accelerators() {
-        let cases = [
-            (mods(true, true, false, false), "n", "Ctrl+Alt+N"),
-            (mods(true, false, true, false), "5", "Ctrl+Shift+5"),
-            (mods(false, true, false, false), "space", "Alt+Space"),
-            (mods(true, false, false, false), "-", "Ctrl+Minus"),
-            (mods(true, true, false, false), "pageup", "Ctrl+Alt+PageUp"),
-            (mods(false, false, false, false), "f9", "F9"),
-            (mods(false, false, true, false), "f12", "Shift+F12"),
-        ];
-        for (modifiers, key, expected) in cases {
-            let accelerator = accelerator_for(&modifiers, key).expect(expected);
-            assert_eq!(accelerator, expected);
-            parse_accelerator(&accelerator).expect("global-hotkey accepts it");
+        for (keys, expected) in [
+            ("ctrl-alt-n", "Ctrl+Alt+N"),
+            ("ctrl-shift-5", "Ctrl+Shift+5"),
+            ("alt-space", "Alt+Space"),
+            ("ctrl--", "Ctrl+Minus"),
+            ("ctrl-alt-pageup", "Ctrl+Alt+PageUp"),
+            ("f9", "F9"),
+            ("shift-f12", "Shift+F12"),
+        ] {
+            assert_eq!(recorded(keys).as_deref(), Ok(expected));
+            parse_accelerator(expected).expect("global-hotkey accepts it");
         }
-        let platform = accelerator_for(&mods(false, false, false, true), "k").expect("platform");
+        let platform = recorded("cmd-k").expect("platform");
         parse_accelerator(&platform).expect("platform key parses");
     }
 
     #[test]
     fn typing_keys_need_a_modifier() {
-        assert_eq!(
-            accelerator_for(&mods(false, false, false, false), "a"),
-            Err(RecordError::NeedsModifier)
-        );
-        assert_eq!(
-            accelerator_for(&mods(false, false, true, false), "a"),
-            Err(RecordError::NeedsModifier)
-        );
-        assert_eq!(
-            accelerator_for(&mods(true, false, false, false), "§"),
-            Err(RecordError::UnsupportedKey)
-        );
-        assert_eq!(
-            accelerator_for(&mods(true, false, false, false), "f25"),
-            Err(RecordError::UnsupportedKey)
-        );
+        for (keys, error) in [
+            ("a", RecordError::NeedsModifier),
+            ("shift-a", RecordError::NeedsModifier),
+            ("ctrl-§", RecordError::UnsupportedKey),
+            ("ctrl-f25", RecordError::UnsupportedKey),
+        ] {
+            assert_eq!(recorded(keys), Err(error), "{keys}");
+        }
     }
 
     #[test]

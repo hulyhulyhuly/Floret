@@ -56,6 +56,10 @@ use gpui_kit::{
     WindowBackgroundAppearance, WindowBounds, WindowOptions, div, point, px, size,
 };
 
+use self::docking::{TileDocking, dock_after_drag};
+use self::group::Card;
+pub(crate) use self::group::{stack_linked_tiles, stackable_tiles};
+use self::tab_drag::TileDrag;
 use crate::actions::{
     CloseWindow, CopyMarkdown, DecreaseTileOpacity, DeleteActiveNote, EditInPlace,
     IncreaseTileOpacity, LinkToNote, OpenInMainWindow, SetNoteColor, ShortcutId, StopEditing,
@@ -86,10 +90,6 @@ use crate::views::{
     TITLE_BAR_HEIGHT_AT_100, TITLE_BAR_START_PADDING, note_actions, open_in_slot_with,
     title_bar_window_options,
 };
-use docking::{TileDocking, dock_after_drag};
-use group::Card;
-pub(crate) use group::{stack_linked_tiles, stackable_tiles};
-use tab_drag::TileDrag;
 
 /// Geometry is written this long after the last move or resize.
 const GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(600);
@@ -196,7 +196,7 @@ fn is_collapsed(window_height: f32, scale: f32) -> bool {
 fn reads_as_rolled_up(window_height: f32, scale: f32) -> bool {
     let shaded = f32::from(shaded_tile_height(scale));
     let min = f32::from(tile_unshaded_min_size(scale).height);
-    window_height <= (shaded + min) / 2.
+    window_height <= f32::midpoint(shaded, min)
 }
 
 /// Geometry to persist in place of that of `frame` when the window reports
@@ -1229,7 +1229,7 @@ impl TileView {
         cx: &mut Context<Self>,
     ) {
         let mut config = self.app.read(cx).config().clone();
-        config.tile_render_markdown = !config.tile_render_markdown;
+        config.tile_render_markdown.toggle();
         let message = tr_app(
             cx,
             if config.tile_render_markdown {

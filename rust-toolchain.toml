@@ -1,3 +1,8 @@
+# The newest nightly, named by its date: this way every machine, CI and the releases use the
+# same compiler, and it changes with a commit that CI has tested. Dependabot proposes a
+# newer one every week.
 [toolchain]
-channel = "stable"
-components = ["rustfmt", "clippy"]
+channel = "nightly-2026-12-27"
+profile = "minimal"
+# rust-src is there to look up how an unstable feature works in exactly this version.
+components = ["rustfmt", "clippy", "rust-src"]

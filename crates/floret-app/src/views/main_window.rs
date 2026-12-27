@@ -29,6 +29,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px, relative,
 };
 
+use self::board_pane::BoardPane;
+use self::note_list::NoteList;
 use crate::actions::{
     CloseWindow, CopyMarkdown, DeleteActiveNote, ExportMarkdown, FocusSearch, FocusTitle,
     ImportMarkdown, LinkToNote, MAIN_CONTEXT, NewNote, OpenAsTile, OpenCommandPalette,
@@ -47,14 +49,10 @@ use crate::views::command_palette::{
 };
 use crate::views::editor::{NoteEditorEvent, NoteEditorPane, SaveStatus};
 use crate::views::history::open_version_history;
-use crate::views::note_actions;
 use crate::views::note_links::{LinkPlace, linked_note_items, toggle_link};
 use crate::views::preview::{MarkdownPreviewPane, PreviewEvent};
 use crate::views::widgets::{blossom_badge, title_bar, title_bar_controls, title_bar_row};
-use crate::views::{centered_window_options, open_in_slot};
-
-use board_pane::BoardPane;
-use note_list::NoteList;
+use crate::views::{centered_window_options, note_actions, open_in_slot};
 
 /// The smallest window at 100 % UI scale.
 const MIN_SIZE: Size<f32> = Size {
@@ -514,7 +512,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sidebar_visible = !self.sidebar_visible;
+        self.sidebar_visible.toggle();
         // Focus must not vanish with the search field, or the window would
         // stop receiving its shortcuts.
         if !self.sidebar_visible && self.search.read(cx).focus_handle(cx).is_focused(window) {

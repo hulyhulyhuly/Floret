@@ -32,11 +32,11 @@ pub struct NotePalette {
 }
 
 /// How the user wants papers to look.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Stationery {
     pub theme: ColorTheme,
     /// How strongly papers show their color, see [`AppConfig::paper_tint`].
-    pub tint: f32,
+    pub tint: f32 = 1.,
 }
 
 impl Stationery {
@@ -44,15 +44,6 @@ impl Stationery {
         Self {
             theme: config.color_theme,
             tint: config.paper_tint,
-        }
-    }
-}
-
-impl Default for Stationery {
-    fn default() -> Self {
-        Self {
-            theme: ColorTheme::default(),
-            tint: 1.0,
         }
     }
 }
@@ -208,7 +199,7 @@ fn set_off(color: Rgb, ground: Rgb, least: f32, far: Rgb) -> Rgb {
     let (mut too_little, mut enough) = (0., 1.);
     // By then, a step is smaller than one of the 256 of a channel.
     for _ in 0..8 {
-        let share = (too_little + enough) / 2.;
+        let share = f32::midpoint(too_little, enough);
         if contrast(mix(color, far, share), ground) >= least {
             enough = share;
         } else {
@@ -259,7 +250,7 @@ mod tests {
 
     /// Colors from all over the place, black and white among them.
     fn any_colors() -> impl Iterator<Item = Rgb> {
-        let steps = [0x00, 0x33, 0x66, 0x99, 0xCC, 0xFF];
+        let steps = [0x00, 0x33, 0x66, 0x99, 0xcc, 0xff];
         steps.into_iter().flat_map(move |red| {
             steps
                 .into_iter()
@@ -282,7 +273,7 @@ mod tests {
 
     #[test]
     fn contrast_goes_from_none_to_that_of_black_on_white() {
-        let [black, white, gray] = [0x000000, 0xFFFFFF, 0x767676].map(Rgb::from_u32);
+        let [black, white, gray] = [0x000000, 0xffffff, 0x767676].map(Rgb::from_u32);
         assert!((contrast(black, white) - 21.).abs() < 0.01);
         assert!((contrast(white, white) - 1.).abs() < f32::EPSILON);
         // The well-known lightest gray for text on white.
@@ -296,7 +287,7 @@ mod tests {
         assert_eq!(mix(from, to, 1.), to);
         assert_eq!(mix(from, to, 0.5), Rgb::from_u32(0x305080));
         assert_eq!(mix(from, to, 2.), Rgb::from_u32(0x608080));
-        assert_eq!(mix(from, to, 100.), Rgb::from_u32(0xFFFF80));
+        assert_eq!(mix(from, to, 100.), Rgb::from_u32(0xffff80));
         assert_eq!(mix(from, to, -100.), Rgb::from_u32(0x000080));
     }
 
@@ -361,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_stronger_tint_shows_more_of_the_color() {
-        let color = NoteColor::Custom(Rgb::from_u32(0x7C3AED));
+        let color = NoteColor::Custom(Rgb::from_u32(0x7c3aed));
         for color in [NoteColor::Yellow, NoteColor::Blue, color] {
             for (theme, dark) in all_looks() {
                 let saturation = |tint| {

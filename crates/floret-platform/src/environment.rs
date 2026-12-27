@@ -5,7 +5,8 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+use std::sync::nonpoison::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -266,7 +267,7 @@ impl Capture {
             std::thread::spawn(move || {
                 let mut buffer = [0; 8192];
                 while let Ok(count @ 1..) = pipe.read(&mut buffer) {
-                    let mut data = data.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut data = data.lock();
                     if data.len() < Self::MAX_BYTES {
                         data.extend_from_slice(&buffer[..count]);
                     }
@@ -281,14 +282,14 @@ impl Capture {
         {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let data = self.data.lock().unwrap_or_else(PoisonError::into_inner);
-        String::from_utf8_lossy(&data).into_owned()
+        String::from_utf8_lossy(&self.data.lock()).into_owned()
     }
 }
 
 #[cfg(windows)]
 fn detach(command: &mut Command) {
     use std::os::windows::process::CommandExt as _;
+
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     command.creation_flags(CREATE_NO_WINDOW);

@@ -285,6 +285,7 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use floret_platform::PlatformError;
@@ -336,7 +337,7 @@ mod tests {
         integrations.update(cx, Integrations::look);
         cx.run_until_parked();
         integrations.read_with(cx, |this, _| {
-            assert!(matches!(this.cli(), Some(Ok(_))));
+            assert_matches!(this.cli(), Some(Ok(_)));
             let status = this.command_line().status().expect("known");
             assert_eq!(status.reach, Reach::Nowhere);
             for client in AiClient::ALL {
@@ -354,7 +355,7 @@ mod tests {
         integrations.update(cx, Integrations::look);
         let changes = Arc::new(AtomicUsize::new(0));
         for _ in 0..2 {
-            let changes = changes.clone();
+            let changes = Arc::clone(&changes);
             let add = move |_| {
                 changes.fetch_add(1, Ordering::Relaxed);
                 Ok(ClientStatus::Registered)
@@ -411,7 +412,7 @@ mod tests {
         integrations.update(cx, Integrations::look);
         cx.run_until_parked();
         integrations.read_with(cx, |this, _| {
-            assert!(matches!(this.cli(), Some(Err(_))));
+            assert_matches!(this.cli(), Some(Err(_)));
             assert!(this.command_line().status().is_none());
         });
     }

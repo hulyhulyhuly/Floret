@@ -244,7 +244,7 @@ fn score_greedy(query: &[char], cand: &[char], bonuses: &[i32]) -> i32 {
                 score += BONUS_CONSECUTIVE;
             }
             Some(prev) => {
-                let gap = (cand_ix - prev - 1) as i32;
+                let gap: i32 = (cand_ix - prev - 1).saturating_cast();
                 let penalty =
                     (PENALTY_GAP_START + (gap - 1) * PENALTY_GAP_EXT).min(MAX_GAP_PENALTY);
                 score -= penalty;
@@ -258,13 +258,14 @@ fn score_greedy(query: &[char], cand: &[char], bonuses: &[i32]) -> i32 {
 }
 
 fn leading_penalty(index: usize) -> i32 {
-    let steps = index.min((MAX_LEADING_PENALTY / PENALTY_LEADING) as usize) as i32;
-    steps * PENALTY_LEADING
+    let steps: i32 = index.saturating_cast();
+    steps.min(MAX_LEADING_PENALTY / PENALTY_LEADING) * PENALTY_LEADING
 }
 
 fn length_penalty(unmatched: usize) -> i32 {
-    let linear = unmatched.min(256) as i32;
-    let tail = (unmatched.saturating_sub(256) / 8).min(128) as i32;
+    let unmatched: i32 = unmatched.saturating_cast();
+    let linear = unmatched.min(256);
+    let tail = ((unmatched - linear) / 8).min(128);
     linear + tail
 }
 

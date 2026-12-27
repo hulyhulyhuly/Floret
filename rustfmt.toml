@@ -1,0 +1,8 @@
+# The way the code is written already; all of these need the nightly rustfmt.
+condense_wildcard_suffixes = true
+format_code_in_doc_comments = true
+group_imports = "StdExternalCrate"
+hex_literal_case = "Lower"
+imports_granularity = "Module"
+normalize_doc_attributes = true
+use_field_init_shorthand = true

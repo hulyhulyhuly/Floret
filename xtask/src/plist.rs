@@ -90,8 +90,8 @@ mod tests {
     #[test]
     fn a_missing_or_wrongly_typed_key_is_an_error() {
         let plist = "<key>A</key><true/><key>B</key><string>x</string>";
-        assert!(string_value(plist, "A").is_err());
-        assert!(string_value(plist, "C").is_err());
+        string_value(plist, "A").unwrap_err();
+        string_value(plist, "C").unwrap_err();
         assert_eq!(string_value(plist, "B").unwrap(), "x");
     }
 

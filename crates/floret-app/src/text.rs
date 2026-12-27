@@ -394,9 +394,7 @@ app_text_catalog! {
 /// The locale the UI currently shows. Falls back to English before the app
 /// state exists (e.g. in unit tests).
 pub fn active_locale(cx: &App) -> Locale {
-    crate::state::FloretAppGlobal::try_state(cx)
-        .map(|state| state.read(cx).locale())
-        .unwrap_or_default()
+    crate::state::FloretAppGlobal::try_state(cx).map_or_default(|state| state.read(cx).locale())
 }
 
 /// A core UI string in the active locale.

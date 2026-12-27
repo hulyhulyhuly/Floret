@@ -9,6 +9,7 @@
 //! Both are cosmetic: failing to embed them warns instead of failing the
 //! build.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -64,7 +65,8 @@ fn version_info() -> String {
     let version = env!("CARGO_PKG_VERSION");
     let authors = env!("CARGO_PKG_AUTHORS");
     let license = env!("CARGO_PKG_LICENSE");
-    let strings: String = [
+    let mut strings = String::new();
+    for (name, value) in [
         ("CompanyName", authors),
         // Task Manager and "Open with" show this as the program's name, so it
         // is not the package's description.
@@ -78,11 +80,11 @@ fn version_info() -> String {
         ("OriginalFilename", "floret.exe"),
         ("ProductName", "Floret"),
         ("ProductVersion", version),
-    ]
-    .iter()
-    // Inside a string, a quote is written twice.
-    .map(|(name, value)| format!("VALUE \"{name}\", \"{}\"\n", value.replace('"', "\"\"")))
-    .collect();
+    ] {
+        // Inside a string, a quote is written twice.
+        let value = value.replace('"', "\"\"");
+        let _ = writeln!(strings, "VALUE \"{name}\", \"{value}\"");
+    }
     // An application (0x1) for Windows NT (0x40004), with texts in US English
     // (0x0409) and Unicode (0x04B0).
     format!(
@@ -104,7 +106,7 @@ fn rc_string(path: &Path) -> String {
     let path = path.to_string_lossy();
     let plain = match path.strip_prefix(r"\\?\UNC\") {
         Some(share) => format!(r"\\{share}"),
-        None => path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned(),
+        None => path.trim_prefix(r"\\?\").to_owned(),
     };
     plain.replace('\\', "/")
 }

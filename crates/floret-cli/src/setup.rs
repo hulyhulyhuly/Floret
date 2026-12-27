@@ -1,6 +1,7 @@
 //! `setup`: makes this `floret-cli` available to the user's terminal and AI
 //! tools. Needs no library, and neither opens nor creates one.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use floret_platform::ai_clients::{
@@ -154,6 +155,10 @@ fn setup_mcp(action: McpAction, named: &[AiClient]) -> CliResult<Report> {
     };
     // Each tool takes its time to start, so they run side by side.
     let results: Vec<ClientResult> = std::thread::scope(|scope| {
+        #[expect(
+            clippy::needless_collect,
+            reason = "all of them start before the first is awaited"
+        )]
         let running: Vec<_> = clients
             .iter()
             .map(|&client| (client, scope.spawn(move || run(client))))
@@ -248,12 +253,12 @@ fn mcp_text(action: McpAction, results: &[ClientResult]) -> String {
             names.join(", ")
         );
     }
-    changes
-        .into_iter()
-        .map(|(client, change)| {
-            format!("{}: {}\n", client.display_name(), describe(action, change))
-        })
-        .collect()
+    let mut text = String::new();
+    for (client, change) in changes {
+        let what = describe(action, change);
+        let _ = writeln!(text, "{}: {what}", client.display_name());
+    }
+    text
 }
 
 fn describe(action: McpAction, change: &ClientChange) -> String {
@@ -287,13 +292,6 @@ mod tests {
     use floret_platform::command_line::PathAdvice;
 
     use super::*;
-
-    fn registered() -> CliResult<ClientChange> {
-        Ok(ClientChange {
-            changed: true,
-            status: ClientStatus::Registered,
-        })
-    }
 
     #[test]
     fn the_line_for_the_shell_is_told_in_both_forms() {
@@ -330,6 +328,12 @@ mod tests {
 
     #[test]
     fn failures_of_several_clients_become_one_error() {
+        let registered = || {
+            Ok(ClientChange {
+                changed: true,
+                status: ClientStatus::Registered,
+            })
+        };
         let failure = |kind| Err(CliError::new(kind, "broken"));
         assert!(combined_error(&[(AiClient::ClaudeCode, registered())]).is_none());
 

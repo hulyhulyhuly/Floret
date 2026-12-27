@@ -66,7 +66,7 @@ impl DropPlace {
         let is_above = (title_bottom..title_bottom + quarter).contains(&y);
         let is_below = y >= window_bottom - quarter;
         Self {
-            index: if is_above { 0 } else { 1 },
+            index: usize::from(!is_above),
             layout: if is_above || is_below {
                 GroupLayout::Stack
             } else {
@@ -626,20 +626,23 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn place(index: usize, layout: GroupLayout) -> Option<DropPlace> {
-        Some(DropPlace { index, layout })
+    fn place(index: usize, layout: GroupLayout) -> DropPlace {
+        DropPlace { index, layout }
     }
 
     #[test]
     fn where_a_tile_is_let_go_on_another_one_decides_how_they_share_the_window() {
-        let place = |y: f32| Some(DropPlace::next_to_one(px(y), px(40.), px(240.)));
-        assert_eq!(place(10.), super::tests::place(1, GroupLayout::Tabs));
-        assert_eq!(place(41.), super::tests::place(0, GroupLayout::Stack));
-        assert_eq!(place(89.), super::tests::place(0, GroupLayout::Stack));
-        assert_eq!(place(91.), super::tests::place(1, GroupLayout::Tabs));
-        assert_eq!(place(189.), super::tests::place(1, GroupLayout::Tabs));
-        assert_eq!(place(191.), super::tests::place(1, GroupLayout::Stack));
-        assert_eq!(place(240.), super::tests::place(1, GroupLayout::Stack));
+        let place = |y: f32| {
+            let DropPlace { index, layout } = DropPlace::next_to_one(px(y), px(40.), px(240.));
+            (index, layout)
+        };
+        assert_eq!(place(10.), (1, GroupLayout::Tabs));
+        assert_eq!(place(41.), (0, GroupLayout::Stack));
+        assert_eq!(place(89.), (0, GroupLayout::Stack));
+        assert_eq!(place(91.), (1, GroupLayout::Tabs));
+        assert_eq!(place(189.), (1, GroupLayout::Tabs));
+        assert_eq!(place(191.), (1, GroupLayout::Stack));
+        assert_eq!(place(240.), (1, GroupLayout::Stack));
     }
 
     #[test]
@@ -695,7 +698,7 @@ mod tests {
     fn a_tile_let_go_over_another_one_shares_its_window(cx: &mut TestAppContext) {
         let (app, tiles) = start(&["first", "second", "third"], cx);
         let offered = offer_to_take(&app, &[1], 0, point(px(150.), px(200.)), cx);
-        assert_eq!(offered, place(1, GroupLayout::Tabs));
+        assert_eq!(offered, Some(place(1, GroupLayout::Tabs)));
         let_go(cx);
         assert_eq!(windows(&app, cx), [vec![0, 1], vec![2]]);
         assert_eq!(front(&app, tiles[0], cx), 1, "the one that came");
@@ -705,11 +708,11 @@ mod tests {
         // From now on the others go to where the tabs are, or after the one in front.
         let tab = bounds(tiles[0], "tile-tab-0", cx).expect("drawn");
         let offered = offer_to_take(&app, &[2], 0, tab.origin + point(px(3.), px(3.)), cx);
-        assert_eq!(offered, place(0, GroupLayout::Tabs));
+        assert_eq!(offered, Some(place(0, GroupLayout::Tabs)));
         let offered = offer_to_take(&app, &[2], 0, point(px(3.), px(390.)), cx);
-        assert_eq!(offered, place(2, GroupLayout::Tabs));
+        assert_eq!(offered, Some(place(2, GroupLayout::Tabs)));
         let offered = offer_to_take(&app, &[2], 0, tab.center() + point(px(3.), px(0.)), cx);
-        assert_eq!(offered, place(1, GroupLayout::Tabs));
+        assert_eq!(offered, Some(place(1, GroupLayout::Tabs)));
         let_go(cx);
         assert_eq!(windows(&app, cx), [[0, 2, 1]]);
     }
@@ -723,7 +726,7 @@ mod tests {
         let second = bounds(tiles[0], "tile-card-1", cx).expect("drawn");
         let just_below = second.origin + point(px(20.), px(5.));
         let offered = offer_to_take(&app, &[2, 3], 0, just_below, cx);
-        assert_eq!(offered, place(1, GroupLayout::Stack));
+        assert_eq!(offered, Some(place(1, GroupLayout::Stack)));
         let_go(cx);
         assert_eq!(windows(&app, cx), [[0, 2, 3, 1]]);
         assert_eq!(front(&app, tiles[0], cx), 2);
@@ -780,7 +783,7 @@ mod tests {
         // One that is rolled up has nothing to go between.
         act(tiles[0], ToggleTileShade, cx);
         let offered = offer_to_take(&app, &[2], 0, point(px(50.), px(10.)), cx);
-        assert_eq!(offered, place(1, GroupLayout::Stack));
+        assert_eq!(offered, Some(place(1, GroupLayout::Stack)));
         assert_eq!(bounds(tiles[0], "drop-line", cx), None);
         assert!(bounds(tiles[0], "drop-area", cx).is_some());
     }

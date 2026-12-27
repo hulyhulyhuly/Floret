@@ -10,6 +10,9 @@
     clippy::print_stderr,
     reason = "a command-line tool"
 )]
+#![warn(dead_code_pub_in_binary)]
+// The exit status of a program that failed, as an error.
+#![feature(exit_status_error)]
 
 mod args;
 mod install;
@@ -52,6 +55,10 @@ fn main() -> ExitCode {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the folder of this crate is in the workspace"
+)]
 fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

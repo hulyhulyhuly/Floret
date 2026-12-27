@@ -11,7 +11,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::Result;
 use crate::environment::{UserEnvironment, find_program, same_file, validate_program};
 
 const COMMAND: &str = "floret-cli";
@@ -209,10 +208,13 @@ mod windows {
         HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
     };
 
-    use super::*;
-    use crate::PlatformError;
+    use super::{
+        CommandLine, CommandLineChange, CommandLineStatus, Path, PathBuf, Reach, path_value,
+        validate_program,
+    };
     use crate::registry::{RegKey, TextValue};
     use crate::win32::to_wide;
+    use crate::{PlatformError, Result};
 
     const USER_KEY: &str = "Environment";
     const MACHINE_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
@@ -491,10 +493,14 @@ fn path_advice(
 mod unix {
     use std::io::ErrorKind;
     use std::os::unix::fs::symlink;
+    use std::path::{Path, PathBuf};
 
-    use super::*;
-    use crate::PlatformError;
+    use super::{
+        COMMAND, CommandLine, CommandLineChange, CommandLineStatus, Reach, path_advice, same_file,
+        validate_program,
+    };
     use crate::environment::path_folders;
+    use crate::{PlatformError, Result};
 
     impl CommandLine {
         pub fn status(&self) -> Result<CommandLineStatus> {
@@ -647,7 +653,10 @@ mod unix {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
+    use crate::Result;
 
     #[test]
     fn results_can_leave_a_background_thread() {
@@ -722,7 +731,7 @@ mod tests {
             r#""C:\Users\me\AppData\Local\Programs\Floret""#,
             r"%LOCALAPPDATA%\Programs\Floret",
             r#""%LocalAppData%\Programs\Floret\""#,
-            r" C:/Users/me/AppData/Local/Programs/Floret ",
+            " C:/Users/me/AppData/Local/Programs/Floret ",
         ] {
             let text = format!(r"C:\a;{ours};C:\b;");
             assert!(path_value::contains(&text, OURS, &lookup), "{ours}");
@@ -949,10 +958,10 @@ mod tests {
             let setup = Setup::new();
             let long = "x".repeat(32_760);
             setup.set_path(&long, true);
-            assert!(matches!(
+            assert_matches!(
                 setup.install("Floret").add(),
                 Err(PlatformError::InvalidArgument { .. })
-            ));
+            );
             assert_eq!(setup.path().expect("value").text, long);
         }
     }
@@ -1015,7 +1024,7 @@ mod tests {
             let removed = cli.remove().expect("remove");
             assert!(removed.changed);
             assert_eq!(removed.status.reach, Reach::Nowhere);
-            assert!(link.symlink_metadata().is_err());
+            assert!(!link.is_symlink());
             assert!(cli.program.exists());
         }
 
@@ -1025,7 +1034,7 @@ mod tests {
             let cli = setup.install("app", &["shared"]);
             // It does not exist, so it cannot be written to.
             let status = cli.add().expect("add").status;
-            assert!(matches!(status.reach, Reach::FolderNotOnPath(_)));
+            assert_matches!(status.reach, Reach::FolderNotOnPath(_));
             cli.remove().expect("remove");
 
             std::fs::create_dir(setup.at("shared")).expect("folder");
@@ -1072,8 +1081,9 @@ mod tests {
                 Reach::OtherProgram(other.clone())
             );
             let refused = cli.add();
-            assert!(
-                matches!(&refused, Err(PlatformError::Occupied { path }) if *path == other),
+            assert_matches!(
+                &refused,
+                Err(PlatformError::Occupied { path }) if *path == other,
                 "{refused:?}"
             );
             assert!(!cli.remove().expect("remove").changed);
@@ -1083,7 +1093,7 @@ mod tests {
             std::fs::remove_file(&other).expect("remove");
             let second = write_program(&setup.at("second"), COMMAND, "", "");
             std::os::unix::fs::symlink(&second, &other).expect("link");
-            assert!(matches!(cli.add(), Err(PlatformError::Occupied { .. })));
+            assert_matches!(cli.add(), Err(PlatformError::Occupied { .. }));
             assert!(!cli.remove().expect("remove").changed);
             assert_eq!(std::fs::read_link(&other).expect("link"), second);
         }

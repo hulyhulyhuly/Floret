@@ -215,7 +215,7 @@ pub(crate) fn hover_listeners(ids: Vec<NoteId>, window: &Window, cx: &mut App) -
     }
     canvas(
         |_, _, _| {},
-        move |_, _, window, _| {
+        move |_, (), window, _| {
             window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
                 if phase.capture() {
                     left(cx);
@@ -554,7 +554,7 @@ impl LinkStrip {
             move |_, _, cx| {
                 this.update(cx, Self::count_hidden_chips).ok();
             },
-            |_, _, _, _| {},
+            |_, (), _, _| {},
         );
         h_flex()
             .flex_1()

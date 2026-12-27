@@ -56,19 +56,14 @@ pub struct Placement {
 /// The handle must refer to a live window for the duration of the call; on macOS
 /// its `ns_view` must point to a valid `NSView`.
 pub unsafe fn placement(window: RawWindowHandle) -> Result<Placement> {
-    #[cfg(target_os = "windows")]
-    {
-        win32::placement(window)
-    }
-    #[cfg(target_os = "macos")]
-    {
+    cfg_select! {
+        target_os = "windows" => win32::placement(window),
         // SAFETY: forwarded from this function's own contract.
-        unsafe { appkit::placement(window) }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = window;
-        Err(PlatformError::unsupported("asking where a window is"))
+        target_os = "macos" => unsafe { appkit::placement(window) },
+        target_os = "linux" => {
+            let _ = window;
+            Err(PlatformError::unsupported("asking where a window is"))
+        }
     }
 }
 
@@ -85,19 +80,14 @@ pub unsafe fn move_window(
     (left, top): (f64, f64),
     raise: bool,
 ) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        win32::move_window(window, (left, top), raise)
-    }
-    #[cfg(target_os = "macos")]
-    {
+    cfg_select! {
+        target_os = "windows" => win32::move_window(window, (left, top), raise),
         // SAFETY: forwarded from this function's own contract.
-        unsafe { appkit::move_window(window, (left, top), raise) }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = (window, left, top, raise);
-        Err(PlatformError::unsupported("moving a window"))
+        target_os = "macos" => unsafe { appkit::move_window(window, (left, top), raise) },
+        target_os = "linux" => {
+            let _ = (window, left, top, raise);
+            Err(PlatformError::unsupported("moving a window"))
+        }
     }
 }
 
@@ -122,17 +112,10 @@ pub struct UserInput {
 
 /// What the user is doing. Nothing on Linux, where no program is told.
 pub fn user_input() -> UserInput {
-    #[cfg(target_os = "windows")]
-    {
-        win32::user_input()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        appkit::user_input()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        UserInput::default()
+    cfg_select! {
+        target_os = "windows" => win32::user_input(),
+        target_os = "macos" => appkit::user_input(),
+        target_os = "linux" => UserInput::default(),
     }
 }
 
@@ -140,17 +123,10 @@ pub fn user_input() -> UserInput {
 ///
 /// Fails with [`crate::PlatformError::Unsupported`] on Linux.
 pub fn pointer() -> Result<(f64, f64)> {
-    #[cfg(target_os = "windows")]
-    {
-        win32::pointer()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        appkit::pointer()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Err(PlatformError::unsupported("asking where the pointer is"))
+    cfg_select! {
+        target_os = "windows" => win32::pointer(),
+        target_os = "macos" => appkit::pointer(),
+        target_os = "linux" => Err(PlatformError::unsupported("asking where the pointer is")),
     }
 }
 
@@ -167,21 +143,16 @@ pub unsafe fn window_behind(
     point: (f64, f64),
     windows: &[RawWindowHandle],
 ) -> Result<Option<usize>> {
-    #[cfg(target_os = "windows")]
-    {
-        win32::window_behind(dragged, point, windows)
-    }
-    #[cfg(target_os = "macos")]
-    {
+    cfg_select! {
+        target_os = "windows" => win32::window_behind(dragged, point, windows),
         // SAFETY: forwarded from this function's own contract.
-        unsafe { appkit::window_behind(dragged, point, windows) }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = (dragged, point, windows);
-        Err(PlatformError::unsupported(
-            "looking up the window behind another one",
-        ))
+        target_os = "macos" => unsafe { appkit::window_behind(dragged, point, windows) },
+        target_os = "linux" => {
+            let _ = (dragged, point, windows);
+            Err(PlatformError::unsupported(
+                "looking up the window behind another one",
+            ))
+        }
     }
 }
 
@@ -280,8 +251,7 @@ pub fn beside(
 
 #[cfg(target_os = "windows")]
 mod win32 {
-    use std::io;
-    use std::ptr;
+    use std::{io, ptr};
 
     use raw_window_handle::RawWindowHandle;
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
@@ -335,7 +305,7 @@ mod win32 {
     fn outer_rect(hwnd: HWND) -> Result<RECT> {
         let mut rect = EMPTY;
         // SAFETY: plain call on a window handle; `rect` outlives it.
-        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+        if unsafe { GetWindowRect(hwnd, &raw mut rect) } == 0 {
             return Err(io::Error::last_os_error().into());
         }
         Ok(rect)
@@ -386,14 +356,14 @@ mod win32 {
             rcCaret: EMPTY,
         };
         // SAFETY: read-only query; `info` outlives it. If it fails, no flag is set.
-        unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut info) };
+        unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &raw mut info) };
         info.flags & GUI_INMOVESIZE != 0
     }
 
     pub(super) fn pointer() -> Result<(f64, f64)> {
         let mut point = POINT { x: 0, y: 0 };
         // SAFETY: plain call; `point` outlives it.
-        if unsafe { GetCursorPos(&mut point) } == 0 {
+        if unsafe { GetCursorPos(&raw mut point) } == 0 {
             return Err(io::Error::last_os_error().into());
         }
         Ok((f64::from(point.x), f64::from(point.y)))
@@ -479,7 +449,7 @@ mod win32 {
         let found = unsafe {
             GetMonitorInfoW(
                 MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
-                &mut monitor,
+                &raw mut monitor,
             )
         };
         if found == 0 {
@@ -777,6 +747,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_offers_nothing_of_this() {
+        use std::assert_matches;
+
         let handle = RawWindowHandle::Xlib(raw_window_handle::XlibWindowHandle::new(1));
         // SAFETY: the Linux path never uses the handle.
         let (place, moved, behind) = unsafe {
@@ -786,10 +758,10 @@ mod tests {
                 window_behind(handle, (0., 0.), &[handle]),
             )
         };
-        assert!(matches!(place, Err(PlatformError::Unsupported { .. })));
-        assert!(matches!(moved, Err(PlatformError::Unsupported { .. })));
-        assert!(matches!(behind, Err(PlatformError::Unsupported { .. })));
-        assert!(matches!(pointer(), Err(PlatformError::Unsupported { .. })));
+        assert_matches!(place, Err(PlatformError::Unsupported { .. }));
+        assert_matches!(moved, Err(PlatformError::Unsupported { .. }));
+        assert_matches!(behind, Err(PlatformError::Unsupported { .. }));
+        assert_matches!(pointer(), Err(PlatformError::Unsupported { .. }));
     }
 
     /// A window of a system class that belongs to this thread, and is hidden at first.

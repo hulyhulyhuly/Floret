@@ -4,6 +4,11 @@
 // them (e.g. at login). `cli::run` reattaches to the parent console for
 // command-line output. Debug builds keep their console for logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![warn(dead_code_pub_in_binary)]
+// Settings with their defaults next to them.
+#![feature(default_field_values)]
+// A lock without poisoning.
+#![feature(sync_nonpoison, nonpoison_mutex)]
 
 // GPUI's derive macros and `actions!` expand to `gpui::...` paths. Aliasing the
 // Kit as `gpui` makes those paths resolve through the facade whichever GPUI
@@ -219,8 +224,8 @@ fn start(start_as: GuiStart, inbox: platform_runtime::Inbox, cx: &mut App) -> an
     let state = cx.new(|_| {
         let mut state = AppState::new(dirs, config, locale, library);
         if after_update {
-            let version = [("version", &floret_core::VERSION as &dyn std::fmt::Display)];
-            let message = format_template(AppText::UpdateDone.get(locale), &version);
+            let text = AppText::UpdateDone.get(locale);
+            let message = format_template(text, &[("version", &floret_core::VERSION)]);
             state.push_startup_notice(message, false);
         }
         if let Some(problem) = &config_problem {
@@ -452,6 +457,8 @@ fn init_tracing() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     const NOW: u64 = 1_765_000_000;
@@ -487,7 +494,7 @@ mod tests {
         assert!(!path.exists(), "loading does not create the file");
 
         let mut custom = AppConfig::default();
-        custom.close_to_tray = !custom.close_to_tray;
+        custom.close_to_tray.toggle();
         custom.save(&path).expect("save");
         let (config, problem) = load_config_or_quarantine(&path, NOW);
         assert!(problem.is_none());
@@ -520,10 +527,10 @@ mod tests {
         std::fs::write(&path, "second").expect("write");
         let (_, problem) = load_config_or_quarantine(&path, NOW);
         let second = dir.path().join(format!("config.json.corrupt-{NOW}-1"));
-        assert!(matches!(
+        assert_matches!(
             problem,
             Some(ConfigProblem::Damaged { kept_as: Some(ref kept_as), .. }) if kept_as == &second
-        ));
+        );
         let read = |name: String| std::fs::read_to_string(dir.path().join(name)).expect("kept");
         assert_eq!(read(format!("config.json.corrupt-{NOW}")), "first");
         assert_eq!(read(format!("config.json.corrupt-{NOW}-1")), "second");
@@ -539,11 +546,11 @@ mod tests {
         let kept = dir.path().join(format!("config.json.corrupt-{NOW}"));
         let problem = problem.expect("problem");
         assert!(!problem.lost_data_dir());
-        assert!(matches!(
+        assert_matches!(
             &problem,
             ConfigProblem::PartlyIgnored { ignored, kept_as: Some(kept_as) }
                 if ignored == &["theme"] && kept_as == &kept
-        ));
+        );
         for locale in Locale::ALL {
             let notice = problem.notice(locale);
             assert!(notice.contains("theme"), "{notice}");
@@ -555,10 +562,10 @@ mod tests {
 
         // The next start finds the same file and does not add another copy.
         let (_, problem) = load_config_or_quarantine(&path, NOW + 60);
-        assert!(matches!(
+        assert_matches!(
             problem,
             Some(ConfigProblem::PartlyIgnored { kept_as: Some(ref again), .. }) if again == &kept
-        ));
+        );
         assert_eq!(std::fs::read_dir(dir.path()).expect("list").count(), 2);
     }
 
@@ -576,7 +583,7 @@ mod tests {
         std::fs::create_dir(&path).expect("dir");
         let (config, problem) = load_config_or_quarantine(&path, NOW);
         assert_eq!(config, AppConfig::default());
-        assert!(matches!(problem, Some(ConfigProblem::Unreadable(_))));
+        assert_matches!(problem, Some(ConfigProblem::Unreadable(_)));
         assert!(path.is_dir(), "not renamed");
         assert_eq!(std::fs::read_dir(dir.path()).expect("list").count(), 1);
     }

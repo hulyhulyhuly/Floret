@@ -4,6 +4,13 @@
 //! Markdown helpers. It must never depend on GPUI or any OS-integration crate,
 //! so that everything here stays unit-testable on a headless CI runner.
 
+// Settings with their defaults next to them.
+#![feature(default_field_values)]
+// Casts that say what happens to a number that does not fit.
+#![feature(integer_casts)]
+// Locks without poisoning.
+#![feature(sync_nonpoison, nonpoison_mutex, nonpoison_rwlock)]
+
 pub mod boards;
 mod color;
 pub mod config;
@@ -18,8 +25,8 @@ pub mod search;
 pub mod storage;
 pub mod url;
 
-pub use error::{CoreError, Result};
-pub use fuzzy::fuzzy_score;
+pub use self::error::{CoreError, Result};
+pub use self::fuzzy::fuzzy_score;
 
 /// Stable application identifier used for data directories, autostart entries
 /// and single-instance keys. Changing it orphans existing user data.

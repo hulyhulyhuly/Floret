@@ -10,10 +10,10 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::nonpoison::RwLock;
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use parking_lot::RwLock;
 
 use crate::{PlatformError, Result};
 
@@ -235,6 +235,7 @@ impl HotkeyRegistry {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::cell::RefCell;
     use std::collections::HashSet;
     use std::rc::Rc;
@@ -251,7 +252,7 @@ mod tests {
     #[test]
     fn rejects_invalid_accelerators() {
         let err = parse_accelerator("Ctrl+NotAKey").expect_err("invalid");
-        assert!(matches!(err, PlatformError::InvalidAccelerator { .. }));
+        assert_matches!(err, PlatformError::InvalidAccelerator { .. });
     }
 
     #[test]
@@ -439,7 +440,7 @@ mod tests {
         let err = registry
             .try_rebind(HotkeyAction::NewNote, Some("CmdOrCtrl+Bogus"))
             .expect_err("invalid accelerator");
-        assert!(matches!(err, PlatformError::InvalidAccelerator { .. }));
+        assert_matches!(err, PlatformError::InvalidAccelerator { .. });
         assert_eq!(
             resolves_to(&registry, "CmdOrCtrl+Alt+N"),
             Some(HotkeyAction::NewNote)
@@ -461,7 +462,7 @@ mod tests {
         let err = registry
             .try_rebind(HotkeyAction::NewNote, Some("CmdOrCtrl+Alt+K"))
             .expect_err("refused");
-        assert!(matches!(err, PlatformError::Hotkey(_)));
+        assert_matches!(err, PlatformError::Hotkey(_));
         assert_eq!(
             resolves_to(&registry, "CmdOrCtrl+Alt+N"),
             Some(HotkeyAction::NewNote)
@@ -510,13 +511,13 @@ mod tests {
             registry.try_rebind(HotkeyAction::ToggleNotes, Some("CmdOrCtrl+Alt+N")),
             registry.bind(HotkeyAction::ToggleNotes, "CmdOrCtrl+Alt+N"),
         ] {
-            assert!(matches!(
+            assert_matches!(
                 result,
                 Err(PlatformError::HotkeyInUse {
                     action: HotkeyAction::NewNote,
                     ..
                 })
-            ));
+            );
         }
         assert_eq!(
             resolves_to(&registry, "CmdOrCtrl+Alt+N"),

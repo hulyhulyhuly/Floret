@@ -445,6 +445,8 @@ fn split_command_line(line: &str) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::environment::testing::write_program;
 
@@ -719,10 +721,10 @@ To remove this server, run: claude mcp remove floret -s user
                 new.status(client).expect("status"),
                 ClientStatus::Registered
             );
-            assert!(matches!(
+            assert_matches!(
                 old.status(client).expect("status"),
                 ClientStatus::RegisteredElsewhere { .. }
-            ));
+            );
         }
     }
 
@@ -739,7 +741,7 @@ To remove this server, run: claude mcp remove floret -s user
         entry("/elsewhere/floret-cli", "mcp --read-only");
         let refused = clients.add(AiClient::ClaudeCode).expect_err("refused");
         let message = refused.to_string();
-        assert!(matches!(refused, PlatformError::ForeignRegistration { .. }));
+        assert_matches!(refused, PlatformError::ForeignRegistration { .. });
         assert!(
             message.contains("/elsewhere/floret-cli mcp --read-only"),
             "{message}"
@@ -783,10 +785,10 @@ To remove this server, run: claude mcp remove floret -s user
         setup.write_tool("gemini", "while :; do :; done\n", ":again\ngoto again\n");
         let mut clients = setup.clients("app");
         clients.timeout = Duration::from_secs(1);
-        assert!(matches!(
+        assert_matches!(
             clients.status(AiClient::Gemini),
             Err(PlatformError::CommandTimedOut { seconds: 1, .. })
-        ));
+        );
     }
 
     #[test]
