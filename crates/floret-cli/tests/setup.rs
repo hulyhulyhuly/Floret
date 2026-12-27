@@ -55,7 +55,13 @@ impl Setup {
         let built = env!("CARGO_BIN_EXE_floret-cli");
         // A link is enough, unless the temp dir is on another drive.
         if std::fs::hard_link(built, &program).is_err() {
-            std::fs::copy(built, &program).expect("copy floret-cli");
+            if cfg!(unix) {
+                // By another process, for the same reason as the scripts below.
+                let copied = Command::new("cp").arg(built).arg(&program).status();
+                assert!(copied.expect("cp").success());
+            } else {
+                std::fs::copy(built, &program).expect("copy floret-cli");
+            }
         }
         program
     }

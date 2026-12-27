@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn the_trash_has_a_folder_named_like_each_note() {
         let (dir, store, note) = store();
-        let other = Note::new("milk- and eggs");
+        let other = Note::new("Milk- and eggs");
         store.save(&other).expect("save");
         trash(&dir, &store, &[note.id, other.id]);
         assert_eq!(store.list().expect("list"), []);
@@ -246,7 +246,7 @@ mod tests {
             folder.expect("the folder").count()
         };
         assert_eq!(count("Milk- and eggs"), 3, "text, sidecar and history");
-        assert!(count("milk- and eggs 2") == 2 || count("milk- and eggs") == 2);
+        assert_eq!(count("Milk- and eggs 2"), 2, "text and sidecar");
     }
 
     #[test]
