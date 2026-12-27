@@ -819,6 +819,10 @@ WebView. It contains no source code, stylesheets, artwork or translations from
 Floral Notepaper. See [NOTICE](NOTICE) for details and for third-party
 attributions, such as the bundled [Lucide](https://lucide.dev) icons.
 
+The *Kohaku Gems* theme takes its colors and its name from
+[KohakuTerrarium](https://github.com/Kohaku-Lab/KohakuTerrarium) by
+[Kohaku-Lab](https://github.com/Kohaku-Lab).
+
 Floret also stands on the shoulders of [GPUI](https://www.gpui.rs/) and
 [gpui-component](https://github.com/longbridge/gpui-component) (through
 [`gpui-kit`](https://crates.io/crates/gpui-kit)), and of
