@@ -302,13 +302,7 @@ impl BoardView {
         }
         match drag.action {
             DragAction::Move(_) => self.store_moves(cx),
-            DragAction::Resize(_) => {
-                if let Target::CardCorner(note) = drag.target {
-                    // This is the size to go back to from now on.
-                    self.sizes_before.remove(&note);
-                }
-                self.store_moves(cx);
-            }
+            DragAction::Resize(_) => self.store_size(cx),
             DragAction::Link { from, side, to } => self.finish_link(from, side, to, cx),
             DragAction::Select { .. } => self.tell_active_note(cx),
             DragAction::Nothing | DragAction::Look(_) => {}

@@ -39,6 +39,7 @@ impl Shown {
             .map(|(note, place)| Card {
                 note: *note,
                 area: card_at(*place),
+                ..
             })
             .collect();
         shown.change(|board| board.add_cards(cards).expect("room"), cx);

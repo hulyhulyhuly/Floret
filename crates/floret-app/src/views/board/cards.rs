@@ -1,5 +1,8 @@
 //! What a card shows of its note: the title, and as much of the text as there is room for.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use floret_core::boards::Area;
 use floret_core::config::AppConfig;
 use floret_core::i18n::TextKey;
@@ -42,6 +45,8 @@ const MIN_TEXT_SIZE: f32 = 4.;
 /// and it would take too long to draw so many texts.
 pub(super) const MAX_SMALL_TEXTS: usize = 100;
 const CORNER_RADIUS: f32 = 8.;
+/// The height of what is above the text.
+const HEADER: f32 = 28.;
 
 /// The note of a card, ready to be drawn. It is only read again if it has changed.
 #[derive(Default)]
@@ -51,6 +56,8 @@ pub(super) struct CardText {
     progress: TaskProgress,
     /// Only once it has been shown. With little zoom there are many cards without it.
     text: Option<(NoteText, Entity<TextViewState>)>,
+    /// A zoom, and the height that the note needed the last time that it was drawn.
+    pub seen: Rc<Cell<Option<(f32, f32)>>>,
 }
 
 impl CardText {
@@ -64,18 +71,27 @@ impl CardText {
         }
     }
 
-    /// Takes over the text of the note as it is now, for a card with this area.
-    pub fn read_text(&mut self, note: NoteId, area: Area, app: &Entity<AppState>, cx: &mut App) {
+    /// Takes over the text of the note as it is now, for a card with this area. Returns
+    /// whether it had another one before.
+    pub fn read_text(
+        &mut self,
+        note: NoteId,
+        area: Area,
+        app: &Entity<AppState>,
+        cx: &mut App,
+    ) -> bool {
+        let is_first = self.text.is_none();
         let (text, _) = self.text.get_or_insert_with(|| {
             let view = cx.new(|cx| TextViewState::markdown("", cx));
             (NoteText::new(app.read(cx)), view)
         });
         let state = app.read(cx);
-        if let Some(note) = state.note(note) {
-            let font_size = f32::from(state.config().font_size);
-            let shown = visible_part(text_below_title(note), area, font_size);
-            text.set(Some(note.id), shown, state);
-        }
+        let Some(note) = state.note(note) else {
+            return false;
+        };
+        let font_size = f32::from(state.config().font_size);
+        let shown = visible_part(text_below_title(note), area, font_size);
+        text.set(Some(note.id), shown, state) && !is_first
     }
 
     /// What shows the text, once that has been read.
@@ -107,6 +123,7 @@ impl BoardView {
     ) {
         let app = self.app.clone();
         let sight = viewport.in_sight();
+        let mut changed = Vec::new();
         for (id, area) in &self.scene.cards {
             let state = app.read(cx);
             let Some(note) = state.note(*id).filter(|_| area.overlaps(sight)) else {
@@ -114,9 +131,12 @@ impl BoardView {
             };
             let card = self.cards.entry(*id).or_default();
             card.read_title(note, state);
-            if shows_text {
-                card.read_text(*id, *area, &app, cx);
+            if shows_text && card.read_text(*id, *area, &app, cx) {
+                changed.push(*id);
             }
+        }
+        for id in changed {
+            self.follow_note(id, cx);
         }
     }
 
@@ -127,7 +147,7 @@ impl BoardView {
         viewport: Viewport,
         shows_text: bool,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let card = self.cards.get(&id)?;
         let color = self.app.read(cx).note(id)?.color;
@@ -135,7 +155,7 @@ impl BoardView {
         let place = viewport.place_of(area);
         let zoom = viewport.camera.zoom;
         let content = if zoom >= MIN_TILE_ZOOM {
-            self.render_near(id, card, zoom, false, window, cx)?
+            self.render_near(id, card, zoom, Some(area.height), window, cx)?
         } else {
             let text = card.text.as_ref().filter(|_| shows_text).map(|text| {
                 let size = CardSize::at(zoom, self.app.read(cx).config(), window, cx);
@@ -163,16 +183,16 @@ impl BoardView {
         Some(element.into_any_element())
     }
 
-    /// The card the way a tile looks, which is cut off where the card ends. `is_whole` is for
-    /// finding out how large all of it is.
+    /// The card the way a tile looks. It is cut off where the card ends, which is `height`
+    /// high. Without that, this is for finding out how large all of it is.
     pub(super) fn render_near(
         &self,
         id: NoteId,
         card: &CardText,
         zoom: f32,
-        is_whole: bool,
+        height: Option<f32>,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let state = self.app.read(cx);
         let note = state.note(id)?;
@@ -180,14 +200,14 @@ impl BoardView {
         let palette = note_palette_for(note.color, cx);
         let size = CardSize::at(zoom, state.config(), window, cx);
         let title = div().text_sm().font_medium().child(card.title.clone());
-        let title = if is_whole {
+        let title = if height.is_none() {
             title.whitespace_nowrap()
         } else {
             title.flex_1().min_w_0().truncate()
         };
         let header = h_flex()
             .flex_none()
-            .h(ui_rems(28.))
+            .h(ui_rems(HEADER))
             .px(ui_rems(10.))
             .gap(ui_rems(6.))
             .rounded_t(ui_rems(CORNER_RADIUS - 1.))
@@ -202,13 +222,25 @@ impl BoardView {
             });
         let text = render_text(id, card.text.as_ref()?, size, window, cx);
         let content = v_flex().w_full().child(header);
-        let content = if is_whole {
-            content.child(text)
-        } else {
-            let text = div().flex_1().min_h_0().overflow_hidden().child(text);
-            content.h_full().child(text)
+        let Some(height) = height else {
+            return Some(Scaled::new(size.rem, content.child(text)).into_any_element());
         };
-        Some(Scaled::new(size.rem, content).into_any_element())
+        let text = div()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .when(self.scene.whole.contains(&id), |this| {
+                let header = ui_rems(HEADER).to_pixels(size.rem);
+                this.on_children_prepainted(Self::watch_height(
+                    id,
+                    card,
+                    height,
+                    (header, zoom),
+                    cx,
+                ))
+            })
+            .child(text);
+        Some(Scaled::new(size.rem, content.h_full().child(text)).into_any_element())
     }
 }
 

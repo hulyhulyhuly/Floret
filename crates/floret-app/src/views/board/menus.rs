@@ -100,6 +100,7 @@ fn card_items(
 ) -> PopupMenu {
     let this = view.read(cx);
     let is_one_of_several = this.is_one_of_several(Target::Card(note));
+    let is_whole = this.are_whole(&[note]);
     let missing_links = this.missing_links(note, cx);
     let shares_window = this.app.read(cx).tile_group(note).is_some();
     let several = |menu: PopupMenu| {
@@ -125,7 +126,10 @@ fn card_items(
         .item(
             PopupMenuItem::new(tr_app(cx, AppText::ShowWholeCard))
                 .icon(Icon::new(Lucide::Scaling))
-                .on_click(act(view, move |this, _, cx| this.fit_card(note, false, cx))),
+                .checked(is_whole)
+                .on_click(act(view, move |this, _, cx| {
+                    this.toggle_whole_cards(&[note], cx);
+                })),
         )
         .when(missing_links > 0, |menu| {
             menu.item(

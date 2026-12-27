@@ -22,7 +22,7 @@ use floret_core::storage::{
 use floret_core::{CoreError, Result};
 use jiff::Timestamp;
 
-use crate::open_board::{HistoryStep, OpenBoard};
+use crate::open_board::{HistoryStep, LinkStep, OpenBoard, Step, StoredLinks};
 use crate::pending::PendingChanges;
 
 /// Sidebar category selection.
@@ -350,7 +350,7 @@ impl NoteLibrary {
         let mut preview = self.require(source)?.clone();
         preview.forget_links(|id| gone.contains(&id));
         preview.link_to(target, None)?;
-        self.modify(source, |note| {
+        self.change_link(source, target, |note| {
             note.forget_links(|id| gone.contains(&id));
             note.link_to(target, None).unwrap_or(false)
         })
@@ -358,10 +358,53 @@ impl NoteLibrary {
 
     pub fn unlink_notes(&mut self, source: NoteId, target: NoteId) -> Result<bool> {
         let gone = self.deleted_targets(source)?;
-        self.modify(source, |note| {
+        self.change_link(source, target, |note| {
             note.forget_links(|id| gone.contains(&id));
             note.unlink_from(target)
         })
+    }
+
+    /// Has `change` do something to the link from `source` to `target`, which can be taken
+    /// back on the open board.
+    fn change_link(
+        &mut self,
+        source: NoteId,
+        target: NoteId,
+        change: impl Fn(&mut Note) -> bool,
+    ) -> Result<bool> {
+        let before = self.stored_links([source, target]);
+        let result = self.modify(source, change);
+        let after = self.stored_links([source, target]);
+        if let (Some(open), Some(before), Some(after)) = (&mut self.open_board, before, after)
+            && before != after
+        {
+            open.accept_links(LinkStep { before, after });
+        }
+        result
+    }
+
+    /// The links between two notes, as they are stored with these. `None` if one of the notes
+    /// does not exist.
+    fn stored_links(&self, notes: [NoteId; 2]) -> Option<StoredLinks> {
+        let [first, second] = notes;
+        let link = |from, to| Some(self.note(from)?.link_with(to).cloned());
+        Some(StoredLinks {
+            notes,
+            links: [link(first, second)?, link(second, first)?],
+        })
+    }
+
+    /// Does what a step of the open board says to the links between two notes. `Ok(false)`
+    /// if somebody else has changed them in the meantime, who knows better.
+    fn relink(&mut self, LinkStep { before, after }: &LinkStep) -> Result<bool> {
+        if self.stored_links(before.notes).as_ref() != Some(before) {
+            return Ok(false);
+        }
+        let [first, second] = after.notes;
+        let [there, back] = &after.links;
+        self.modify(first, |note| note.restore_link(second, there.as_ref()))?;
+        self.modify(second, |note| note.restore_link(first, back.as_ref()))?;
+        Ok(true)
     }
 
     /// The notes that `source` links to and that no longer exist. One that merely
@@ -655,26 +698,57 @@ impl NoteLibrary {
         Ok((result, open.accept(stored)))
     }
 
-    /// Takes the last change to the layout of the open board back, or makes it again.
-    /// `Ok(false)` if there is none.
+    /// Takes the last change to the open board back, or makes it again: to its layout, and to
+    /// the links between its notes. `Ok(false)` if there is none.
     pub fn step_board(&mut self, step: HistoryStep) -> Result<bool> {
         self.ensure_writable()?;
-        let open = self.open_board.as_mut().ok_or(NO_BOARD)?;
-        let Some(layout) = open.layout_after(step).cloned() else {
-            return Ok(false);
-        };
-        let (stored, ()) = self.store.update_board(open.board().id, |board| {
-            board.restore_layout(layout);
-            Ok::<_, CoreError>(())
-        })?;
-        open.accept_step(step, stored);
-        Ok(true)
+        // Links are not only a matter of the board.
+        let mut open = self.open_board.take().ok_or(NO_BOARD)?;
+        let result = self.take_step(&mut open, step);
+        self.open_board = Some(open);
+        result
+    }
+
+    fn take_step(&mut self, open: &mut OpenBoard, step: HistoryStep) -> Result<bool> {
+        while let Some(Step { layout, links }) = open.next(step).cloned() {
+            let mut relinked = Vec::new();
+            for link in links {
+                if self.relink(&link)? {
+                    relinked.push(link);
+                }
+            }
+            if relinked.is_empty() && layout == open.board().layout() {
+                // It was about links that are not what they were any more.
+                open.skip(step);
+                continue;
+            }
+            let (stored, ()) = self.store.update_board(open.board().id, |board| {
+                board.restore_layout(layout);
+                Ok::<_, CoreError>(())
+            })?;
+            open.accept_step(step, stored, relinked);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Whether [`Self::step_board`] would do anything.
     pub fn can_step_board(&self, step: HistoryStep) -> bool {
         let open = self.open_board.as_ref();
-        open.is_some_and(|open| open.layout_after(step).is_some())
+        open.is_some_and(|open| open.next(step).is_some())
+    }
+
+    /// How many changes have been made to the open board; see [`Self::join_board_steps`].
+    pub fn board_steps(&self) -> usize {
+        self.open_board.as_ref().map_or(0, OpenBoard::step_count)
+    }
+
+    /// Has everything be a single step for [`Self::step_board`] that was done to the open
+    /// board since [`Self::board_steps`] was `count`.
+    pub fn join_board_steps(&mut self, count: usize) {
+        if let Some(open) = &mut self.open_board {
+            open.join_steps(count);
+        }
     }
 
     /// Stores what is in sight on the open board, for when it is opened again.
@@ -727,7 +801,7 @@ impl NoteLibrary {
         // Says what is wrong before the store is asked: `modify` cannot.
         let mut preview = self.require(source)?.clone();
         preview.link_to(target, Some(label))?;
-        self.modify(source, |note| {
+        self.change_link(source, target, |note| {
             note.link_to(target, Some(label)).unwrap_or(false)
         })
     }
@@ -1237,7 +1311,7 @@ mod tests {
 
     fn card(note: NoteId, x: f32) -> Card {
         let area = Area::new(x, 0., 200., 100.);
-        Card { note, area }
+        Card { note, area, .. }
     }
 
     #[test]
@@ -1307,6 +1381,52 @@ mod tests {
         busy(library.create_board("Another").map(drop));
         busy(library.delete_board(DeleteMode::Permanent).map(drop));
         library.open_board(None, "Board").expect("only to look at");
+    }
+
+    #[test]
+    fn links_on_a_board_can_be_taken_back() {
+        let (_dir, mut library) = library();
+        let [a, b, c] = ["a", "b", "c"].map(|body| {
+            let note = library.create_note(body, "", NoteColor::Yellow);
+            note.expect("create").id
+        });
+        library.open_board(None, "Board").expect("open");
+        let cards = |board: &mut Board| board.add_cards([card(a, 0.), card(b, 300.)]);
+        library.change_board(cards).expect("change");
+        let label = |library: &NoteLibrary| {
+            let note = library.note(a).expect("a note");
+            note.link_with(b).map(|link| link.label.clone())
+        };
+        let undo = |library: &mut NoteLibrary| library.step_board(HistoryStep::Undo);
+
+        library.link_notes(a, b).expect("link");
+        library.label_link(a, b, "next").expect("label");
+        library.unlink_notes(a, b).expect("unlink");
+        assert_eq!(label(&library), None);
+        assert!(undo(&mut library).expect("undo"));
+        assert_eq!(label(&library), Some(Some("next".to_owned())));
+        assert!(undo(&mut library).expect("undo"));
+        assert_eq!(label(&library), Some(None));
+        assert!(library.step_board(HistoryStep::Redo).expect("redo"));
+        assert_eq!(label(&library), Some(Some("next".to_owned())));
+        let on_disk = reloaded(&library);
+        assert_eq!(label(&on_disk), label(&library));
+
+        // Something that the board does not show is no step of it.
+        let steps = library.board_steps();
+        library.link_notes(a, c).expect("link");
+        assert_eq!(library.board_steps(), steps);
+
+        // Somebody else has changed the link since, and only the cards are left to go back.
+        let other = FsNoteStore::open(library.store().data_dir()).expect("open");
+        other
+            .update_note(a, |note| note.link_to(b, Some("then")))
+            .expect("elsewhere");
+        library.reload().expect("reload");
+        assert!(undo(&mut library).expect("undo"));
+        assert_eq!(label(&library), Some(Some("then".to_owned())));
+        assert!(library.board().expect("open").cards().is_empty());
+        assert!(!undo(&mut library).expect("nothing left"));
     }
 
     #[test]

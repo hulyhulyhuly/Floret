@@ -313,7 +313,7 @@ impl CanvasImport<'_> {
         };
         self.by_node.insert(node.id.clone(), note);
         let area = node.area();
-        self.board.add_cards([Card { note, area }])
+        self.board.add_cards([Card { note, area, .. }])
     }
 
     /// The note for `node`: the one that is there already, if that says the same as `new`.
@@ -510,6 +510,7 @@ mod tests {
         let cards = notes.iter().enumerate().map(|(index, note)| Card {
             note: note.id,
             area: Area::new(index as f32 * 300., 0., 200., 100.),
+            ..
         });
         board.add_cards(cards).expect("room");
         store.create_board(&board).expect("create");

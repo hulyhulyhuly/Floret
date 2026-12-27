@@ -1227,15 +1227,30 @@ impl AppState {
         self.answer(result.map(drop), cx)
     }
 
-    /// Takes the last change to the layout of the open board back, or makes it again.
+    /// Takes the last change to the open board back, or makes it again.
     pub fn step_board(&mut self, step: HistoryStep, cx: &mut Context<Self>) {
+        let links = self.links_version();
         let result = self.library.step_board(step);
         self.report(result, cx);
-        cx.notify();
+        if self.links_version() == links {
+            cx.notify();
+        } else {
+            self.notes_changed(cx);
+        }
     }
 
     pub fn can_step_board(&self, step: HistoryStep) -> bool {
         self.library.can_step_board(step)
+    }
+
+    /// See [`NoteLibrary::board_steps`].
+    pub fn board_steps(&self) -> usize {
+        self.library.board_steps()
+    }
+
+    /// See [`NoteLibrary::join_board_steps`].
+    pub fn join_board_steps(&mut self, count: usize) {
+        self.library.join_board_steps(count);
     }
 
     /// Stores what is in sight on the open board, unless that is not possible right now.
@@ -1305,6 +1320,7 @@ impl AppState {
         label: &str,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        let steps = self.board_steps();
         let mut result = self.library.label_link(link.from, link.to, label);
         // There can be one for each direction, but only one is shown.
         let goes_back = self
@@ -1316,6 +1332,7 @@ impl AppState {
                 Ok(changed || back)
             });
         }
+        self.join_board_steps(steps);
         if matches!(result, Ok(true)) {
             self.notes_changed(cx);
         }

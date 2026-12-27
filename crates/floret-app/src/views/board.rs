@@ -33,7 +33,7 @@ mod viewport;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use floret_core::boards::{Area, BoardId, Camera, MAX_ZOOM, MIN_ZOOM};
+use floret_core::boards::{Area, Board, BoardId, Camera, MAX_ZOOM, MIN_ZOOM};
 use floret_core::model::NoteId;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
@@ -111,10 +111,10 @@ pub(crate) struct BoardView {
     drag: Option<Drag>,
     /// Where things are on their way to another place, which is not stored yet.
     moves: Moves,
-    /// The card that is about to get as large as its note.
-    fitting: Option<Fitting>,
-    /// How large cards were before they got as large as their notes.
-    sizes_before: HashMap<NoteId, (f32, f32)>,
+    /// The cards whose notes are being measured.
+    fittings: Vec<Fitting>,
+    /// How high cards are that follow their notes, as far as that has been worked out.
+    heights: HashMap<NoteId, f32>,
     /// What the menu was opened for, and at which point of the board.
     menu_target: (Target, (f32, f32)),
     focus_handle: FocusHandle,
@@ -157,8 +157,8 @@ impl BoardView {
             hover: Target::Board,
             drag: None,
             moves: Moves::default(),
-            fitting: None,
-            sizes_before: HashMap::new(),
+            fittings: Vec::new(),
+            heights: HashMap::new(),
             menu_target: (Target::Board, (0., 0.)),
             focus_handle: cx.focus_handle(),
             camera_save: None,
@@ -202,8 +202,8 @@ impl BoardView {
             self.hover = Target::Board;
             self.drag = None;
             self.moves = Moves::default();
-            self.fitting = None;
-            self.sizes_before.clear();
+            self.fittings.clear();
+            self.heights.clear();
             // What is still to be stored is of the other board.
             self.camera_save = None;
             self.moves_save = None;
@@ -220,7 +220,7 @@ impl BoardView {
             Scene::new(
                 board,
                 &state.links_between(&notes),
-                &self.moves,
+                &self.unstored_places(board),
                 |note| state.note(note).is_some(),
                 &self.selection.cards,
             )
@@ -231,6 +231,25 @@ impl BoardView {
             self.cards.retain(|note, _| shown.contains(note));
         }
         cx.notify();
+    }
+
+    /// Where things are somewhere else than `board` says.
+    fn unstored_places(&self, board: &Board) -> Moves {
+        let mut places = self.moves.clone();
+        let whole = board
+            .cards()
+            .iter()
+            .filter(|card| card.size_before.is_some());
+        for card in whole {
+            if let Some(height) = self.heights.get(&card.note) {
+                let area = Area {
+                    height: *height,
+                    ..card.area
+                };
+                places.cards.entry(card.note).or_insert(area);
+            }
+        }
+        places
     }
 
     /// Stores what has not been stored yet.
@@ -468,7 +487,7 @@ impl BoardView {
     fn open(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             Target::Card(note) | Target::Dot(note, _) => self.edit_note(note, cx),
-            Target::CardCorner(note) => self.fit_card(note, true, cx),
+            Target::CardCorner(note) => self.toggle_whole_cards(&[note], cx),
             Target::Frame(frame) | Target::FrameCorner(frame) => {
                 self.prompt_frame_title(frame, window, cx);
             }
@@ -507,7 +526,7 @@ impl Render for BoardView {
         self.read_cards(viewport, shows_text, cx);
         let ground = self.render_ground(viewport, cx);
         let picture = self.render_picture(viewport, shows_text, window, cx);
-        let fitting = self.render_fitting(window, cx);
+        let fittings = self.render_fittings(window, cx);
         let surface = self.render_surface(cx);
         v_flex()
             .size_full()
@@ -549,7 +568,7 @@ impl Render for BoardView {
                     .bg(cx.theme().background)
                     .child(ground)
                     .children(picture)
-                    .children(fitting)
+                    .children(fittings)
                     .child(surface),
             )
     }

@@ -16,6 +16,7 @@ use super::cards::{MAX_SMALL_TEXTS, MIN_TILE_ZOOM};
 use super::scene::Selection;
 use super::testing::{Shown, card_at};
 use crate::actions::CloseNoteBesideBoard;
+use crate::open_board::HistoryStep;
 use crate::test_app::{bounds, close, press};
 
 const NONE: Modifiers = Modifiers {
@@ -302,7 +303,7 @@ fn a_card_gets_as_wide_as_the_lines_of_its_note(cx: &mut TestAppContext) {
 
     // One that has been made wider stays that wide.
     let wide = Area::new(0., 300., 1_000., 100.);
-    shown.change(|board| board.place_card(shown.app.notes[2], wide), cx);
+    shown.change(|board| board.resize_card(shown.app.notes[2], wide), cx);
     double_click_corner(&shown, 2, cx);
     let area = shown.area(2, cx);
     assert!(
@@ -333,15 +334,84 @@ fn a_card_goes_back_to_the_size_that_somebody_gave_it(cx: &mut TestAppContext) {
     double_click_corner(&shown, 0, cx);
     assert_eq!(shown.area(0, cx), given);
 
-    // The entry in the menu never makes it smaller again.
-    for _ in 0..2 {
-        shown.call(
-            |view, _, cx| view.fit_card(shown.app.notes[0], false, cx),
-            cx,
-        );
+    // It remembers that also after it was closed.
+    double_click_corner(&shown, 0, cx);
+    close(shown.window, cx);
+    let shown = shown.in_window_again(cx);
+    assert_eq!(shown.area(0, cx).height, whole.height);
+    double_click_corner(&shown, 0, cx);
+    assert_eq!(shown.area(0, cx), given);
+}
+
+#[gpui_kit::test]
+fn several_cards_become_as_large_as_their_notes_at_once(cx: &mut TestAppContext) {
+    let long = |count| "A line\n\n".repeat(count);
+    let shown = Shown::start(&[&long(20), &long(30)], &PLACES, cx);
+    let notes = shown.app.notes.clone();
+    let heights = |cx: &TestAppContext| [0, 1].map(|index| shown.area(index, cx).height);
+    let toggle = |cx: &mut TestAppContext| {
+        shown.call(|view, _, cx| view.toggle_whole_cards(&notes, cx), cx);
         shown.rest(cx);
-        assert_eq!(shown.area(0, cx).height, whole.height);
+    };
+    let before = heights(cx);
+    toggle(cx);
+    let whole = heights(cx);
+    assert!(before[0] < whole[0] && whole[0] < whole[1], "{whole:?}");
+    assert!([0, 1].into_iter().all(|ix| shows_everything(&shown, ix, cx)));
+
+    // One of them has another size again, so both of them get as large as their notes.
+    double_click_corner(&shown, 0, cx);
+    toggle(cx);
+    assert_eq!(heights(cx), whole);
+    toggle(cx);
+    assert_eq!(heights(cx), before);
+    shown.keys("secondary-z", cx);
+    assert_eq!(heights(cx), whole, "one step for both of them");
+}
+
+#[gpui_kit::test]
+fn a_card_that_shows_all_of_its_note_gets_higher_and_lower_with_that(cx: &mut TestAppContext) {
+    let text = |count| format!("# A\n\n{}", "A line\n\n".repeat(count));
+    let shown = Shown::start(&[&text(20), &text(20)], &PLACES, cx);
+    double_click_corner(&shown, 0, cx);
+    let stored = shown.board(cx);
+    let height = |index: usize, cx: &mut TestAppContext| {
+        let view = shown.view(cx);
+        let note = shown.app.notes[index];
+        view.read_with(cx, |view, _| view.scene.card(note).expect("a card").height)
+    };
+    let before = height(0, cx);
+    let mut heights = Vec::new();
+    // Near and from far away.
+    for (count, zoom) in [(40, 1.), (3, 0.3), (20, 0.8)] {
+        look_at(&shown, 0, zoom, cx);
+        for note in &shown.app.notes[..2] {
+            shown.app.edit_elsewhere(*note, &text(count), cx);
+        }
+        shown.rest(cx);
+        assert!(shows_everything(&shown, 0, cx), "{count}");
+        heights.push(height(0, cx));
     }
+    let [higher, lower, back] = heights[..] else {
+        unreachable!("three texts");
+    };
+    assert!(higher > 1.5 * before && lower < before / 2.);
+    assert_eq!(back, before);
+    assert_eq!(height(1, cx), CARD_SIZE.1, "nobody has asked for that");
+    // Nothing has been done to the board, and there is nothing to take back.
+    assert_eq!(shown.board(cx).layout(), stored.layout());
+
+    // Wherever it is put, it still does.
+    shown.app.edit_elsewhere(shown.app.notes[0], &text(10), cx);
+    let (x, y) = on_title(shown.area(0, cx));
+    look_at(&shown, 0, 1., cx);
+    shown.drag((x, y), (x + 50., y), NONE, cx);
+    assert_eq!(shown.area(0, cx).height, height(0, cx));
+    shown.app.edit_elsewhere(shown.app.notes[0], &text(20), cx);
+    assert_eq!(height(0, cx), before);
+    // Going back to where it was leaves it as high as it is.
+    shown.keys("secondary-z", cx);
+    assert_eq!(height(0, cx), before);
 }
 
 #[gpui_kit::test]
@@ -358,6 +428,7 @@ fn a_card_shows_its_text_as_long_as_that_can_be_seen(cx: &mut TestAppContext) {
     let more = shown.app.notes.iter().map(|note| Card {
         note: *note,
         area: card_at((3_000., 0.)),
+        ..
     });
     shown.change(|board| board.add_cards(more).expect("room"), cx);
     let mut has_text = |zoom| {
@@ -503,6 +574,47 @@ fn delete_removes_a_link_unless_the_text_has_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn undo_also_takes_links_back(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    let notes = shown.app.notes.clone();
+    let (x, y) = on_title(shown.area(1, cx));
+    shown.drag((x, y), (x + 100., y), NONE, cx);
+    let dot = CardSide::Right.middle_of(shown.area(0, cx));
+    shown.drag(dot, shown.area(1, cx).center(), NONE, cx);
+    shown.call(|view, _, cx| view.link(notes[1], notes[0], cx), cx);
+    // Both ways are one line, which is removed as a whole, and comes back as one.
+    let line = (430., CARD_SIZE.1 / 2.);
+    shown.click(line, NONE, cx);
+    shown.keys("delete", cx);
+    assert!(!shown.links(0, 1, cx) && !shown.links(1, 0, cx));
+    shown.keys("secondary-z", cx);
+    assert!(shown.links(0, 1, cx) && shown.links(1, 0, cx));
+
+    shown.keys("secondary-z", cx);
+    assert!(shown.links(0, 1, cx) && !shown.links(1, 0, cx));
+    shown.keys("secondary-z", cx);
+    assert!(!shown.links(0, 1, cx));
+    assert_eq!(shown.area(1, cx), card_at((500., 0.)), "that was before");
+    shown.keys("secondary-shift-z", cx);
+    assert!(shown.links(0, 1, cx) && !shown.links(1, 0, cx));
+}
+
+#[gpui_kit::test]
+fn a_linked_note_goes_from_the_board_together_with_its_line(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    let dot = CardSide::Right.middle_of(shown.area(0, cx));
+    shown.drag(dot, (500., 90.), NONE, cx);
+    let counts = |cx: &mut TestAppContext| shown.view(cx).read_with(cx, |view, _| view.counts());
+    assert_eq!(counts(cx), (2, 1));
+    shown.keys("escape", cx);
+    shown.call(|view, _, cx| view.step(HistoryStep::Undo, cx), cx);
+    assert_eq!(counts(cx), (1, 0));
+    assert_eq!(note_count(&shown, cx), 2, "only the board is as it was");
+    shown.call(|view, _, cx| view.step(HistoryStep::Redo, cx), cx);
+    assert_eq!(counts(cx), (2, 1));
+}
+
+#[gpui_kit::test]
 fn a_link_gets_a_label(cx: &mut TestAppContext) {
     let shown = Shown::start(&["one", "two"], &PLACES, cx);
     let notes = shown.app.notes.clone();
@@ -624,6 +736,7 @@ fn all_of_a_board_that_nobody_has_seen_is_shown(cx: &mut TestAppContext) {
     let cards = cards.map(|(note, place)| Card {
         note: *note,
         area: card_at(place),
+        ..
     });
     board.add_cards(cards).expect("room");
     store.create_board(&board).expect("stored");

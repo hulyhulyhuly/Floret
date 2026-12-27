@@ -260,6 +260,7 @@ mod tests {
         let card = |note, x| Card {
             note,
             area: Area::new(x, 0.4, 200., 100.6),
+            ..
         };
         let mut board = Board::new("Plan").expect("a name");
         board
