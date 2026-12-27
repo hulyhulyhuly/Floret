@@ -48,6 +48,8 @@ app_text_catalog! {
     SelectOrCreateNote => "Select a note, or create a new one.", "選擇一則筆記，或建立新筆記。", "选择一条笔记，或新建笔记。";
     TitlePlaceholderHint => "Title (optional)", "標題（選填）", "标题（可选）";
     EditorPlaceholder => "Start writing in Markdown…", "開始用 Markdown 書寫…", "开始用 Markdown 书写…";
+    // In the menu of the toolbar. Placeholders: `{level}`, from 1 to 6.
+    HeadingLevel => "Heading {level}", "標題 {level}", "标题 {level}";
 
     // The entry in the "Move to Category" menus.
     NewCategoryMenu => "New Category…", "新增分類…", "新建分类…";

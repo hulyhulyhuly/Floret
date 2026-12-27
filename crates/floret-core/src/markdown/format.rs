@@ -701,6 +701,13 @@ fn target_lines(lines: &[LineInfo]) -> Vec<&LineInfo> {
     }
 }
 
+/// The level of the heading at `position`, if there is one.
+pub fn heading_level(text: &str, position: usize) -> Option<u8> {
+    let position = text.floor_char_boundary(position);
+    let lines = covered_lines(text, &(position..position));
+    lines.first()?.heading.map(|(level, _)| level)
+}
+
 fn toggle_heading(text: &str, selection: Range<usize>, level: u8) -> (String, Range<usize>) {
     let lines = covered_lines(text, &selection);
     let targets = target_lines(&lines);
@@ -1250,6 +1257,17 @@ mod tests {
         );
         assert_eq!(run("> quote|d", FormatAction::Heading(1)), "> # quote|d");
         assert_eq!(run("- ite|m", FormatAction::Heading(2)), "- ## ite|m");
+    }
+
+    #[test]
+    fn the_level_is_that_of_the_line_with_the_cursor() {
+        let text = "# one\n> ### 三\n- ## two\ntext\n#tag";
+        let level = |line: &str| heading_level(text, text.find(line).expect("line") + line.len());
+        assert_eq!(level("# one"), Some(1));
+        assert_eq!(level("> ### 三"), Some(3));
+        assert_eq!(level("- ## two"), Some(2));
+        assert_eq!(level("text"), None);
+        assert_eq!(level("#tag"), None);
     }
 
     #[test]

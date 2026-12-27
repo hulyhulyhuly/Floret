@@ -20,7 +20,8 @@ use floret_core::storage::{AppDirs, DeleteMode, FsNoteStore, NoteStore as _};
 use gpui_kit::base::Root;
 use gpui_kit::{
     Action, AnyWindowHandle, AppContext as _, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke,
-    Modifiers, Pixels, Point, Render, Size, TestAppContext, VisualTestContext,
+    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, Size,
+    TestAppContext, VisualTestContext,
 };
 
 use crate::state::{AppState, FloretAppGlobal, open_library};
@@ -90,6 +91,13 @@ impl TestApp {
         self.state
             .read_with(cx, |state, _| state.windows.tile_windows.get(&id).copied())
             .expect("the tile opened")
+    }
+
+    /// The note that is selected in the main window.
+    pub fn active(&self, cx: &TestAppContext) -> NoteId {
+        self.state
+            .read_with(cx, |state, _| state.active_note_id())
+            .expect("a note is selected")
     }
 
     /// Sets the UI scale, as the settings and the zoom shortcuts do.
@@ -239,6 +247,25 @@ pub fn point_at(window: AnyWindowHandle, position: Point<Pixels>, cx: &mut TestA
 pub fn click(window: AnyWindowHandle, position: Point<Pixels>, cx: &mut TestAppContext) {
     point_at(window, position, cx);
     VisualTestContext::from_window(window, cx).simulate_click(position, Modifiers::none());
+}
+
+/// Clicks twice at `position`, as fast as it takes for a double click.
+pub fn double_click(window: AnyWindowHandle, position: Point<Pixels>, cx: &mut TestAppContext) {
+    click(window, position, cx);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..MouseDownEvent::default()
+    });
+    visual.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..MouseUpEvent::default()
+    });
+    cx.run_until_parked();
 }
 
 /// Closes a window like its close button does.

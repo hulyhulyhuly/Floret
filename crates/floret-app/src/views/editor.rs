@@ -1,4 +1,4 @@
-//! The Markdown note editor pane, shared by the main window and quick notes.
+//! The Markdown note editor pane, shared by the main window, tiles and quick notes.
 //!
 //! The pane owns the text while the user types and writes it back to
 //! [`AppState`] after the configured auto-save delay, on blur, on
@@ -8,34 +8,42 @@
 //! cannot be saved is retried; if the pane lets go of the note first, the app
 //! state keeps it ([`AppState::keep_unsaved_body`]).
 //!
+//! Every note has an editor of its own ([`kept`]), so whoever comes back to one
+//! finds the cursor where it was and can undo what they did there.
+//!
 //! Formatting shortcuts ([`ApplyFormat`], [`InsertImage`], …) are bound in
 //! [`EDITOR_CONTEXT`] by [`crate::actions`]; the toolbar tooltips show them.
+//! What `Enter`, `Tab` and `[[` do on top of editing text is in [`typing`].
 
-use std::io::Cursor;
+mod images;
+mod kept;
+#[cfg(test)]
+mod testing;
+mod toolbar;
+mod typing;
+
 use std::ops::Range;
-use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
-use floret_core::i18n::{Locale, TextKey};
+use floret_core::i18n::Locale;
 use floret_core::markdown::FormatAction;
 use floret_core::model::NoteId;
-use floret_core::storage::{IMAGE_EXTENSIONS, MAX_IMAGE_BYTES};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, TabSize};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, TabSize, highlight_characters};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity, EntityInputHandler as _,
-    EventEmitter, FocusHandle, Focusable, ImageFormat, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div, px,
+    App, AppContext as _, Context, Entity, EntityInputHandler as _, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Task, Window, div,
 };
 
-use crate::actions::{ApplyFormat, EDITOR_CONTEXT, InsertImage, PasteImage, SaveNote, ShortcutId};
-use crate::assets::Lucide;
+use self::kept::{KeptEditors, NoteEditor};
+use self::typing::LinkOffer;
+use crate::actions::{ApplyFormat, EDITOR_CONTEXT, SaveNote};
 use crate::state::{AppEvent, AppState, FloretAppGlobal, SAVE_RETRY_DELAY};
-use crate::text::{AppText, tr, tr_app, tr_app_fmt};
-use crate::theme::{note_text_size, ui_rems};
-use crate::views::widgets::image_open_dialog;
+use crate::text::{AppText, tr_app, tr_app_fmt};
+use crate::theme::note_text_size;
 
 /// Whether the pane's text is on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +62,10 @@ pub enum NoteEditorEvent {
 
 pub struct NoteEditorPane {
     app: Entity<AppState>,
-    editor: Entity<EditorState>,
+    /// The editor of the note that is shown.
+    editor: NoteEditor,
+    /// Those of the notes that were shown before.
+    kept: KeptEditors,
     note_id: Option<NoteId>,
     /// The body as last loaded from or written to the store.
     synced_body: String,
@@ -67,6 +78,10 @@ pub struct NoteEditorPane {
     tab_size: u8,
     /// The locale the placeholder was written in.
     locale: Locale,
+    /// The notes that a link can lead to, while one is typed.
+    link_offers: Option<Vec<LinkOffer>>,
+    /// Around the text, the bar that searches it, and the toolbar.
+    frame: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -74,7 +89,7 @@ impl EventEmitter<NoteEditorEvent> for NoteEditorPane {}
 
 impl Focusable for NoteEditorPane {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.read(cx).focus_handle(cx)
+        self.editor.state.read(cx).focus_handle(cx)
     }
 }
 
@@ -85,19 +100,7 @@ impl NoteEditorPane {
             let state = app.read(cx);
             (state.config().tab_indent_size, state.locale())
         };
-        let placeholder = tr_app(cx, AppText::EditorPlaceholder);
-        let editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language("markdown")
-                .line_number(false)
-                .folding(false)
-                .indent_guides(false)
-                .soft_wrap(true)
-                .tab_size(tab_size_of(tab_size))
-                .placeholder(placeholder)
-        });
         let subscriptions = vec![
-            cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.subscribe_in(&app, window, Self::on_app_event),
             // Unsaved text must survive quitting from the tray or a shortcut.
             cx.on_app_quit(|this, cx| {
@@ -114,7 +117,8 @@ impl NoteEditorPane {
         ];
         let mut pane = Self {
             app,
-            editor,
+            editor: Self::new_editor(tab_size, window, cx),
+            kept: KeptEditors::default(),
             note_id: None,
             synced_body: String::new(),
             dirty: false,
@@ -123,10 +127,34 @@ impl NoteEditorPane {
             show_toolbar: true,
             tab_size,
             locale,
+            link_offers: None,
+            frame: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         pane.set_note(note_id, window, cx);
         pane
+    }
+
+    fn new_editor(tab_size: u8, window: &mut Window, cx: &mut Context<Self>) -> NoteEditor {
+        let placeholder = tr_app(cx, AppText::EditorPlaceholder);
+        let state = cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx)
+                .language("markdown")
+                .line_number(false)
+                .folding(false)
+                .indent_guides(false)
+                .soft_wrap(true)
+                .tab_size(tab_size_of(tab_size))
+                .placeholder(placeholder);
+            // Notes to link to are found by any of their letters.
+            let lsp = editor.lsp_mut();
+            lsp.set_completion_highlighter(Rc::new(highlight_characters));
+            editor
+        });
+        NoteEditor {
+            _events: cx.subscribe_in(&state, window, Self::on_editor_event),
+            state,
+        }
     }
 
     pub fn note_id(&self) -> Option<NoteId> {
@@ -139,7 +167,7 @@ impl NoteEditorPane {
 
     /// The text currently in the editor (may be ahead of the store).
     pub fn text(&self, cx: &App) -> SharedString {
-        self.editor.read(cx).value()
+        self.editor.state.read(cx).value()
     }
 
     pub fn set_show_toolbar(&mut self, show: bool, cx: &mut Context<Self>) {
@@ -149,6 +177,7 @@ impl NoteEditorPane {
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor
+            .state
             .update(cx, |editor, cx| editor.focus(window, cx));
     }
 
@@ -159,11 +188,11 @@ impl NoteEditorPane {
         let body = id
             .and_then(|id| self.app.read(cx).note(id))
             .map(|note| note.body.clone());
-        self.note_id = id.filter(|_| body.is_some());
+        let id = id.filter(|_| body.is_some());
         self.synced_body = body.unwrap_or_default();
         self.pending_save = None;
         // Text an earlier editor of this note could not save continues here.
-        let unsaved = self.note_id.and_then(|id| {
+        let unsaved = id.and_then(|id| {
             self.app
                 .update(cx, |state, _| state.take_unsaved_body(id))
                 .filter(|body| *body != self.synced_body)
@@ -174,12 +203,49 @@ impl NoteEditorPane {
             None => (self.synced_body.clone(), SaveStatus::Saved),
         };
         self.set_status(status, cx);
-        self.editor
-            .update(cx, |editor, cx| editor.set_value(body, window, cx));
+        self.show_editor_of(id, body, window, cx);
         if self.dirty {
             self.retry_later(cx);
         }
         cx.notify();
+    }
+
+    /// Puts the editor of note `id`, which has the text `body` by now, in the place of the
+    /// one that is shown. It also gets the focus from that one.
+    fn show_editor_of(
+        &mut self,
+        id: Option<NoteId>,
+        body: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if id == self.note_id {
+            self.show_edit_made_elsewhere(&body, window, cx);
+            return;
+        }
+        // An editor that is about to be drawn has it by itself only.
+        let has_focus =
+            self.frame.contains_focused(window, cx) || self.focus_handle(cx).is_focused(window);
+        let (editor, is_new) = match id.and_then(|id| self.kept.take(id)) {
+            Some(editor) => (editor, false),
+            None => (Self::new_editor(self.tab_size, window, cx), true),
+        };
+        let left = std::mem::replace(&mut self.editor, editor);
+        if let Some(note) = std::mem::replace(&mut self.note_id, id) {
+            self.kept.keep(note, left);
+        }
+        self.link_offers = None;
+        if is_new {
+            // Not to be undone: the note never was empty.
+            self.editor
+                .state
+                .update(cx, |editor, cx| editor.set_value(body, window, cx));
+        } else {
+            self.show_edit_made_elsewhere(&body, window, cx);
+        }
+        if has_focus {
+            self.focus(window, cx);
+        }
     }
 
     /// Gives text that could not be saved to the app state, which keeps
@@ -188,7 +254,7 @@ impl NoteEditorPane {
         let Some(id) = self.note_id.filter(|_| self.dirty) else {
             return;
         };
-        let body = self.editor.read(cx).value().to_string();
+        let body = self.text(cx).to_string();
         self.app
             .update(cx, |state, cx| state.keep_unsaved_body(id, body, cx));
         self.dirty = false;
@@ -213,7 +279,7 @@ impl NoteEditorPane {
         let Some(id) = self.note_id.filter(|_| self.dirty) else {
             return Ok(());
         };
-        let body = self.editor.read(cx).value().to_string();
+        let body = self.text(cx).to_string();
         self.app
             .update(cx, |state, cx| state.update_note_body(id, &body, cx))?;
         self.synced_body = body;
@@ -233,15 +299,19 @@ impl NoteEditorPane {
         &mut self,
         editor: &Entity<EditorState>,
         event: &InputEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The editor of another note has nothing to say any more. Its text is saved.
+        if *editor != self.editor.state {
+            return;
+        }
         match event {
             InputEvent::Change => {
                 if self.note_id.is_none() {
                     return;
                 }
-                self.dirty = *editor.read(cx).value() != *self.synced_body;
+                self.dirty = *self.text(cx) != *self.synced_body;
                 let status = if self.dirty {
                     SaveStatus::Unsaved
                 } else {
@@ -250,6 +320,7 @@ impl NoteEditorPane {
                 self.set_status(status, cx);
                 cx.emit(NoteEditorEvent::TextChanged);
                 self.schedule_save(cx);
+                self.offer_links(window, cx);
             }
             InputEvent::Blur => self.flush(cx),
             _ => {}
@@ -295,7 +366,11 @@ impl NoteEditorPane {
             // Before the data folder is copied or a task toggle edits the
             // stored text: unsaved text must be in the store first.
             AppEvent::FlushEditors => self.flush(cx),
-            AppEvent::NotesChanged => self.sync_body(window, cx),
+            AppEvent::NotesChanged => {
+                self.sync_body(window, cx);
+                let state = self.app.read(cx);
+                self.kept.forget(|note| state.note(note).is_none());
+            }
             AppEvent::ConfigChanged => self.sync_settings(window, cx),
             _ => {}
         }
@@ -335,7 +410,11 @@ impl NoteEditorPane {
     /// undo history, the selection and the scroll position. Focus stays where
     /// it is: the user may be typing in another window.
     fn show_edit_made_elsewhere(&self, body: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor.update(cx, |editor, cx| {
+        let old = self.text(cx);
+        if *old == *body {
+            return;
+        }
+        self.editor.state.update(cx, |editor, cx| {
             // An input method composition owns the text it marked; replacing
             // around it would corrupt it, so it is dropped with the history.
             if editor.marked_text_range(window, cx).is_some() {
@@ -346,7 +425,7 @@ impl NoteEditorPane {
             }
             let selection = editor.selected_range();
             let reversed = editor.is_selection_reversed();
-            let (range, replacement) = minimal_edit(&editor.value(), body);
+            let (range, replacement) = minimal_edit(&old, body);
             let selection = shift_selection(selection, &range, replacement.len());
             editor.set_selected_range(range, cx);
             editor.replace(replacement, window, cx);
@@ -360,19 +439,18 @@ impl NoteEditorPane {
             let state = self.app.read(cx);
             (state.config().tab_indent_size, state.locale())
         };
-        if locale != self.locale {
-            self.locale = locale;
-            let placeholder = tr_app(cx, AppText::EditorPlaceholder);
-            self.editor.update(cx, |editor, cx| {
-                editor.set_placeholder(placeholder, window, cx);
+        let placeholder = tr_app(cx, AppText::EditorPlaceholder);
+        for editor in self.kept.iter().chain([&self.editor]) {
+            editor.state.update(cx, |editor, cx| {
+                if locale != self.locale {
+                    editor.set_placeholder(placeholder, window, cx);
+                }
+                if tab_size != self.tab_size {
+                    editor.set_tab_size(tab_size_of(tab_size), cx);
+                }
             });
         }
-        if tab_size != self.tab_size {
-            self.tab_size = tab_size;
-            self.editor.update(cx, |editor, cx| {
-                editor.set_tab_size(tab_size_of(tab_size), cx);
-            });
-        }
+        (self.tab_size, self.locale) = (tab_size, locale);
         cx.notify();
     }
 
@@ -389,22 +467,12 @@ impl NoteEditorPane {
         self.apply_format(action.0, window, cx);
     }
 
-    fn on_insert_image(&mut self, _: &InsertImage, window: &mut Window, cx: &mut Context<Self>) {
-        if self.note_id.is_some() {
-            self.pick_image(window, cx);
-        }
-    }
-
-    // ----- Formatting --------------------------------------------------
-
     fn apply_format(&mut self, action: FormatAction, window: &mut Window, cx: &mut Context<Self>) {
         if self.note_id.is_none() {
             return;
         }
-        let (text, selection) = {
-            let editor = self.editor.read(cx);
-            (editor.value().to_string(), editor.selected_range())
-        };
+        let text = self.text(cx);
+        let selection = self.editor.state.read(cx).selected_range();
         let (formatted, selection) = floret_core::markdown::apply_format(&text, selection, action);
         self.replace_text(&text, &formatted, selection, window, cx);
     }
@@ -419,10 +487,12 @@ impl NoteEditorPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (range, replacement) = minimal_edit(old, new);
-        self.editor.update(cx, |editor, cx| {
-            editor.set_selected_range(range, cx);
-            editor.replace(replacement, window, cx);
+        self.editor.state.update(cx, |editor, cx| {
+            if old != new {
+                let (range, replacement) = minimal_edit(old, new);
+                editor.set_selected_range(range, cx);
+                editor.replace(replacement, window, cx);
+            }
             editor.set_selected_range(selection, cx);
             editor.focus(window, cx);
         });
@@ -431,323 +501,10 @@ impl NoteEditorPane {
     /// Replaces the selection with `text`.
     fn insert_text(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_owned();
-        self.editor.update(cx, |editor, cx| {
+        self.editor.state.update(cx, |editor, cx| {
             editor.replace(text, window, cx);
             editor.focus(window, cx);
         });
-    }
-
-    // ----- Images ------------------------------------------------------
-
-    /// Stores image bytes and inserts a Markdown reference to them.
-    fn insert_image(
-        &mut self,
-        bytes: &[u8],
-        ext: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.note_id.is_none() {
-            return;
-        }
-        let saved = self
-            .app
-            .update(cx, |state, cx| state.save_pasted_image(bytes, ext, cx));
-        if let Some(path) = saved {
-            self.insert_text(&format!("![]({path})"), window, cx);
-        }
-    }
-
-    /// The editor's paste hook: images (or copied image files) become note
-    /// images; anything else pastes as text.
-    ///
-    /// A clipboard may hold text and a bitmap of the same thing: Excel and
-    /// Word add a picture of the copied cells or words. Text therefore wins,
-    /// unless it is only a link, which is what a browser's "Copy image" may
-    /// put beside the picture (its HTML is not exposed by GPUI). What GPUI
-    /// exposes differs: Windows gives both; macOS and Wayland already drop the
-    /// bitmap when there is text; X11 drops the text, so it is read from the
-    /// OS clipboard here. `Ctrl/Cmd+Shift+V` still takes the image.
-    fn handle_paste(
-        &mut self,
-        item: &ClipboardItem,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let has_bitmap = item
-            .entries()
-            .iter()
-            .any(|entry| matches!(entry, ClipboardEntry::Image(_)));
-        if has_bitmap && self.note_id.is_some() {
-            // Not `item.text()`, which also renders copied files as text.
-            let exposed = item.entries().iter().find_map(|entry| match entry {
-                ClipboardEntry::String(string) => Some(string.text().clone()),
-                _ => None,
-            });
-            match exposed {
-                // The input's own paste inserts it.
-                Some(text) if text_outranks_bitmap(&text) => return false,
-                Some(_) => {}
-                None => {
-                    if let Some(text) = os_clipboard_text().filter(|t| text_outranks_bitmap(t)) {
-                        self.insert_text(&text, window, cx);
-                        return true;
-                    }
-                }
-            }
-        }
-        self.paste_images(item, window, cx)
-    }
-
-    /// Inserts the images `item` holds; `false` if it holds none.
-    fn paste_images(
-        &mut self,
-        item: &ClipboardItem,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.note_id.is_none() {
-            return false;
-        }
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::Image(image) => {
-                    match storable_image(&image.bytes, image.format) {
-                        Some((bytes, ext)) => self.insert_image(&bytes, ext, window, cx),
-                        None => {
-                            let reason = tr_app(cx, AppText::ImageFormatUnsupported);
-                            self.toast_image_error(&reason, cx);
-                        }
-                    }
-                    return true;
-                }
-                ClipboardEntry::ExternalPaths(paths) => {
-                    let images: Vec<_> = paths
-                        .paths()
-                        .iter()
-                        .filter(|path| image_extension(path).is_some())
-                        .cloned()
-                        .collect();
-                    if images.is_empty() {
-                        continue;
-                    }
-                    for path in images {
-                        self.insert_image_file(&path, window, cx);
-                    }
-                    return true;
-                }
-                ClipboardEntry::String(_) => {}
-            }
-        }
-        false
-    }
-
-    /// `Ctrl/Cmd+Shift+V`: like pasting, but only images, and with a direct
-    /// OS clipboard read for formats GPUI's clipboard does not surface.
-    fn on_paste_image(&mut self, _: &PasteImage, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(item) = cx.read_from_clipboard()
-            && self.paste_images(&item, window, cx)
-        {
-            return;
-        }
-        match os_clipboard_png() {
-            Some(png) => self.insert_image(&png, "png", window, cx),
-            None => {
-                let message = tr_app(cx, AppText::NoImageOnClipboard);
-                self.app
-                    .update(cx, |state, cx| state.toast(message, false, cx));
-            }
-        }
-    }
-
-    fn insert_image_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ext) = image_extension(path) else {
-            return;
-        };
-        // The store refuses larger images anyway; refuse before loading one.
-        match floret_core::storage::read_bounded(path, "image", MAX_IMAGE_BYTES) {
-            Ok(bytes) => self.insert_image(&bytes, &ext, window, cx),
-            Err(error) => self.toast_image_error(&error, cx),
-        }
-    }
-
-    fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = image_open_dialog(window, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(file) = dialog.pick_file().await else {
-                return;
-            };
-            let path = file.path().to_path_buf();
-            this.update_in(cx, |this, window, cx| {
-                this.insert_image_file(&path, window, cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn toast_image_error(&self, error: &dyn std::fmt::Display, cx: &mut Context<Self>) {
-        let message = tr_app_fmt(cx, AppText::ImageSaveFailed, &[("error", error)]);
-        self.app
-            .update(cx, |state, cx| state.toast(message, true, cx));
-    }
-
-    // ----- Rendering ---------------------------------------------------
-
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let format_button = |id: &'static str,
-                             icon: Lucide,
-                             key: TextKey,
-                             action: FormatAction,
-                             shortcut: Option<ShortcutId>,
-                             cx: &mut Context<Self>| {
-            let label = tr(cx, key);
-            let tooltip = match shortcut {
-                Some(shortcut) => shortcut.hint(label, cx),
-                None => label.into(),
-            };
-            Button::new(id)
-                .icon(icon)
-                .ghost()
-                .xsmall()
-                .tooltip(tooltip)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.apply_format(action, window, cx)),
-                )
-        };
-        let separator = |cx: &Context<Self>| {
-            div()
-                .flex_none()
-                .w(px(1.))
-                .h(ui_rems(16.))
-                .mx_1()
-                .bg(cx.theme().border)
-        };
-        h_flex()
-            .id("format-toolbar")
-            .flex_none()
-            .gap_0p5()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .overflow_x_hidden()
-            .child(format_button(
-                "fmt-bold",
-                Lucide::Bold,
-                TextKey::FormatBold,
-                FormatAction::Bold,
-                Some(ShortcutId::Bold),
-                cx,
-            ))
-            .child(format_button(
-                "fmt-italic",
-                Lucide::Italic,
-                TextKey::FormatItalic,
-                FormatAction::Italic,
-                Some(ShortcutId::Italic),
-                cx,
-            ))
-            .child(format_button(
-                "fmt-strike",
-                Lucide::Strikethrough,
-                TextKey::FormatStrikethrough,
-                FormatAction::Strikethrough,
-                Some(ShortcutId::Strikethrough),
-                cx,
-            ))
-            .child(format_button(
-                "fmt-code",
-                Lucide::Code,
-                TextKey::FormatInlineCode,
-                FormatAction::InlineCode,
-                Some(ShortcutId::InlineCode),
-                cx,
-            ))
-            .child(separator(cx))
-            .child(format_button(
-                "fmt-heading",
-                Lucide::Heading,
-                TextKey::FormatHeading,
-                FormatAction::Heading(2),
-                Some(ShortcutId::Heading),
-                cx,
-            ))
-            .child(format_button(
-                "fmt-bullet",
-                Lucide::List,
-                TextKey::FormatBulletList,
-                FormatAction::BulletList,
-                Some(ShortcutId::BulletList),
-                cx,
-            ))
-            .child(format_button(
-                "fmt-ordered",
-                Lucide::ListOrdered,
-                TextKey::FormatOrderedList,
-                FormatAction::OrderedList,
-                Some(ShortcutId::OrderedList),
-                cx,
-            ))
-            .child(format_button(
-                "fmt-task",
-                Lucide::ListTodo,
-                TextKey::FormatTaskList,
-                FormatAction::TaskList,
-                Some(ShortcutId::TaskList),
-                cx,
-            ))
-            .child(format_button(
-                "fmt-quote",
-                Lucide::Quote,
-                TextKey::FormatBlockquote,
-                FormatAction::Blockquote,
-                Some(ShortcutId::Blockquote),
-                cx,
-            ))
-            .child(format_button(
-                "fmt-code-block",
-                Lucide::SquareCode,
-                TextKey::FormatCodeBlock,
-                FormatAction::CodeBlock,
-                Some(ShortcutId::CodeBlock),
-                cx,
-            ))
-            .child(separator(cx))
-            .child(format_button(
-                "fmt-link",
-                Lucide::Link,
-                TextKey::FormatLink,
-                FormatAction::Link,
-                Some(ShortcutId::Link),
-                cx,
-            ))
-            .child(format_button(
-                "fmt-table",
-                Lucide::Table,
-                TextKey::FormatTable,
-                FormatAction::Table,
-                None,
-                cx,
-            ))
-            .child(
-                Button::new("fmt-image")
-                    .icon(Lucide::ImagePlus)
-                    .ghost()
-                    .xsmall()
-                    .tooltip(ShortcutId::InsertImage.hint(tr_app(cx, AppText::InsertImage), cx))
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_image(window, cx))),
-            )
-            .child(
-                Button::new("fmt-paste-image")
-                    .icon(Lucide::ClipboardPaste)
-                    .ghost()
-                    .xsmall()
-                    .tooltip(ShortcutId::PasteImage.hint(tr_app(cx, AppText::PasteImage), cx))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_paste_image(&PasteImage, window, cx);
-                    })),
-            )
     }
 }
 
@@ -758,8 +515,14 @@ impl Render for NoteEditorPane {
         let pane = cx.entity().downgrade();
         v_flex()
             .key_context(EDITOR_CONTEXT)
+            .track_focus(&self.frame)
+            // The frame is only there to be asked about the focus, not to take it.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .size_full()
             .min_h_0()
+            .capture_action(cx.listener(Self::on_enter))
+            .capture_action(cx.listener(Self::on_tab))
+            .capture_action(cx.listener(Self::on_shift_tab))
             .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_paste_image))
             .on_action(cx.listener(Self::on_apply_format))
@@ -769,7 +532,7 @@ impl Render for NoteEditorPane {
             })
             .child(
                 div().flex_1().min_h_0().child(
-                    Editor::new(&self.editor)
+                    Editor::new(&self.editor.state)
                         .appearance(false)
                         .bordered(false)
                         .h_full()
@@ -828,71 +591,14 @@ fn shift_selection(
     shift(selection.start)..shift(selection.end)
 }
 
-/// Bytes and extension the store accepts for a clipboard image; formats it
-/// does not take (BMP, TIFF…) are converted to PNG.
-fn storable_image(bytes: &[u8], format: ImageFormat) -> Option<(Vec<u8>, &'static str)> {
-    let ext = format.extension();
-    if IMAGE_EXTENSIONS.contains(&ext) {
-        return Some((bytes.to_vec(), ext));
-    }
-    let decoded = image::load_from_memory(bytes).ok()?;
-    encode_png(&decoded).map(|png| (png, "png"))
-}
-
-/// Whether clipboard `text` is what was copied, rather than the bitmap that
-/// came with it: any text but blank text or a lone link.
-fn text_outranks_bitmap(text: &str) -> bool {
-    let text = text.trim();
-    let is_link = !text.contains(char::is_whitespace)
-        && ["http:", "https:", "data:", "blob:", "file:"]
-            .iter()
-            .any(|scheme| {
-                text.get(..scheme.len())
-                    .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
-            });
-    !text.is_empty() && !is_link
-}
-
-/// The OS clipboard's text with Unix line endings, for when GPUI surfaces
-/// only the bitmap.
-fn os_clipboard_text() -> Option<String> {
-    let text = arboard::Clipboard::new().ok()?.get_text().ok()?;
-    Some(text.replace("\r\n", "\n"))
-}
-
-/// The OS clipboard's bitmap as PNG, read directly (GPUI's clipboard only
-/// surfaces some image formats on some platforms).
-fn os_clipboard_png() -> Option<Vec<u8>> {
-    let mut clipboard = arboard::Clipboard::new().ok()?;
-    let bitmap = clipboard.get_image().ok()?;
-    let rgba = image::RgbaImage::from_raw(
-        u32::try_from(bitmap.width).ok()?,
-        u32::try_from(bitmap.height).ok()?,
-        bitmap.bytes.into_owned(),
-    )?;
-    encode_png(&image::DynamicImage::ImageRgba8(rgba))
-}
-
-fn encode_png(image: &image::DynamicImage) -> Option<Vec<u8>> {
-    let mut out = Cursor::new(Vec::new());
-    image.write_to(&mut out, image::ImageFormat::Png).ok()?;
-    Some(out.into_inner())
-}
-
-/// The lowercase extension of an image file the store accepts.
-fn image_extension(path: &Path) -> Option<String> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    IMAGE_EXTENSIONS.contains(&ext.as_str()).then_some(ext)
-}
-
 #[cfg(test)]
 mod tests {
     use floret_core::storage::{DeleteMode, NoteStore as _};
-    use gpui_kit::base::Root;
-    use gpui_kit::{AnyWindowHandle, TestAppContext};
+    use gpui_kit::TestAppContext;
 
+    use super::testing::{open_editor, show, text};
     use super::*;
-    use crate::test_app::{TestApp, close, view};
+    use crate::test_app::{TestApp, close};
 
     fn apply(old: &str, new: &str) -> String {
         let (range, replacement) = minimal_edit(old, new);
@@ -933,47 +639,6 @@ mod tests {
         // A pure insertion leaves a cursor at the insertion point in place.
         assert_eq!(shift_selection(4..4, &(4..4), 3), 4..4);
         assert_eq!(shift_selection(5..6, &(4..4), 3), 8..9);
-    }
-
-    #[test]
-    fn image_extensions_are_filtered() {
-        assert_eq!(
-            image_extension(Path::new("a/B.PNG")).as_deref(),
-            Some("png")
-        );
-        assert_eq!(image_extension(Path::new("a/b.txt")), None);
-        assert_eq!(image_extension(Path::new("noext")), None);
-    }
-
-    /// An editor of its own, in a window that shows nothing else.
-    fn open_editor(
-        note: NoteId,
-        cx: &mut TestAppContext,
-    ) -> (AnyWindowHandle, Entity<NoteEditorPane>) {
-        let window = cx.add_window(|window, cx| {
-            let pane = cx.new(|cx| NoteEditorPane::new(Some(note), window, cx));
-            pane.update(cx, |pane, cx| pane.focus(window, cx));
-            Root::new(pane, window, cx)
-        });
-        cx.run_until_parked();
-        (window.into(), view(window.into(), cx))
-    }
-
-    fn show(
-        window: AnyWindowHandle,
-        pane: &Entity<NoteEditorPane>,
-        note: NoteId,
-        cx: &mut TestAppContext,
-    ) {
-        cx.update_window(window, |_, window, cx| {
-            pane.update(cx, |pane, cx| pane.set_note(Some(note), window, cx));
-        })
-        .expect("window");
-        cx.run_until_parked();
-    }
-
-    fn text(pane: &Entity<NoteEditorPane>, cx: &TestAppContext) -> String {
-        pane.read_with(cx, |pane, cx| pane.text(cx).to_string())
     }
 
     #[gpui_kit::test]
@@ -1036,7 +701,7 @@ mod tests {
         app.edit_elsewhere(note, "zero one 2", cx);
         assert_eq!(text(&pane, cx), "zero one 2");
         pane.read_with(cx, |pane, cx| {
-            assert_eq!(pane.editor.read(cx).cursor(), "zero ".len());
+            assert_eq!(pane.editor.state.read(cx).cursor(), "zero ".len());
             assert_eq!(*pane.status(), SaveStatus::Saved, "nothing to save here");
         });
 
@@ -1076,35 +741,69 @@ mod tests {
         assert!(app.other_process().list().expect("list").is_empty());
     }
 
-    #[test]
-    fn copied_text_outranks_the_bitmap_beside_it() {
-        for text in [
-            "1\t2\n3\t4\n",
-            "A sentence from a document.",
-            "see https://example.com/cat.png",
-            "https://example.com/a\nhttps://example.com/b",
-            "Note:",
-            "圖片",
-        ] {
-            assert!(text_outranks_bitmap(text), "{text:?}");
-        }
-        for text in [
-            "",
-            " \n\t",
-            "https://example.com/cat.png",
-            "HTTP://example.com/cat?size=2\n",
-            "data:image/png;base64,AAAA",
-            "blob:https://example.com/1234",
-            "file:///tmp/cat.png",
-        ] {
-            assert!(!text_outranks_bitmap(text), "{text:?}");
-        }
+    #[gpui_kit::test]
+    fn a_note_comes_back_as_it_was_left(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["other", "one two"], cx);
+        let (other, note) = (app.notes[0], app.notes[1]);
+        let (window, pane) = open_editor(note, cx);
+        cx.simulate_input(window, "zero ");
+        show(window, &pane, other, cx);
+        cx.simulate_input(window, "an ");
+        assert_eq!(text(&pane, cx), "an other");
+
+        show(window, &pane, note, cx);
+        pane.read_with(cx, |pane, cx| {
+            assert_eq!(pane.editor.state.read(cx).cursor(), "zero ".len());
+            assert_eq!(*pane.status(), SaveStatus::Saved);
+        });
+        cx.simulate_keystrokes(window, "secondary-z");
+        assert_eq!(text(&pane, cx), "one two", "undoes what was typed here");
+        cx.simulate_keystrokes(window, "secondary-z");
+        assert_eq!(text(&pane, cx), "one two", "and nothing of the other note");
+        assert_eq!(app.body_on_disk(other), "an other");
     }
 
-    #[test]
-    fn storable_formats_pass_through() {
-        let (bytes, ext) = storable_image(b"\x89PNG", ImageFormat::Png).expect("png");
-        assert_eq!((bytes.as_slice(), ext), (&b"\x89PNG"[..], "png"));
-        assert_eq!(storable_image(b"not a bmp", ImageFormat::Bmp), None);
+    #[gpui_kit::test]
+    fn a_note_that_changed_meanwhile_comes_back_with_its_new_text(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["other", "one two"], cx);
+        let (other, note) = (app.notes[0], app.notes[1]);
+        let (window, pane) = open_editor(note, cx);
+        cx.simulate_keystrokes(window, "end");
+        show(window, &pane, other, cx);
+        app.edit_elsewhere(note, "zero one two", cx);
+        show(window, &pane, note, cx);
+        assert_eq!(text(&pane, cx), "zero one two");
+        cx.simulate_input(window, "!");
+        assert_eq!(
+            text(&pane, cx),
+            "zero one two!",
+            "the cursor moves with the text"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_focus_goes_along_to_the_next_note(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["other", "note"], cx);
+        let (window, pane) = open_editor(app.notes[1], cx);
+        // The bar that searches the text goes away with its note.
+        cx.simulate_keystrokes(window, "secondary-f");
+        cx.run_until_parked();
+        show(window, &pane, app.notes[0], cx);
+        cx.simulate_input(window, "typed ");
+        assert_eq!(text(&pane, cx), "typed other");
+    }
+
+    #[gpui_kit::test]
+    fn settings_reach_the_editors_that_are_kept(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["other", ""], cx);
+        let (window, pane) = open_editor(app.notes[1], cx);
+        show(window, &pane, app.notes[0], cx);
+        app.state.update(cx, |state, cx| {
+            state.change_config(|config| config.tab_indent_size = 2, cx);
+        });
+        cx.run_until_parked();
+        show(window, &pane, app.notes[1], cx);
+        cx.simulate_keystrokes(window, "tab");
+        assert_eq!(text(&pane, cx), "  ");
     }
 }

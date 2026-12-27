@@ -1048,6 +1048,8 @@ impl TileView {
             && self.editor.is_none()
         {
             self.start_editing(window, cx);
+            // The text that is gone now would select a word, and take the focus for that.
+            cx.stop_propagation();
         }
     }
 
@@ -1671,7 +1673,7 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     use super::*;
-    use crate::test_app::{TestApp, bounds, click, grant_resize, resize};
+    use crate::test_app::{TestApp, bounds, click, double_click, grant_resize, resize, view};
 
     #[gpui_kit::test]
     fn every_header_control_stays_in_the_window(cx: &mut TestAppContext) {
@@ -1727,6 +1729,22 @@ mod tests {
             });
             assert_eq!(is_shaded, expected);
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_double_click_lets_one_type(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["some text"], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        resize(window, size(px(320.), px(240.)), cx);
+        let body = bounds(window, "tile-body", cx).expect("drawn");
+        double_click(window, body.center(), cx);
+        let tile = view::<TileView>(window, cx);
+        assert!(tile.read_with(cx, |tile, _| tile.is_editing()));
+        cx.simulate_input(window, "typed ");
+        cx.simulate_keystrokes(window, "escape");
+        cx.run_until_parked();
+        assert_eq!(app.body_on_disk(app.notes[0]), "typed some text");
+        assert!(!tile.read_with(cx, |tile, _| tile.is_editing()));
     }
 
     #[test]

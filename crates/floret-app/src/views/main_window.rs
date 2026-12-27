@@ -5,53 +5,46 @@
 //! the bindings and the tooltips that show them.
 
 mod board_pane;
+mod note_header;
 mod note_list;
-
-use std::time::Duration;
+mod sidebar;
+mod status_bar;
+mod title;
+mod title_bar;
 
 use floret_core::config::ThemePreference;
 use floret_core::i18n::TextKey;
-use floret_core::model::{Note, NoteId, ViewMode};
-use floret_core::search::{SearchQuery, toggle_tag_in_query};
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    self, ActiveTheme as _, Disableable as _, Icon, IconName, ResizableState, Selectable as _,
-    Sizable as _, StyledExt as _, h_flex, h_resizable, resizable_panel, v_flex,
-};
-use gpui_kit::prelude::FluentBuilder as _;
+use floret_core::model::{NoteId, ViewMode};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, ResizableState, h_resizable, resizable_panel, v_flex};
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px, relative,
+    Styled as _, Subscription, Task, Window, div, px,
 };
 
 use self::board_pane::BoardPane;
 use self::note_list::NoteList;
+use self::status_bar::Toast;
+use self::title::TitleField;
 use crate::actions::{
-    CloseWindow, CopyMarkdown, DeleteActiveNote, ExportMarkdown, FocusSearch, FocusTitle,
-    ImportMarkdown, LinkToNote, MAIN_CONTEXT, NewNote, OpenAsTile, OpenCommandPalette,
-    OpenShortcutsReference, SaveNote, SelectNextNote, SelectPreviousNote, SetEditMode,
-    SetNoteColor, SetPreviewMode, SetSplitMode, ShortcutId, TogglePinNote, ToggleSidebar,
+    CloseWindow, CopyMarkdown, DeleteActiveNote, ExportMarkdown, FocusSearch, ImportMarkdown,
+    LinkToNote, MAIN_CONTEXT, NewNote, OpenAsTile, OpenCommandPalette, OpenShortcutsReference,
+    SaveNote, SelectNextNote, SelectPreviousNote, SetEditMode, SetNoteColor, SetPreviewMode,
+    SetSplitMode, TogglePinNote, ToggleSidebar,
 };
 use crate::assets::Lucide;
-use crate::library::CategoryFilter;
 use crate::state::{AppEvent, AppState, FloretAppGlobal, WindowSlot};
-use crate::text::{AppText, tr, tr_app, tr_app_fmt, tr_fmt};
-use crate::theme::{sidebar_muted, ui_rems};
-use crate::views::color_orb::{PaletteSide, color_orb};
-use crate::views::color_palette::{ColorTarget, Swatches};
+use crate::text::{AppText, tr, tr_app};
+use crate::theme::ui_rems;
 use crate::views::command_palette::{
     CommandPaletteEvent, PaletteCommand, PaletteContent, PaletteOverlay,
 };
-use crate::views::editor::{NoteEditorEvent, NoteEditorPane, SaveStatus};
+use crate::views::editor::{NoteEditorEvent, NoteEditorPane};
 use crate::views::history::open_version_history;
-use crate::views::note_links::{LinkPlace, linked_note_items, toggle_link};
+use crate::views::note_links::toggle_link;
 use crate::views::preview::{MarkdownPreviewPane, PreviewEvent};
-use crate::views::widgets::{blossom_badge, title_bar, title_bar_controls, title_bar_row};
 use crate::views::{centered_window_options, note_actions, open_in_slot};
 
 /// The smallest window at 100 % UI scale.
@@ -59,9 +52,6 @@ const MIN_SIZE: Size<f32> = Size {
     width: 640.,
     height: 420.,
 };
-/// How long a toast stays in the status bar.
-const TOAST_DURATION: Duration = Duration::from_millis(3500);
-
 /// Sidebar width and its drag range at 100 % UI scale.
 const SIDEBAR_WIDTH: f32 = 280.;
 const SIDEBAR_MIN_WIDTH: f32 = 200.;
@@ -83,33 +73,6 @@ pub fn open_or_focus_main_window(cx: &mut App) {
     open_in_slot(WindowSlot::Main, options, cx, |window, cx| {
         cx.new(|cx| MainWindow::new(window, cx))
     });
-}
-
-struct Toast {
-    message: SharedString,
-    is_error: bool,
-}
-
-/// The title override last loaded into the title field, to tell what the
-/// user typed from a value that merely went stale: only the former is saved,
-/// and only the latter is replaced.
-#[derive(Debug, Default)]
-struct LoadedTitle {
-    note: Option<NoteId>,
-    title: String,
-}
-
-impl LoadedTitle {
-    /// The note whose title the user changed to `typed`, if they did.
-    fn edited_note(&self, typed: &str) -> Option<NoteId> {
-        self.note.filter(|_| typed.trim() != self.title.trim())
-    }
-
-    /// Whether the field showing `typed` must be reloaded with `stored`, the
-    /// override of the active note.
-    fn needs_reload(&self, active: Option<NoteId>, stored: &str, typed: &str) -> bool {
-        self.note != active || (self.title != stored && self.edited_note(typed).is_none())
-    }
 }
 
 /// A move through the sidebar's note list.
@@ -141,8 +104,7 @@ pub struct MainWindow {
     search: Entity<InputState>,
     /// The state's search query when `search` last matched it.
     search_synced: String,
-    title_input: Entity<InputState>,
-    title: LoadedTitle,
+    title: TitleField,
     word_count: usize,
     note_list: NoteList,
     toast: Option<Toast>,
@@ -194,7 +156,7 @@ impl MainWindow {
             cx.observe_in(&app, window, |this, _, window, cx| {
                 this.sync_search_input(window, cx);
                 this.check_board(window, cx);
-                this.show_wanted_note(cx);
+                this.show_wanted_note(window, cx);
                 cx.notify();
             }),
             // Keep MAIN_CONTEXT bindings reachable: when the focused element
@@ -224,11 +186,7 @@ impl MainWindow {
                         .update(cx, |state, cx| state.set_search_query(&query, cx));
                 }
             }),
-            cx.subscribe_in(&title_input, window, |this, _, event, _, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.commit_title(cx);
-                }
-            }),
+            cx.subscribe_in(&title_input, window, Self::on_title_event),
             // A title still being typed must survive closing the window and
             // quitting, neither of which blurs the field first.
             cx.on_release(|this, cx| this.commit_title(cx)),
@@ -281,8 +239,7 @@ impl MainWindow {
             preview,
             search,
             search_synced: search_query,
-            title_input,
-            title: LoadedTitle::default(),
+            title: TitleField::new(title_input),
             word_count: 0,
             note_list: NoteList::new(),
             toast: None,
@@ -295,12 +252,12 @@ impl MainWindow {
             focus_handle,
             _subscriptions: subscriptions,
         };
-        this.sync_title_input(window, cx);
+        this.sync_title(window, cx);
         this.sync_text(cx);
         if this.app.read(cx).shows_board() {
             this.show_board(window, cx);
         }
-        this.show_wanted_note(cx);
+        this.show_wanted_note(window, cx);
         // What happened while starting (e.g. damaged settings) is shown in the
         // first main window; there is nowhere to show it before.
         let notices = this.app.update(cx, |state, _| state.take_startup_notices());
@@ -327,11 +284,11 @@ impl MainWindow {
                     .update(cx, |editor, cx| editor.set_note(id, window, cx));
                 // The field still holds the title of the previous note.
                 self.commit_title(cx);
-                self.sync_title_input(window, cx);
+                self.sync_title(window, cx);
                 self.sync_text(cx);
             }
             AppEvent::NotesChanged => {
-                self.sync_title_input(window, cx);
+                self.sync_title(window, cx);
                 self.sync_text(cx);
             }
             AppEvent::ConfigChanged => {
@@ -341,7 +298,8 @@ impl MainWindow {
                 let title = tr_app(cx, AppText::TitlePlaceholderHint);
                 self.search
                     .update(cx, |input, cx| input.set_placeholder(search, window, cx));
-                self.title_input
+                self.title
+                    .input
                     .update(cx, |input, cx| input.set_placeholder(title, window, cx));
             }
             AppEvent::Toast { message, is_error } => {
@@ -371,75 +329,6 @@ impl MainWindow {
             .update(cx, |preview, cx| preview.set_source(note_id, &text, cx));
     }
 
-    /// Shows a search query set elsewhere (a new note clears it). The field
-    /// is only touched when the state's query moved, never compared with what
-    /// it shows: that may be ahead while an input method composes text.
-    fn sync_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.app.read(cx).search_query();
-        if query == self.search_synced {
-            return;
-        }
-        self.search_synced = query.to_owned();
-        let query = self.search_synced.clone();
-        self.search
-            .update(cx, |input, cx| input.set_value(query, window, cx));
-    }
-
-    /// Shows the active note's title override, unless the user is changing
-    /// it right now.
-    fn sync_title_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.app.read(cx);
-        let active = state.active_note_id();
-        let stored = active
-            .and_then(|id| state.note(id))
-            .and_then(|note| note.title_override.clone())
-            .unwrap_or_default();
-        let typed = self.title_input.read(cx).value();
-        if !self.title.needs_reload(active, &stored, &typed) {
-            return;
-        }
-        self.title = LoadedTitle {
-            note: active,
-            title: stored.clone(),
-        };
-        self.title_input
-            .update(cx, |input, cx| input.set_value(stored, window, cx));
-    }
-
-    /// Saves the title if the user changed it. After a failure (toasted) the
-    /// field keeps the typed title, and the next commit tries again.
-    fn commit_title(&mut self, cx: &mut App) {
-        let typed = self.title_input.read(cx).value();
-        let Some(id) = self.title.edited_note(&typed) else {
-            return;
-        };
-        let stored = self.app.update(cx, |state, cx| {
-            state.note(id)?;
-            state.update_note_title(id, Some(&typed), cx);
-            state
-                .note(id)
-                .map(|note| note.title_override.clone().unwrap_or_default())
-        });
-        if let Some(stored) = stored
-            && stored == typed.trim()
-        {
-            self.title.title = stored;
-        }
-    }
-
-    fn show_toast(&mut self, message: SharedString, is_error: bool, cx: &mut Context<Self>) {
-        self.toast = Some(Toast { message, is_error });
-        self.toast_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(TOAST_DURATION).await;
-            this.update(cx, |this, cx| {
-                this.toast = None;
-                cx.notify();
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
     fn active_id(&self, cx: &App) -> Option<NoteId> {
         self.app.read(cx).active_note_id()
     }
@@ -452,7 +341,42 @@ impl MainWindow {
             .update(cx, |state, cx| state.set_view_mode(mode, cx));
     }
 
+    /// A new note, to be written at once. On a board it gets a card.
+    fn on_new_note(&mut self, _: &NewNote, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(board) = &self.board {
+            board.add_new_note(cx);
+            return;
+        }
+        let note = self
+            .app
+            .update(cx, |state, cx| state.create_and_select_note(cx));
+        if note.is_some() {
+            self.focus_text(window, cx);
+        }
+    }
+
+    /// Puts the focus where the text of the active note is. There is nothing to read of an
+    /// empty note, so the editor is shown for that.
+    fn focus_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.app.read(cx);
+        if self.board.is_none() && state.view_mode() == ViewMode::Preview {
+            if !state.active_note().is_some_and(|note| note.body.is_empty()) {
+                window.focus(&self.focus_handle, cx);
+                return;
+            }
+            let mode = match state.config().default_view_mode {
+                ViewMode::Preview => ViewMode::Edit,
+                mode => mode,
+            };
+            self.app
+                .update(cx, |state, cx| state.set_view_mode(mode, cx));
+        }
+        self.editor
+            .update(cx, |editor, cx| editor.focus(window, cx));
+    }
+
     fn on_save(&mut self, _: &SaveNote, _: &mut Window, cx: &mut Context<Self>) {
+        self.commit_title(cx);
         self.editor.update(cx, |editor, cx| editor.flush(cx));
     }
 
@@ -549,13 +473,6 @@ impl MainWindow {
             self.show_active_note(cx);
         }
         cx.notify();
-    }
-
-    fn on_focus_title(&mut self, _: &FocusTitle, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_id(cx).is_some() {
-            self.title_input
-                .update(cx, |input, cx| input.focus(window, cx));
-        }
     }
 
     fn on_set_color(&mut self, action: &SetNoteColor, _: &mut Window, cx: &mut Context<Self>) {
@@ -663,17 +580,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         match command {
-            PaletteCommand::NewNote if self.board.is_some() => {
-                self.on_new_note(&NewNote, window, cx);
-            }
-            PaletteCommand::NewNote => {
-                self.app
-                    .update(cx, |state, cx| state.create_and_select_note(cx));
-                if self.app.read(cx).view_mode() != ViewMode::Preview {
-                    self.editor
-                        .update(cx, |editor, cx| editor.focus(window, cx));
-                }
-            }
+            PaletteCommand::NewNote => self.on_new_note(&NewNote, window, cx),
             PaletteCommand::QuickNote => {
                 self.request(AppEvent::RequestOpenQuickNote, cx);
             }
@@ -759,471 +666,7 @@ impl MainWindow {
         note_actions::copy_text(&text, cx);
     }
 
-    fn toggle_tag_filter(&mut self, tag: &str, cx: &mut Context<Self>) {
-        let current = self.app.read(cx).search_query().to_owned();
-        let next = toggle_tag_in_query(&current, tag);
-        // The search field follows the state; see `sync_search_input`.
-        self.app
-            .update(cx, |state, cx| state.set_search_query(&next, cx));
-    }
-
     // ----- Rendering -----------------------------------------------------
-
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let state = self.app.read(cx);
-        let untitled = tr(cx, TextKey::Untitled);
-        let active_title = state.active_note().map(|note| note.display_title(untitled));
-        let has_note = active_title.is_some();
-        // None of them while the board is there instead.
-        let mode = self.board.is_none().then(|| state.view_mode());
-        let has_boards = state.config().board_view;
-        let tile_open = state
-            .active_note_id()
-            .is_some_and(|id| state.windows.tile_windows.contains_key(&id));
-        let palette_open = self.palette.is_some();
-
-        let mode_group = ButtonGroup::new("view-mode")
-            .small()
-            .compact()
-            .child(
-                Button::new("mode-edit")
-                    .icon(Lucide::PencilLine)
-                    .tooltip(ShortcutId::MainEditMode.hint(tr(cx, TextKey::ModeEdit), cx))
-                    .selected(mode == Some(ViewMode::Edit)),
-            )
-            .child(
-                Button::new("mode-split")
-                    .icon(Lucide::Columns2)
-                    .tooltip(ShortcutId::MainSplitMode.hint(tr(cx, TextKey::ModeSplit), cx))
-                    .selected(mode == Some(ViewMode::Split)),
-            )
-            .child(
-                Button::new("mode-preview")
-                    .icon(Lucide::BookOpenText)
-                    .tooltip(ShortcutId::MainPreviewMode.hint(tr(cx, TextKey::ModePreview), cx))
-                    .selected(mode == Some(ViewMode::Preview)),
-            )
-            .on_click(cx.listener(|this, clicked: &Vec<usize>, window, cx| {
-                if let Some(mode) = clicked.first().and_then(|ix| ViewMode::ALL.get(*ix)) {
-                    this.set_mode(*mode, window, cx);
-                }
-            }));
-
-        let tool = |id: &'static str, icon: Lucide, tooltip: SharedString| {
-            Button::new(id).icon(icon).ghost().small().tooltip(tooltip)
-        };
-        let tile_label = tr(
-            cx,
-            if tile_open {
-                TextKey::CloseTile
-            } else {
-                TextKey::PinAsTile
-            },
-        );
-
-        title_bar().child(
-            title_bar_row()
-                .pr_2()
-                .gap_3()
-                .justify_between()
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .child(blossom_badge(cx))
-                        .child(div().font_semibold().child(floret_core::APP_NAME))
-                        .when_some(active_title, |this, title| {
-                            this.child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(SharedString::from(format!("· {title}"))),
-                            )
-                        }),
-                )
-                .child(
-                    title_bar_controls()
-                        .gap_1()
-                        .child(mode_group)
-                        .when(has_boards, |this| {
-                            this.child(
-                                tool(
-                                    "tb-board",
-                                    Lucide::Workflow,
-                                    ShortcutId::MainBoard.hint(tr_app(cx, AppText::Board), cx),
-                                )
-                                .selected(self.board.is_some())
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.show_board(window, cx);
-                                    },
-                                )),
-                            )
-                        })
-                        .child(div().w(ui_rems(6.)))
-                        .child(
-                            tool(
-                                "tb-palette",
-                                Lucide::Command,
-                                ShortcutId::MainCommandPalette
-                                    .hint(tr_app(cx, AppText::CommandPalette), cx),
-                            )
-                            .selected(palette_open)
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.on_open_palette(&OpenCommandPalette, window, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            tool(
-                                "tb-new",
-                                Lucide::SquarePen,
-                                ShortcutId::NewNote.hint(tr(cx, TextKey::NewNote), cx),
-                            )
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(NewNote), cx);
-                            }),
-                        )
-                        .child(
-                            tool(
-                                "tb-quick",
-                                Lucide::NotebookPen,
-                                ShortcutId::QuickNote.hint(tr(cx, TextKey::QuickNote), cx),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.request(AppEvent::RequestOpenQuickNote, cx);
-                            })),
-                        )
-                        .child(
-                            tool(
-                                "tb-tile",
-                                Lucide::StickyNote,
-                                ShortcutId::MainTile.hint(tile_label, cx),
-                            )
-                            .selected(tile_open)
-                            .disabled(!has_note)
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.on_open_as_tile(&OpenAsTile, window, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            tool(
-                                "tb-import",
-                                Lucide::Download,
-                                ShortcutId::MainImport.hint(tr(cx, TextKey::ImportMarkdown), cx),
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.on_import(&ImportMarkdown, window, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            tool(
-                                "tb-export",
-                                Lucide::Upload,
-                                ShortcutId::MainExport.hint(tr(cx, TextKey::ExportMarkdown), cx),
-                            )
-                            .disabled(!has_note)
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.on_export(&ExportMarkdown, window, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            tool(
-                                "tb-settings",
-                                Lucide::Settings,
-                                ShortcutId::Settings.hint(tr(cx, TextKey::Settings), cx),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.request(AppEvent::RequestOpenSettings, cx);
-                            })),
-                        )
-                        .child(
-                            tool(
-                                "tb-about",
-                                Lucide::Info,
-                                ShortcutId::About.hint(tr(cx, TextKey::SettingsAbout), cx),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.request(AppEvent::RequestOpenAbout, cx);
-                            })),
-                        ),
-                ),
-        )
-    }
-
-    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        v_flex()
-            .size_full()
-            .min_h_0()
-            .bg(theme.sidebar)
-            .text_color(theme.sidebar_foreground)
-            .child(
-                div().flex_none().p_2().child(
-                    Input::new(&self.search).small().cleanable(true).prefix(
-                        Icon::new(IconName::Search)
-                            .small()
-                            .text_color(theme.muted_foreground),
-                    ),
-                ),
-            )
-            .child(self.render_categories(cx))
-            .child(self.render_tags(cx))
-            .child(div().flex_none().h(px(1.)).mx_2().bg(theme.sidebar_border))
-            .child(self.render_note_list(cx))
-    }
-
-    fn render_categories(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let state = self.app.read(cx);
-        let selected = state.category_filter().clone();
-        let mut rows: Vec<(CategoryFilter, SharedString, Lucide)> = vec![
-            (
-                CategoryFilter::All,
-                tr(cx, TextKey::AllNotes).into(),
-                Lucide::StickyNote,
-            ),
-            (
-                CategoryFilter::Uncategorized,
-                tr(cx, TextKey::Uncategorized).into(),
-                Lucide::Clipboard,
-            ),
-        ];
-        rows.extend(state.categories().iter().map(|name| {
-            (
-                CategoryFilter::Named(name.as_str().to_owned()),
-                SharedString::from(name.as_str().to_owned()),
-                Lucide::Folder,
-            )
-        }));
-        let counts: Vec<usize> = rows
-            .iter()
-            .map(|(filter, ..)| state.count_in(filter))
-            .collect();
-        let theme = cx.theme().clone();
-        let muted = sidebar_muted(&theme);
-
-        let header = h_flex()
-            .px_3()
-            .pt_2()
-            .pb_1()
-            .justify_between()
-            .items_center()
-            .child(
-                div()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(muted)
-                    .child(tr(cx, TextKey::Categories)),
-            )
-            .child(
-                Button::new("category-add")
-                    .icon(Lucide::FolderPlus)
-                    .ghost()
-                    .xsmall()
-                    .tooltip(tr(cx, TextKey::NewCategory))
-                    .on_click(|_, window, cx| note_actions::prompt_new_category(window, cx)),
-            );
-
-        let list =
-            rows.into_iter()
-                .zip(counts)
-                .enumerate()
-                .map(|(ix, ((filter, label, icon), count))| {
-                    let is_selected = filter == selected;
-                    let named = match &filter {
-                        CategoryFilter::Named(name) => Some(name.clone()),
-                        _ => None,
-                    };
-                    let row = h_flex()
-                        .id(("category", ix))
-                        .mx_1()
-                        .px_2()
-                        .py_1()
-                        .gap_2()
-                        .items_center()
-                        .rounded(theme.radius)
-                        .cursor_pointer()
-                        .text_sm()
-                        .when(is_selected, |this| {
-                            this.bg(theme.sidebar_accent)
-                                .text_color(theme.sidebar_accent_foreground)
-                        })
-                        .hover(|this| this.bg(theme.list_hover))
-                        .child(Icon::new(icon).small().text_color(muted))
-                        .child(div().flex_1().min_w_0().truncate().child(label))
-                        .child(div().text_xs().text_color(muted).child(count.to_string()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let filter = filter.clone();
-                            this.app
-                                .update(cx, |state, cx| state.set_category_filter(filter, cx));
-                        }));
-                    match named {
-                        Some(name) => row
-                            .context_menu(move |menu, _, cx| {
-                                let rename = name.clone();
-                                let delete = name.clone();
-                                menu.item(
-                                    PopupMenuItem::new(tr(cx, TextKey::RenameCategory))
-                                        .icon(Icon::new(Lucide::Pencil))
-                                        .on_click(move |_, window, cx| {
-                                            note_actions::prompt_rename_category(
-                                                rename.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        }),
-                                )
-                                .item(
-                                    PopupMenuItem::new(tr(cx, TextKey::DeleteCategory))
-                                        .icon(Icon::new(Lucide::Trash))
-                                        .danger()
-                                        .on_click(move |_, window, cx| {
-                                            note_actions::confirm_delete_category(
-                                                delete.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        }),
-                                )
-                            })
-                            .into_any_element(),
-                        None => row.into_any_element(),
-                    }
-                });
-
-        v_flex()
-            .flex_none()
-            .max_h(ui_rems(220.))
-            .child(header)
-            .child(
-                v_flex()
-                    .id("category-list")
-                    .pb_2()
-                    .gap_0p5()
-                    .overflow_y_scrollbar()
-                    .children(list),
-            )
-    }
-
-    /// The `#tags` written in the notes, as search filters. They cannot be
-    /// added here, so while there are none the section says how to get one.
-    fn render_tags(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (tags, parsed_query) = {
-            let state = self.app.read(cx);
-            let parsed = SearchQuery::parse(state.search_query());
-            (state.tags(), parsed)
-        };
-        let theme = cx.theme().clone();
-        let muted = sidebar_muted(&theme);
-
-        let header = h_flex().px_3().pt_2().pb_1().items_center().child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(muted)
-                .child(tr_app(cx, AppText::Tags)),
-        );
-
-        let pills: Vec<_> = tags
-            .into_iter()
-            .enumerate()
-            .map(|(ix, (tag, count))| {
-                let active = parsed_query.has_tag_filter(&tag);
-                let label = SharedString::from(format!("#{tag}"));
-                let count_label = SharedString::from(count.to_string());
-                let tip: SharedString = tr_app_fmt(
-                    cx,
-                    if active {
-                        AppText::ClearTagFilter
-                    } else {
-                        AppText::FilterByTag
-                    },
-                    &[("tag", &tag)],
-                )
-                .into();
-                h_flex()
-                    .id(("tag", ix))
-                    .max_w_full()
-                    .px(ui_rems(7.))
-                    .py(ui_rems(2.))
-                    .gap_1()
-                    .items_center()
-                    .rounded_full()
-                    .border_1()
-                    .cursor_pointer()
-                    .text_xs()
-                    .when(active, |this| {
-                        this.bg(theme.sidebar_accent)
-                            .border_color(theme.sidebar_accent_foreground.opacity(0.35))
-                            .text_color(theme.sidebar_accent_foreground)
-                            .font_medium()
-                            .hover(|this| this.bg(theme.sidebar_accent.opacity(0.85)))
-                    })
-                    .when(!active, |this| {
-                        this.bg(theme.secondary)
-                            .border_color(theme.border)
-                            .text_color(theme.secondary_foreground)
-                            .hover(|this| this.bg(theme.list_hover))
-                    })
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(div().min_w_0().truncate().child(label))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(if active {
-                                theme.sidebar_accent_foreground.opacity(0.75)
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(count_label),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_tag_filter(&tag, cx);
-                    }))
-            })
-            .collect();
-
-        let content = if pills.is_empty() {
-            div()
-                .debug_selector(|| "tags-hint".into())
-                .px_3()
-                .pb_2()
-                .text_xs()
-                .text_color(muted)
-                .child(tr_app(cx, AppText::TagsHint))
-                .into_any_element()
-        } else {
-            v_flex()
-                .id("tag-list")
-                .overflow_y_scrollbar()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .px_2()
-                        .pb_2()
-                        .gap_1()
-                        .flex_wrap()
-                        .children(pills),
-                )
-                .into_any_element()
-        };
-        v_flex()
-            .flex_none()
-            .max_h(ui_rems(136.))
-            .child(div().flex_none().h(px(1.)).mx_2().bg(theme.sidebar_border))
-            .child(header)
-            .child(content)
-    }
 
     fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(board) = self.render_board(window, cx) {
@@ -1280,233 +723,6 @@ impl MainWindow {
             .child(div().flex_1().min_h_0().child(content))
             .into_any_element()
     }
-
-    fn render_note_header(
-        &self,
-        note: &Note,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let id = note.id;
-        let theme = cx.theme().clone();
-        let tile_open = self.app.read(cx).windows.tile_windows.contains_key(&id);
-        let target = ColorTarget::Note(id);
-        let colors = if self.board.is_some() {
-            // Next to a board, all of them would leave no room for the title.
-            let keys = ShortcutId::MainColor;
-            color_orb(target, note.color, keys, PaletteSide::Below, window, cx).into_any_element()
-        } else {
-            let swatches = Swatches::new(note.color, 10., move |choice, window, cx| {
-                target.choose(choice, window, cx);
-            })
-            .with_keys(ShortcutId::MainColor);
-            // Two rows of dots, no higher than the title beside them. The latest of the
-            // user's own colors and the button for another one go at their end.
-            h_flex()
-                .flex_none()
-                .gap_1()
-                .child(swatches.presets(cx))
-                .child(swatches.own(2, 3, cx))
-                .into_any_element()
-        };
-
-        h_flex()
-            .flex_none()
-            .px_3()
-            .py_1p5()
-            .gap_2()
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div().flex_1().min_w(ui_rems(48.)).child(
-                    Input::new(&self.title_input)
-                        .appearance(false)
-                        .bordered(false),
-                ),
-            )
-            .child(colors)
-            .child(
-                note_actions::category_button(note, component::Size::Small, cx)
-                    .max_w(relative(0.3)),
-            )
-            .child(
-                Button::new("note-pin")
-                    .icon(if note.pinned {
-                        Lucide::PinOff
-                    } else {
-                        Lucide::Pin
-                    })
-                    .ghost()
-                    .small()
-                    .selected(note.pinned)
-                    .tooltip(ShortcutId::MainPin.hint(
-                        tr(
-                            cx,
-                            if note.pinned {
-                                TextKey::Unpin
-                            } else {
-                                TextKey::Pin
-                            },
-                        ),
-                        cx,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_toggle_pin(&TogglePinNote, window, cx);
-                    })),
-            )
-            .child(
-                Button::new("note-tile")
-                    .icon(Lucide::StickyNote)
-                    .ghost()
-                    .small()
-                    .selected(tile_open)
-                    .tooltip(ShortcutId::MainTile.hint(
-                        tr(
-                            cx,
-                            if tile_open {
-                                TextKey::CloseTile
-                            } else {
-                                TextKey::PinAsTile
-                            },
-                        ),
-                        cx,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_open_as_tile(&OpenAsTile, window, cx);
-                    })),
-            )
-            .child(
-                Button::new("note-copy")
-                    .icon(Lucide::Clipboard)
-                    .ghost()
-                    .small()
-                    .tooltip(ShortcutId::MainCopy.hint(tr(cx, TextKey::CopyMarkdown), cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_active_markdown(cx))),
-            )
-            .child(
-                Button::new("note-delete")
-                    .debug_selector(|| "note-delete".into())
-                    .icon(Lucide::Trash)
-                    .ghost()
-                    .small()
-                    .tooltip(ShortcutId::MainDelete.hint(tr(cx, TextKey::DeleteNote), cx))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_delete(&DeleteActiveNote, window, cx);
-                    })),
-            )
-            .children(self.close_beside_button(cx))
-    }
-
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let state = self.app.read(cx);
-        let has_note = state.active_note_id().is_some();
-        let links = state
-            .active_note_id()
-            .map(|id| (id, state.linked_with(id).len()))
-            .filter(|(_, count)| *count > 0 || state.config().tile_links);
-        let mode = state.view_mode();
-        let status = self.editor.read(cx).status().clone();
-        let (status_text, status_color): (SharedString, _) = match &status {
-            SaveStatus::Saved => (tr(cx, TextKey::Saved).into(), theme.muted_foreground),
-            SaveStatus::Unsaved => (tr(cx, TextKey::Unsaved).into(), theme.warning),
-            SaveStatus::Failed(message) => (message.clone(), theme.danger),
-        };
-
-        h_flex()
-            .flex_none()
-            .h(ui_rems(28.))
-            .px_3()
-            .gap_3()
-            .items_center()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.secondary)
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .when(has_note, |this| {
-                this.child(tr_fmt(
-                    cx,
-                    TextKey::WordCountValue,
-                    &[("count", &self.word_count)],
-                ))
-                .child(div().text_color(status_color).child(status_text))
-                .when(status != SaveStatus::Saved, |this| {
-                    this.child(
-                        Button::new("status-save")
-                            .icon(Lucide::Save)
-                            .label(tr_app(cx, AppText::Save))
-                            .ghost()
-                            .xsmall()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_save(&SaveNote, window, cx);
-                            })),
-                    )
-                })
-            })
-            .when_some(links, |this, (id, count)| {
-                this.child(linked_notes_button(id, count, cx))
-            })
-            .child(div().flex_1())
-            .when_some(self.toast.as_ref(), |this, toast| {
-                let color = if toast.is_error {
-                    theme.danger
-                } else {
-                    theme.success
-                };
-                this.child(
-                    h_flex()
-                        .id("toast")
-                        .min_w_0()
-                        .gap_1()
-                        .items_center()
-                        .px_2()
-                        .rounded(theme.radius)
-                        .bg(color.opacity(0.12))
-                        .text_color(color)
-                        .child(
-                            Icon::new(if toast.is_error {
-                                IconName::TriangleAlert
-                            } else {
-                                IconName::CircleCheck
-                            })
-                            .xsmall(),
-                        )
-                        .child(div().truncate().child(toast.message.clone()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toast = None;
-                            cx.notify();
-                        })),
-                )
-            })
-            .children(crate::views::updates::status_bar_hint(cx))
-            .child(match self.board_counts(cx) {
-                Some(counts) => SharedString::from(counts),
-                None => tr(cx, TextKey::from(mode)).into(),
-            })
-    }
-}
-
-/// How many notes `id` is linked with, and a menu that leads to them.
-fn linked_notes_button(id: NoteId, count: usize, cx: &App) -> impl IntoElement + use<> {
-    let button = Button::new("status-links")
-        .icon(Lucide::Link)
-        .label(count.to_string())
-        .ghost()
-        .xsmall()
-        .tooltip(tr_app(cx, AppText::LinkedNotes))
-        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
-            let menu = linked_note_items(menu, id, LinkPlace::MainWindow, cx);
-            let link = PopupMenuItem::new(tr_app(cx, AppText::LinkToNote))
-                .icon(Icon::new(Lucide::Link))
-                .on_click(move |_, _, cx| note_actions::request_link_picker(id, cx));
-            menu.when(count > 0, PopupMenu::separator).item(link)
-        });
-    div()
-        .debug_selector(|| "status-links".into())
-        .flex_none()
-        .child(button)
 }
 
 impl MainWindow {
@@ -1609,12 +825,12 @@ impl Render for MainWindow {
 
 #[cfg(test)]
 mod tests {
-    use floret_core::model::CategoryName;
+
     use gpui_kit::component::WindowExt as _;
-    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+    use gpui_kit::{AnyWindowHandle, TestAppContext};
 
     use super::*;
-    use crate::test_app::{TestApp, act_and_type, bounds, click, close, resize, view};
+    use crate::test_app::{TestApp, act_and_type, bounds, click, close, view};
 
     fn focus_editor(window: AnyWindowHandle, cx: &mut TestAppContext) -> Entity<NoteEditorPane> {
         let editor = view::<MainWindow>(window, cx).read_with(cx, |main, _| main.editor.clone());
@@ -1638,28 +854,6 @@ mod tests {
         assert!(has_dialog(window, cx));
     }
 
-    #[test]
-    fn only_a_title_the_user_changed_counts_as_edited() {
-        let note = NoteId::new();
-        let loaded = LoadedTitle {
-            note: Some(note),
-            title: "Plan".to_owned(),
-        };
-        assert_eq!(loaded.edited_note("Plan"), None);
-        assert_eq!(loaded.edited_note(" Plan "), None, "saving trims anyway");
-        assert_eq!(loaded.edited_note("Plan B"), Some(note));
-        assert_eq!(loaded.edited_note(""), Some(note), "cleared");
-        assert_eq!(LoadedTitle::default().edited_note("x"), None, "no note");
-
-        // Renamed elsewhere: follow, unless the user is typing.
-        assert!(loaded.needs_reload(Some(note), "Renamed", "Plan"));
-        assert!(!loaded.needs_reload(Some(note), "Renamed", "Plan B"));
-        assert!(!loaded.needs_reload(Some(note), "Plan", "Plan B"));
-        // Another note: always.
-        assert!(loaded.needs_reload(Some(NoteId::new()), "Plan", "Plan B"));
-        assert!(loaded.needs_reload(None, "", "Plan"));
-    }
-
     #[gpui_kit::test]
     fn a_long_title_leaves_the_title_bar_controls_in_the_window(cx: &mut TestAppContext) {
         let app = TestApp::start(&["A title that goes on and on. ".repeat(20).trim()], cx);
@@ -1669,21 +863,6 @@ mod tests {
             .update_window(window, |_, window, _| window.viewport_size().width)
             .expect("window");
         assert!(controls.right() <= width, "{controls:?} in {width:?}");
-    }
-
-    #[gpui_kit::test]
-    fn a_long_category_leaves_the_note_actions_in_the_window(cx: &mut TestAppContext) {
-        let app = TestApp::start(&["a note"], cx);
-        app.state.update(cx, |state, cx| {
-            let longest = "category".repeat(CategoryName::MAX_CHARS / 8);
-            assert!(state.set_note_category(app.notes[0], &longest, cx));
-        });
-        let window = app.open_main(cx);
-        for width in [px(MIN_SIZE.width), px(800.), px(1080.)] {
-            resize(window, size(width, px(MIN_SIZE.height)), cx);
-            let last = bounds(window, "note-delete", cx).expect("drawn");
-            assert!(last.right() <= width, "{last:?} in {width:?}");
-        }
     }
 
     #[gpui_kit::test]
@@ -1712,47 +891,18 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn without_tags_the_sidebar_says_how_to_get_one(cx: &mut TestAppContext) {
-        let app = TestApp::start(&["plain"], cx);
+    fn a_new_note_can_be_written_at_once(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["old"], cx);
         let window = app.open_main(cx);
-        assert!(bounds(window, "tags-hint", cx).is_some());
-        app.edit_elsewhere(app.notes[0], "now with a #tag", cx);
-        assert!(bounds(window, "tags-hint", cx).is_none());
-    }
-
-    #[gpui_kit::test]
-    fn a_title_being_typed_is_saved_when_another_note_is_selected(cx: &mut TestAppContext) {
-        let app = TestApp::start(&["older", "newer"], cx);
-        let (older, newer) = (app.notes[0], app.notes[1]);
-        let window = app.open_main(cx);
-        act_and_type(window, FocusTitle, "Title", cx);
-        cx.dispatch_action(window, SelectNextNote);
-        cx.run_until_parked();
-        assert_eq!(app.title_on_disk(newer).as_deref(), Some("Title"));
-        assert_eq!(app.title_on_disk(older), None);
-        let main = view::<MainWindow>(window, cx);
-        main.read_with(cx, |main, cx| {
-            assert_eq!(main.app.read(cx).active_note_id(), Some(older));
-            assert_eq!(main.title_input.read(cx).value(), "");
-        });
-    }
-
-    #[gpui_kit::test]
-    fn a_title_being_typed_is_saved_when_the_window_closes(cx: &mut TestAppContext) {
-        let app = TestApp::start(&["note"], cx);
-        let window = app.open_main(cx);
-        act_and_type(window, FocusTitle, "Title", cx);
+        act_and_type(window, NewNote, "typed", cx);
+        let id = app.active(cx);
+        assert_ne!(id, app.notes[0]);
+        // Also where the note before it was only read.
+        cx.dispatch_action(window, SetPreviewMode);
+        act_and_type(window, NewNote, "more", cx);
         close(window, cx);
-        assert_eq!(app.title_on_disk(app.notes[0]).as_deref(), Some("Title"));
-    }
-
-    #[gpui_kit::test]
-    fn a_title_being_typed_is_saved_when_the_app_quits(cx: &mut TestAppContext) {
-        let app = TestApp::start(&["note"], cx);
-        let window = app.open_main(cx);
-        act_and_type(window, FocusTitle, "Title", cx);
-        cx.quit();
-        assert_eq!(app.title_on_disk(app.notes[0]).as_deref(), Some("Title"));
+        assert_eq!(app.body_on_disk(id), "typed");
+        assert_eq!(app.body_on_disk(app.active(cx)), "more");
     }
 
     #[gpui_kit::test]
@@ -1785,35 +935,6 @@ mod tests {
         let versions = open_history(cx);
         assert!(versions[0].contains("typed"), "{versions:?}");
         assert_eq!(versions[1..], ["third", "second", "first"]);
-    }
-
-    #[gpui_kit::test]
-    fn the_search_field_follows_the_query(cx: &mut TestAppContext) {
-        let app = TestApp::start(&["alpha", "beta"], cx);
-        let window = app.open_main(cx);
-        let search_of = |window, cx: &mut TestAppContext| {
-            view::<MainWindow>(window, cx)
-                .read_with(cx, |main, cx| main.search.read(cx).value().to_string())
-        };
-        let visible = |cx: &TestAppContext| {
-            app.state
-                .read_with(cx, |state, _| state.visible_notes().count())
-        };
-        act_and_type(window, FocusSearch, "alpha", cx);
-        assert_eq!(visible(cx), 1);
-
-        // The query outlives the window, so a new one must show it.
-        close(window, cx);
-        let window = app.open_main(cx);
-        assert_eq!(search_of(window, cx), "alpha");
-
-        // A new note clears the search so that it is visible.
-        app.state.update(cx, |state, cx| {
-            state.create_and_select_note(cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(search_of(window, cx), "");
-        assert_eq!(visible(cx), 3);
     }
 
     #[test]

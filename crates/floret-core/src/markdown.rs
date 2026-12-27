@@ -12,7 +12,7 @@ mod typing;
 use markdown::ParseOptions;
 use markdown::mdast::{ListItem, Node};
 
-pub use self::format::{FormatAction, apply_format};
+pub use self::format::{FormatAction, apply_format, heading_level};
 pub use self::line_breaks::{HARD_BREAK, soft_breaks};
 pub use self::typing::{CellStep, ItemMove, continue_line, move_item, step_cell};
 use crate::links;

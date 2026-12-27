@@ -3,7 +3,7 @@
 //! The board takes the place of the editor and the preview. A note that the user wants to
 //! see while it is there is shown by its card, or next to the board if it has none.
 
-use floret_core::model::{NoteId, ViewMode};
+use floret_core::model::NoteId;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
     ActiveTheme as _, ResizableState, Sizable as _, h_resizable, resizable_panel, v_flex,
@@ -34,6 +34,13 @@ pub(super) struct BoardPane {
     shows_note: bool,
     split: Entity<ResizableState>,
     _events: Subscription,
+}
+
+impl BoardPane {
+    pub fn add_new_note(&self, cx: &mut Context<MainWindow>) {
+        self.view
+            .update(cx, |board, cx| board.new_note_in_sight(cx));
+    }
 }
 
 impl MainWindow {
@@ -134,16 +141,6 @@ impl MainWindow {
         }
     }
 
-    /// Puts the focus where the text of the active note is.
-    pub(super) fn focus_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.app.read(cx).view_mode() == ViewMode::Preview {
-            window.focus(&self.focus_handle, cx);
-        } else {
-            self.editor
-                .update(cx, |editor, cx| editor.focus(window, cx));
-        }
-    }
-
     /// The user has asked for the active note, for example in the list. If the board is
     /// there, it is shown by its card, or next to the board.
     pub(super) fn show_active_note(&mut self, cx: &mut Context<Self>) {
@@ -156,9 +153,12 @@ impl MainWindow {
     }
 
     /// Shows the active note if that was asked for from outside of this window.
-    pub(super) fn show_wanted_note(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn show_wanted_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.app.update(cx, |state, _| state.take_wanted_note()) {
             self.show_active_note(cx);
+            if self.board.is_none() {
+                self.focus_text(window, cx);
+            }
         }
     }
 
@@ -168,16 +168,6 @@ impl MainWindow {
                 board.add_notes(&[note], cx);
                 board.show_note(note, cx);
             });
-        }
-    }
-
-    /// The key for a new note. On a board it gets a card.
-    pub(super) fn on_new_note(&mut self, _: &NewNote, _: &mut Window, cx: &mut Context<Self>) {
-        match &self.board {
-            Some(pane) => pane
-                .view
-                .update(cx, |board, cx| board.new_note_in_sight(cx)),
-            None => cx.propagate(),
         }
     }
 

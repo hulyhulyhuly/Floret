@@ -1976,6 +1976,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "jiff 1.1.1",
+ "lsp-types",
  "markdown",
  "rfd",
  "serde_json",
