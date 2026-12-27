@@ -7,9 +7,12 @@ use gpui_kit::{Bounds, Pixels, Point, Rems, SharedString, px, rems};
 use super::prepare::Rendered;
 use super::sections::Heading;
 
-/// How far left of its text a click still belongs to a task. `TextView` draws the box there,
-/// with a gap of 0.5 rem; this leaves as much on the other side of it.
-const TASK_ROOM: Rems = rems(1.9375);
+/// The box that `TextView` draws in front of the text of a task, and the gap between the two.
+pub const TASK_BOX: Rems = rems(0.9375);
+pub const TASK_BOX_GAP: Rems = rems(0.5);
+/// How far left of its text a click still belongs to a task. This leaves as much on the other
+/// side of the box.
+const TASK_ROOM: Rems = rems(TASK_BOX.0 + 2. * TASK_BOX_GAP.0);
 /// And how far above and below the line: half of the gap between two tasks.
 const TASK_GAP: Pixels = px(2.);
 

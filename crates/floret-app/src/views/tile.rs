@@ -50,9 +50,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, AsyncWindowContext, Context, Div, Entity,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyContext, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, Size, Stateful,
+    MouseDownEvent, ParentElement as _, Pixels, Rems, Render, ScrollHandle, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, px, rems, size,
 };
 
 use self::docking::{TileDocking, dock_after_drag};
@@ -87,6 +87,10 @@ use crate::views::{
 const GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(600);
 /// The lowest unshaded tile at 100 % UI scale; see [`tile_min_width`].
 const TILE_MIN_HEIGHT: f32 = 120.;
+/// The space above and below the text of a note. The plus of a list at the end has to fit in
+/// below it.
+const PADDING_ABOVE: Rems = rems(0.5);
+const PADDING_BELOW: Rems = rems(0.75);
 /// Outer `border_1()` on the tile root (1 px at either side), fixed pixels.
 const TILE_BORDERS: f32 = 2.;
 
@@ -950,7 +954,7 @@ impl TileView {
             && event.button == MouseButton::Left
             && event.click_count == 2
             && self.editor.is_none()
-            && !self.is_on_spot(note_id, event.position, window, cx)
+            && !self.is_on_spot(note_id, event, window, cx)
         {
             self.start_editing(window, cx);
             // The text that is gone now would select a word, and take the focus for that.
@@ -960,13 +964,30 @@ impl TileView {
 
     /// Whether a click there does something in the text, such as to open a section. Whoever
     /// clicks there twice wants that, and not to write.
-    fn is_on_spot(&self, note_id: NoteId, point: Point<Pixels>, window: &Window, cx: &App) -> bool {
+    fn is_on_spot(
+        &self,
+        note_id: NoteId,
+        click: &MouseDownEvent,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
         let is_rendered = self.app.read(cx).config().tile_render_markdown;
         let card = self.cards.get(&note_id).filter(|_| is_rendered);
         card.is_some_and(|card| {
             let (text, view) = (card.text.prepared(), card.view.read(cx));
-            text.spot_at(view, point, window.rem_size()).is_some()
+            let spot = text.spot_at(view, click.position, window.rem_size());
+            spot.is_some() || card.adder.read(cx).is_hit(click, window)
         })
+    }
+
+    /// Whether the user is writing something here, so that keys are not shortcuts.
+    fn is_writing(&self, cx: &App) -> bool {
+        self.editor.is_some()
+            || self.palette.is_some()
+            || self
+                .cards
+                .values()
+                .any(|card| card.adder.read(cx).is_open())
     }
 
     /// Lets the user choose a note to do something with.
@@ -1211,6 +1232,11 @@ impl TileView {
                     state.toggle_task_checkbox(note_id, task_index, shown, cx);
                 });
             });
+            let prepared = card.text.prepared();
+            let room = card.adder.update(cx, |adder, cx| {
+                adder.set_text(note_id, prepared, cx);
+                adder.room_below(PADDING_BELOW)
+            });
             let text = card
                 .text
                 .view_in(
@@ -1223,11 +1249,14 @@ impl TileView {
                 .scrollable(true)
                 .size_full()
                 .px_3()
-                .py_2()
+                .pt(PADDING_ABOVE)
+                .pb(room)
                 .text_size(font_size);
-            card.text
-                .prepared()
-                .with_room_for_tasks(text, &card.view, on_toggle)
+            div()
+                .relative()
+                .size_full()
+                .child(prepared.with_room_for_tasks(text, &card.view, on_toggle))
+                .child(card.adder.clone())
                 .into_any_element()
         } else {
             div()
@@ -1321,7 +1350,7 @@ impl Render for TileView {
         let has_links = self.app.read(cx).config().tile_links;
         let mut key_context = KeyContext::default();
         key_context.add(TILE_CONTEXT);
-        if self.editor.is_none() && self.palette.is_none() {
+        if !self.is_writing(cx) {
             key_context.add(TILE_VIEW_CONTEXT);
         }
 
@@ -1432,7 +1461,9 @@ mod tests {
     use gpui_kit::{TestAppContext, point};
 
     use super::*;
-    use crate::test_app::{TestApp, bounds, click, double_click, grant_resize, resize, view};
+    use crate::test_app::{
+        TestApp, bounds, click, double_click, grant_resize, point_at, press, resize, view,
+    };
     use crate::views::TITLE_BAR_START_PADDING;
 
     #[gpui_kit::test]
@@ -1574,6 +1605,47 @@ mod tests {
         assert_eq!(shown(cx), body);
         resize(window, size(px(1500.), px(300.)), cx);
         assert_eq!(shown(cx), "\npack");
+    }
+
+    #[gpui_kit::test]
+    fn a_long_list_can_be_continued_in_a_low_tile(cx: &mut TestAppContext) {
+        let tasks = |count: usize| (0..count).map(|n| format!("- [ ] task {n}\n"));
+        let app = TestApp::start(&[&tasks(30).collect::<String>()], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        resize(window, size(px(300.), px(200.)), cx);
+        let tile = view::<TileView>(window, cx);
+        tile.update(cx, |tile, cx| {
+            let view = tile.cards[&app.notes[0]].view.read(cx);
+            view.list_state().scroll_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // The list is the end of the note, so everything below belongs to it.
+        point_at(window, point(px(150.), px(190.)), cx);
+        cx.run_until_parked();
+        let plus = bounds(window, "add-task", cx).expect("there is a plus");
+        // Twice, as if to edit the note.
+        double_click(window, plus.center(), cx);
+        cx.run_until_parked();
+        assert!(tile.read_with(cx, |tile, _| tile.editor.is_none()));
+        for count in 31..=33 {
+            let line = bounds(window, "new-task", cx).expect("the line");
+            assert!(line.bottom() < px(200.), "it is in sight: {line:?}");
+            double_click(window, line.center(), cx);
+            assert!(tile.read_with(cx, |tile, _| tile.editor.is_none()));
+            cx.simulate_input(window, &format!("task {}", count - 1));
+            press(window, "enter", cx);
+            cx.run_until_parked();
+            assert_eq!(
+                app.body_on_disk(app.notes[0]),
+                tasks(count).collect::<String>()
+            );
+        }
+        // Only the line, and not the tile as well.
+        press(window, "escape", cx);
+        cx.run_until_parked();
+        assert!(bounds(window, "new-task", cx).is_none());
+        assert!(tile.read_with(cx, |tile, _| tile.editor.is_none()));
     }
 
     #[test]

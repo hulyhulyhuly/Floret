@@ -70,6 +70,17 @@ app_text_catalog! {
     CopyOfNote => "{title} (copy)", "{title}（副本）", "{title}（副本）";
     DeleteNotes => "Delete {count} Notes", "刪除 {count} 則筆記", "删除 {count} 条笔记";
 
+    // Tasks, in the menu of a note and below a list of them. Placeholders: `{count}`.
+    Tasks => "Tasks", "待辦事項", "待办事项";
+    AddTask => "Add a Task", "新增待辦事項", "添加待办事项";
+    AddTaskMenu => "Add a Task…", "新增待辦事項…", "添加待办事项…";
+    NewTask => "New task", "新的待辦事項", "新的待办事项";
+    ClearDoneTasks => "Clear Completed", "清除已完成", "清除已完成";
+    UntickTasks => "Untick All", "全部取消勾選", "全部取消勾选";
+    DoneTasksCleared => "Completed tasks removed: {count}", "已清除 {count} 個已完成的待辦事項", "已清除 {count} 个已完成的待办事项";
+    TasksUnticked => "Tasks unticked: {count}", "已取消 {count} 個勾選", "已取消 {count} 个勾选";
+    TasksChangedSince => "The note has been changed since then. Its version history still has the earlier text.", "這則筆記後來又改過了。之前的內容還在版本紀錄裡。", "这条笔记后来又改过了。之前的内容还在版本历史里。";
+
     // The list of notes. Placeholders: `{count}`.
     NotesSelected => "{count} notes", "{count} 則筆記", "{count} 条笔记";
     DropFiles => "Drop files to import them, or images to put them into the note", "放開以匯入檔案，或將圖片放進筆記", "松开以导入文件，或将图片放进笔记";

@@ -24,7 +24,7 @@ use floret_core::markdown::{HARD_BREAK, soft_breaks};
 use floret_core::storage::IMAGES_DIR_NAME;
 use gpui_kit::SharedString;
 use gpui_kit::component::text::TaskToggleEvent;
-use markdown::mdast::Node;
+use markdown::mdast::{List, Node};
 
 use super::edits::Edits;
 use super::html::image_sources;
@@ -55,6 +55,7 @@ pub(super) struct Rendered {
     pub text: SharedString,
     /// In document order.
     tasks: Vec<Task>,
+    pub task_lists: Vec<TaskList>,
     pub blocks: Vec<Block>,
     /// How many lines the note has.
     pub line_count: usize,
@@ -71,6 +72,25 @@ struct Task {
     item: usize,
     /// Where its `[` is.
     marker: usize,
+}
+
+impl Task {
+    /// The end of its marker, where its own text begins.
+    const fn text(&self) -> usize {
+        self.marker + "[ ]".len()
+    }
+}
+
+/// A list of tasks in the text that is shown. Those in another list are left out: they end
+/// where the next item of that one follows without a gap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskList {
+    /// The index of its first task in the note.
+    pub first: usize,
+    /// Its bytes in the text.
+    pub range: Range<usize>,
+    /// Where the text of its last task starts.
+    pub last_text: usize,
 }
 
 /// One of the parts that `TextView` shows below each other, such as a paragraph or a list.
@@ -96,6 +116,7 @@ impl Rendered {
         let rendered = Self {
             text: SharedString::default(),
             tasks: Vec::new(),
+            task_lists: Vec::new(),
             blocks: Vec::new(),
             line_count: note.line_count,
             raw_html: options.raw_html,
@@ -119,19 +140,22 @@ impl Rendered {
         }
         let edits = Edits::new(edits);
         let tasks = reading.task_starts().into_iter().enumerate();
-        let tasks = tasks.filter_map(|(nth, start)| {
-            // Only indentation, quote markers and the list marker precede the task marker,
-            // none of which contain `[`.
-            let marker = source[start..].find('[').map_or(start, |at| start + at);
-            Some(Task {
-                index: note.task_of(nth, start)?,
-                item: edits.moved(start),
-                marker: edits.moved(marker),
+        let tasks: Vec<_> = tasks
+            .filter_map(|(nth, start)| {
+                // Only indentation, quote markers and the list marker precede the task marker,
+                // none of which contain `[`.
+                let marker = source[start..].find('[').map_or(start, |at| start + at);
+                Some(Task {
+                    index: note.task_of(nth, start)?,
+                    item: edits.moved(start),
+                    marker: edits.moved(marker),
+                })
             })
-        });
+            .collect();
         Self {
             text: edits.apply(source).into(),
-            tasks: tasks.collect(),
+            task_lists: task_lists(stored, &tasks, &edits),
+            tasks,
             blocks: blocks(shown, note, source.len(), &edits),
             ..rendered
         }
@@ -165,7 +189,7 @@ impl Rendered {
     pub fn task_before(&self, at: usize) -> Option<(usize, usize)> {
         let count = self.tasks.partition_point(|task| task.marker <= at);
         let task = &self.tasks[count.checked_sub(1)?];
-        Some((task.index, task.marker + "[ ]".len()))
+        Some((task.index, task.text()))
     }
 
     /// The blocks that `new` has others for, and how many it has there.
@@ -220,6 +244,39 @@ impl Rendered {
     fn block_text(&self, ix: usize) -> &str {
         &self.text[self.blocks[ix].range.clone()]
     }
+}
+
+/// See [`TaskList`]. `tasks` are those of the text.
+fn task_lists(root: &Node, tasks: &[Task], edits: &Edits) -> Vec<TaskList> {
+    fn walk<'a>(node: &'a Node, lists: &mut Vec<&'a List>) {
+        if let Node::List(list) = node {
+            lists.push(list);
+            return;
+        }
+        for child in node.children().into_iter().flatten() {
+            walk(child, lists);
+        }
+    }
+
+    let mut lists = Vec::new();
+    walk(root, &mut lists);
+    let of_list = |list: &List| {
+        let own = list.children.iter().filter_map(|item| match item {
+            Node::ListItem(item) if item.checked.is_some() => {
+                let start = edits.moved(item.position.as_ref()?.start.offset);
+                tasks.iter().find(|task| task.item == start)
+            }
+            _ => None,
+        });
+        let own: Vec<_> = own.collect();
+        let position = list.position.as_ref()?;
+        Some(TaskList {
+            first: own.first()?.index,
+            range: edits.moved(position.start.offset)..edits.moved(position.end.offset),
+            last_text: own.last()?.text(),
+        })
+    };
+    lists.into_iter().filter_map(of_list).collect()
 }
 
 const fn is_front_matter(node: &Node) -> bool {
@@ -398,6 +455,29 @@ mod tests {
 
     const UNIX_DATA: &str = "/home/ann/.local/share/floret";
     const WINDOWS_DATA: &str = r"C:\Users\Ann Lee\AppData\Roaming\floret";
+
+    #[test]
+    fn a_task_can_be_added_to_the_lists_that_are_shown() {
+        let source = "# [[Known]]\n\n- [x] a\n  - [ ] b\n- [ ] c [[Known]]\n- d\n\n\
+                      <details>\n\n- [ ] e\n\n</details>\n\n> 1. [ ] f\n\n- g\n  - [ ] h\n";
+        let rendered = rendered(source, true, false);
+        let text = &rendered.text;
+        let lists: Vec<_> = rendered
+            .task_lists
+            .iter()
+            .map(|list| {
+                let last = text[list.last_text..].trim_start();
+                (list.first, text[list.range.clone()].len(), &last[..1])
+            })
+            .collect();
+        let [first, second] = lists[..] else {
+            panic!("the one in the closed section is not shown: {lists:?}");
+        };
+        assert_eq!((first.0, first.2), (0, "c"));
+        let whole = &text[rendered.task_lists[0].range.clone()];
+        assert!(whole.trim_end().ends_with("- d"), "{whole:?}");
+        assert_eq!((second.0, second.2), (4, "f"));
+    }
 
     /// A note in which brackets are links if they stand around `Known`.
     fn rendered(source: &str, raw_html: bool, keeps_lines: bool) -> Rendered {

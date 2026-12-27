@@ -39,6 +39,7 @@ use crate::views::color_palette::ColorTarget;
 use crate::views::command_palette::PaletteContent;
 use crate::views::note_text::{NoteText, text_below_title};
 use crate::views::step_around;
+use crate::views::task_adder::TaskAdder;
 use crate::views::tile_links::{link_arrow, shows_links};
 use crate::views::tile_placement::place_beside;
 use crate::views::widgets::color_dot;
@@ -63,19 +64,25 @@ pub(super) struct Card {
     pub(super) view: Entity<TextViewState>,
     /// The same for the Markdown as it is written.
     pub(super) source_scroll: ScrollHandle,
-    _view_changes: Subscription,
+    pub(super) adder: Entity<TaskAdder>,
+    _changes: [Subscription; 2],
 }
 
 impl Card {
     fn new(cx: &mut Context<TileView>) -> Self {
         let view = cx.new(|cx| TextViewState::markdown("", cx));
+        let adder = cx.new(|_| TaskAdder::new(view.clone()));
         Self {
             body: Arc::default(),
             text: NoteText::new(FloretAppGlobal::state(cx).read(cx)),
             progress: TaskProgress::default(),
             source_scroll: ScrollHandle::new(),
-            _view_changes: cx.observe(&view, |_, _, cx| cx.notify()),
+            _changes: [
+                cx.observe(&view, |_, _, cx| cx.notify()),
+                cx.observe(&adder, |_, _, cx| cx.notify()),
+            ],
             view,
+            adder,
         }
     }
 }

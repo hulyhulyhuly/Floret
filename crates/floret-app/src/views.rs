@@ -28,6 +28,7 @@ mod roving;
 mod row_text;
 pub mod settings;
 pub mod shortcuts;
+pub(crate) mod task_adder;
 pub(crate) mod text_prompt;
 pub mod tile;
 pub(crate) mod tile_links;

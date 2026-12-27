@@ -8,6 +8,7 @@ mod callouts;
 mod format;
 mod line_breaks;
 mod lines;
+mod tasks;
 mod typing;
 
 use markdown::ParseOptions;
@@ -16,6 +17,7 @@ use markdown::mdast::{ListItem, Node};
 pub use self::callouts::{CalloutMarker, callout_marker};
 pub use self::format::{FormatAction, apply_format, heading_level};
 pub use self::line_breaks::{HARD_BREAK, soft_breaks};
+pub use self::tasks::{add_task, clear_done_tasks, untick_tasks};
 pub use self::typing::{CellStep, ItemMove, continue_line, move_item, step_cell};
 use crate::links;
 

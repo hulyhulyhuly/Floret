@@ -44,11 +44,11 @@ use gpui_kit::{
 
 use self::callouts::{AlertKind, alert_box, callout_box, render_heading};
 use self::images::{DecodedImages, LocalImages, image_resolver};
-pub use self::prepare::MarkdownOptions;
 use self::prepare::Rendered;
+pub use self::prepare::{MarkdownOptions, TaskList};
 use self::sections::Heading;
 pub use self::sections::{Folded, Folds, Section, SectionKey};
-pub use self::spots::Spot;
+pub use self::spots::{Spot, TASK_BOX, TASK_BOX_GAP};
 use crate::theme::quote_line;
 
 /// Called with the index of the clicked task checkbox, in document order.
@@ -241,6 +241,18 @@ impl PreparedMarkdown {
     /// Whether `state` has read this text already. Until then it shows what it had before.
     pub fn is_shown_by(&self, state: &TextViewState) -> bool {
         *state.rendered_text().source() == *self.rendered.text
+    }
+
+    /// The lists that a task can be added to where the text is shown, in document order.
+    pub fn task_lists(&self) -> &[TaskList] {
+        &self.rendered.task_lists
+    }
+
+    /// The one of [`Self::task_lists`] that the text ends with.
+    pub fn last_task_list(&self) -> Option<&TaskList> {
+        let last = self.task_lists().last()?;
+        let behind = self.rendered.text.get(last.range.end..)?;
+        behind.trim().is_empty().then_some(last)
     }
 
     /// How many blocks the text has, which are the items of the list that a view shows if it

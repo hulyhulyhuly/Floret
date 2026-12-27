@@ -10,6 +10,7 @@ mod deleting;
 mod folding;
 mod session;
 mod several;
+mod tasks;
 mod toasts;
 
 use std::collections::{HashMap, HashSet};
@@ -38,6 +39,7 @@ use gpui_kit::{
 };
 use jiff::Timestamp;
 
+use self::tasks::ChangedTasks;
 pub use self::toasts::{Toast, ToastAction};
 use crate::library::{CategoryFilter, Found, NoteLibrary};
 use crate::markdown_plugins::Folds;
@@ -509,6 +511,8 @@ pub struct AppState {
     session_save: Option<Task<()>>,
     /// What was deleted last, as long as that can be taken back.
     deleted: Vec<DeletedNote>,
+    /// What was done last to all tasks of a note, as long as that can be taken back.
+    changed_tasks: Option<ChangedTasks>,
     /// The active note as it was made, if the user has not left it since.
     new_note: Option<Note>,
     /// What the user has opened or closed in notes with sections, until they quit.
@@ -546,6 +550,7 @@ impl AppState {
             session,
             session_save: None,
             deleted: Vec::new(),
+            changed_tasks: None,
             new_note: None,
             folds: HashMap::new(),
             windows: WindowRegistry::default(),
@@ -1121,38 +1126,6 @@ impl AppState {
         }
         let result = self.library.update_geometry(id, geometry);
         self.report(result, cx);
-    }
-
-    /// Toggles the `task_index`-th task checkbox (document order) of
-    /// `shown_body`, the note text the clicked view rendered.
-    ///
-    /// Every editor saves its unsaved text first: a dirty editor showing this
-    /// note would otherwise keep its stale text and overwrite the toggle with
-    /// its next save. The toggle runs once they have, and only if the note
-    /// still has the body the click was made on. If saving changed it, the
-    /// index may now name another task, so the click is dropped; the views
-    /// re-render with the saved text.
-    pub fn toggle_task_checkbox(
-        &mut self,
-        id: NoteId,
-        task_index: usize,
-        shown_body: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.request_flush(cx);
-        let this = cx.weak_entity();
-        // Deferred work runs after the `FlushEditors` subscribers.
-        cx.defer(move |cx| {
-            this.update(cx, |state, cx| {
-                if state.note(id).is_some_and(|note| note.body == shown_body) {
-                    let result = state.library.toggle_task(id, task_index, &shown_body);
-                    state.apply(result, cx);
-                } else {
-                    tracing::debug!(%id, task_index, "note changed before the task toggle; click dropped");
-                }
-            })
-            .ok();
-        });
     }
 
     /// Gives a note the text of an earlier version and reports whether that

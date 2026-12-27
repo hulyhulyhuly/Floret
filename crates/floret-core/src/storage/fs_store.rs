@@ -587,11 +587,17 @@ impl FsNoteStore {
         if note.body == version.body {
             return Ok((note, false));
         }
-        self.own_edits.lock().remove(&id);
+        self.keep_next_version(id);
         note.set_body(version.body);
         let category = normalize_category(&note.category)?;
         self.write_note_unlocked(&note, category.as_ref())?;
         Ok((self.load_unlocked(id)?, true))
+    }
+
+    /// Has the text that the next change to note `id` replaces kept in any case, and not only
+    /// if the last version is old enough. For changes that take away more than typing does.
+    pub fn keep_next_version(&self, id: NoteId) {
+        self.own_edits.lock().remove(&id);
     }
 
     fn ensure_note_exists_unlocked(&self, id: NoteId) -> Result<()> {

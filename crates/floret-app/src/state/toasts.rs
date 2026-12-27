@@ -18,6 +18,8 @@ pub struct Toast {
 pub enum ToastAction {
     /// Brings back the notes that were deleted last.
     UndoDelete,
+    /// Brings back the tasks of a note as they were before all of them were changed.
+    UndoTasks,
     /// Has Floret start with the computer from now on.
     LaunchAtLogin,
 }
@@ -25,7 +27,7 @@ pub enum ToastAction {
 impl ToastAction {
     pub const fn label(self) -> AppText {
         match self {
-            Self::UndoDelete => AppText::Undo,
+            Self::UndoDelete | Self::UndoTasks => AppText::Undo,
             Self::LaunchAtLogin => AppText::TurnOnAutostart,
         }
     }
@@ -66,6 +68,7 @@ impl AppState {
     pub fn act(&mut self, action: ToastAction, cx: &mut Context<Self>) {
         match action {
             ToastAction::UndoDelete => self.undo_delete(cx),
+            ToastAction::UndoTasks => self.undo_tasks(cx),
             ToastAction::LaunchAtLogin => {
                 if self.change_config(|config| config.launch_at_login = true, cx) {
                     self.toast(self.text(AppText::AutostartIsOn), false, cx);

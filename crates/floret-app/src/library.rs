@@ -12,6 +12,7 @@ use std::sync::Arc;
 use floret_core::boards::{Board, BoardId, Camera};
 use floret_core::groups::{GroupLayout, Side, TileGroup, TileGroups};
 use floret_core::links::{FoundNote, LinkGraph, LinkTarget, LinkedNote, LinkedPair};
+use floret_core::markdown::toggle_task_checkbox;
 use floret_core::model::{
     CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, display_order,
 };
@@ -828,22 +829,33 @@ impl NoteLibrary {
     // ----- Tasks, deleting -------------------------------------------------
 
     /// Toggles the `task_index`-th task checkbox when the note on disk still
-    /// matches `shown_body`; see
-    /// [`floret_core::markdown::toggle_task_checkbox`]. `Ok(false)` if the
+    /// matches `shown_body`; see [`toggle_task_checkbox`]. `Ok(false)` if the
     /// note changed elsewhere or has no such task.
     pub fn toggle_task(&mut self, id: NoteId, task_index: usize, shown_body: &str) -> Result<bool> {
-        self.modify(id, |note| {
-            if note.body != shown_body {
-                return false;
-            }
-            match floret_core::markdown::toggle_task_checkbox(&note.body, task_index) {
-                Some(body) => {
-                    note.set_body(body);
-                    true
-                }
-                None => false,
-            }
+        self.rewrite(id, |body| {
+            let is_shown = body == shown_body;
+            is_shown.then(|| toggle_task_checkbox(body, task_index))?
         })
+    }
+
+    /// Gives a note the text that `change` makes of the one it has. `Ok(false)` if that is
+    /// none.
+    pub fn rewrite(&mut self, id: NoteId, change: impl Fn(&str) -> Option<String>) -> Result<bool> {
+        self.modify(id, |note| {
+            let body = change(&note.body).filter(|body| *body != note.body);
+            let has_changed = body.is_some();
+            if let Some(body) = body {
+                note.set_body(body);
+            }
+            has_changed
+        })
+    }
+
+    /// [`Self::rewrite`] for a change that takes away more than a word: the version history
+    /// has the text from right before it.
+    pub fn cut(&mut self, id: NoteId, change: impl Fn(&str) -> Option<String>) -> Result<bool> {
+        self.store.keep_next_version(id);
+        self.rewrite(id, change)
     }
 
     /// Deletes all of `ids`, or none. Returns what [`Self::undelete_notes`] needs, without

@@ -20,7 +20,7 @@ use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyDownEvent, ListOffset, ListState, ParentElement as _,
-    Pixels, Render, Styled as _, Subscription, Task, Window, canvas, div, px,
+    Pixels, Rems, Render, Styled as _, Subscription, Task, Window, canvas, div, px, rems,
 };
 
 use self::find::{FindBar, Marks};
@@ -29,6 +29,7 @@ use crate::state::{AppState, FloretAppGlobal};
 use crate::text::{AppText, tr_app};
 use crate::views::note_links::LinkPlace;
 use crate::views::note_text::NoteText;
+use crate::views::task_adder::TaskAdder;
 use crate::views::widgets::empty_state;
 use crate::views::{LONG_TEXT, TYPING_PAUSE};
 
@@ -36,6 +37,8 @@ use crate::views::{LONG_TEXT, TYPING_PAUSE};
 /// find the start of the next.
 const MAX_LINE: f32 = 48.;
 const MIN_MARGIN: Pixels = px(20.);
+/// The space above and below the text.
+const PADDING: Rems = rems(1.);
 
 /// How far an arrow key scrolls, and how much stays in sight when turning a page.
 const KEY_STEP: Pixels = px(48.);
@@ -54,6 +57,7 @@ pub struct MarkdownPreviewPane {
     laid_out: Option<(Option<NoteId>, PreparedMarkdown)>,
     /// Where the notes were left that are not shown now.
     places: HashMap<NoteId, ListOffset>,
+    adder: Entity<TaskAdder>,
     find: Option<FindBar>,
     marks: Marks,
     pending_read: Option<Task<()>>,
@@ -74,6 +78,7 @@ impl MarkdownPreviewPane {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let app = FloretAppGlobal::state(cx);
         let view = cx.new(|cx| TextViewState::markdown("", cx));
+        let adder = cx.new(|_| TaskAdder::new(view.clone()));
         let subscriptions = vec![
             // Images are elsewhere once the data folder has moved, and links depend on the
             // titles of other notes.
@@ -83,6 +88,8 @@ impl MarkdownPreviewPane {
             }),
             // It reads long texts in the background.
             cx.observe(&view, |_, _, cx| cx.notify()),
+            // It needs more space below the text at times.
+            cx.observe(&adder, |_, _, cx| cx.notify()),
         ];
         Self {
             text: NoteText::new(app.read(cx)),
@@ -90,6 +97,7 @@ impl MarkdownPreviewPane {
             view,
             laid_out: None,
             places: HashMap::new(),
+            adder,
             find: None,
             marks: Marks::default(),
             pending_read: None,
@@ -166,9 +174,12 @@ impl MarkdownPreviewPane {
         laid_out.is_same(self.text.prepared()).then_some(laid_out)
     }
 
-    /// Whether the user is reading here, or typing in the bar above the text.
+    /// Whether the user is reading here, or typing in the bar above the text or a task below
+    /// a list.
     pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
-        self.focus_handle.contains_focused(window, cx) || self.is_finding(window, cx)
+        self.focus_handle.contains_focused(window, cx)
+            || self.is_finding(window, cx)
+            || self.adder.read(cx).is_open()
     }
 
     /// Tells the list in `view` about new blocks before it is drawn. It goes back to the
@@ -260,15 +271,20 @@ impl Render for MarkdownPreviewPane {
             .ok();
         });
         let place = LinkPlace::MainWindow;
+        let text = self.text.prepared();
+        let room = self.adder.update(cx, |adder, cx| {
+            adder.set_text(note_id, text, cx);
+            adder.room_below(PADDING)
+        });
         let view = self
             .text
             .view_in(&self.view, place, Some(Arc::clone(&on_toggle)), window, cx)
             .scrollable(true)
             .size_full()
-            .py_4()
+            .pt(PADDING)
+            .pb(room)
             .text_size(font_size);
         let view = with_margins(view, font_size * MAX_LINE);
-        let text = self.text.prepared();
         let view = text.with_room_for_tasks(view, &self.view, on_toggle);
         self.keep_place(cx);
         self.mark_words(cx);
@@ -280,11 +296,18 @@ impl Render for MarkdownPreviewPane {
             .children(self.render_find(cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .track_focus(&self.focus_handle)
-                    .on_key_down(cx.listener(Self::on_key_down))
-                    .child(view),
+                    .child(
+                        div()
+                            .size_full()
+                            .track_focus(&self.focus_handle)
+                            .on_key_down(cx.listener(Self::on_key_down))
+                            .child(view),
+                    )
+                    // Not in there, where a space turns the page.
+                    .child(self.adder.clone()),
             )
     }
 }
@@ -296,7 +319,7 @@ mod tests {
     use gpui_kit::{AnyWindowHandle, Bounds, TestAppContext, point, size};
 
     use super::*;
-    use crate::test_app::{TestApp, bounds, click, press, resize, view};
+    use crate::test_app::{TestApp, bounds, click, point_at, press, resize, view};
     use crate::views::main_window::MainWindow;
 
     /// A main window that shows only the preview.
@@ -413,6 +436,108 @@ mod tests {
             assert_eq!(app.body_on_disk(app.notes[0]), expected, "{word} {left:?}");
             app.edit_elsewhere(app.notes[0], body, cx);
         }
+    }
+
+    /// Moves the pointer to a list and clicks on the plus that this brings up.
+    fn open_line(
+        word: &str,
+        window: AnyWindowHandle,
+        pane: &Entity<MarkdownPreviewPane>,
+        cx: &mut TestAppContext,
+    ) {
+        let word = place_of(word, pane, cx);
+        point_at(window, word.center(), cx);
+        cx.run_until_parked();
+        let plus = bounds(window, "add-task", cx).expect("there is a plus");
+        click(window, plus.center(), cx);
+        cx.run_until_parked();
+        assert!(bounds(window, "new-task", cx).is_some());
+    }
+
+    #[gpui_kit::test]
+    fn a_list_goes_on_below_its_last_task(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["- [ ] one\n- [x] two\n\nText\n\n- [ ] far\n"], cx);
+        let (window, pane) = open_preview(&app, cx);
+        let is_shown = |name, cx: &mut TestAppContext| bounds(window, name, cx).is_some();
+        assert!(!is_shown("add-task", cx));
+        point_at(window, place_of("Text", &pane, cx).center(), cx);
+        cx.run_until_parked();
+        assert!(!is_shown("add-task", cx), "that is no list");
+
+        open_line("one", window, &pane, cx);
+        assert!(!is_shown("add-task", cx));
+        let mut top = bounds(window, "new-task", cx).expect("the line").top();
+        assert!(top >= place_of("two", &pane, cx).bottom());
+        let mut body = "- [ ] one\n- [x] two\n".to_owned();
+        for task in ["a new one", "and another"] {
+            cx.simulate_input(window, task);
+            press(window, "enter", cx);
+            cx.run_until_parked();
+            body.push_str(&format!("- [ ] {task}\n"));
+            let expected = format!("{body}\nText\n\n- [ ] far\n");
+            assert_eq!(app.body_on_disk(app.notes[0]), expected);
+            let next = bounds(window, "new-task", cx)
+                .expect("it is still there")
+                .top();
+            assert!(next > top, "below what was just added");
+            top = next;
+        }
+        // An empty line is the end of the list.
+        press(window, "enter", cx);
+        cx.run_until_parked();
+        assert!(!is_shown("new-task", cx));
+        assert!(app.body_on_disk(app.notes[0]).starts_with(&body));
+        press(window, "pagedown", cx);
+    }
+
+    #[gpui_kit::test]
+    fn only_escape_forgets_a_new_task(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["- [ ] one\n\nText\n\nMore\n", "other"], cx);
+        let (window, pane) = open_preview(&app, cx);
+        show(&app, 0, cx);
+        let is_open = |cx: &mut TestAppContext| bounds(window, "new-task", cx).is_some();
+        open_line("one", window, &pane, cx);
+        cx.simulate_input(window, "no");
+        press(window, "escape", cx);
+        cx.run_until_parked();
+        assert!(!is_open(cx));
+        assert_eq!(
+            app.body_on_disk(app.notes[0]),
+            "- [ ] one\n\nText\n\nMore\n"
+        );
+
+        // The user goes on somewhere else,
+        open_line("one", window, &pane, cx);
+        cx.simulate_input(window, "two");
+        click(window, place_of("More", &pane, cx).center(), cx);
+        cx.run_until_parked();
+        assert!(!is_open(cx));
+        assert_eq!(
+            app.body_on_disk(app.notes[0]),
+            "- [ ] one\n- [ ] two\n\nText\n\nMore\n"
+        );
+        // or to another note.
+        open_line("one", window, &pane, cx);
+        cx.simulate_input(window, "three");
+        show(&app, 1, cx);
+        assert!(!is_open(cx));
+        assert_eq!(
+            app.body_on_disk(app.notes[0]),
+            "- [ ] one\n- [ ] two\n- [ ] three\n\nText\n\nMore\n"
+        );
+        assert_eq!(app.body_on_disk(app.notes[1]), "other");
+    }
+
+    #[gpui_kit::test]
+    fn a_new_task_is_kept_if_its_list_goes(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["- [ ] one\n\n* [ ] two\n"], cx);
+        let (window, pane) = open_preview(&app, cx);
+        open_line("two", window, &pane, cx);
+        cx.simulate_input(window, "three");
+        app.edit_elsewhere(app.notes[0], "- [ ] one\n", cx);
+        cx.run_until_parked();
+        assert!(bounds(window, "new-task", cx).is_none());
+        assert_eq!(app.body_on_disk(app.notes[0]), "- [ ] one\n- [ ] three\n");
     }
 
     const FOLDED: &str = "- [ ] zero\n\n<details>\n<summary>More</summary>\n\n- [ ] one\n\

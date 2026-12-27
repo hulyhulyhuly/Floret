@@ -6,6 +6,7 @@ use std::rc::Rc;
 use floret_core::config::MAX_OWN_COLORS;
 use floret_core::i18n::TextKey;
 use floret_core::links::markdown_link;
+use floret_core::markdown::task_progress;
 use floret_core::model::{Note, NoteColor, NoteId};
 use floret_platform::window_ext::WindowCapabilities;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -266,6 +267,13 @@ pub fn note_menu(
     ));
     let menu = tile_items(menu, id, cx).separator();
     look_items(menu, &ids, window, cx)
+        .submenu_with_icon(
+            Some(Icon::new(Lucide::ListTodo)),
+            tr_app(cx, AppText::Tasks),
+            window,
+            cx,
+            move |menu, _, cx| task_items(menu, id, cx),
+        )
         .separator()
         .item(item(
             tr_app(cx, AppText::LinkToNote),
@@ -419,6 +427,50 @@ fn look_items(
         cx,
         move |menu, window, cx| category_items(menu, &filed, window, cx),
     )
+}
+
+/// What can be done with the tasks of a note without going to their lines.
+fn task_items(menu: PopupMenu, id: NoteId, cx: &App) -> PopupMenu {
+    let note = FloretAppGlobal::state(cx).read(cx).note(id);
+    let progress = note.map_or_default(|note| task_progress(&note.body));
+    let item = |text, icon, act: fn(&mut AppState, NoteId, &mut Context<AppState>)| {
+        PopupMenuItem::new(tr_app(cx, text))
+            .icon(Icon::new(icon))
+            .disabled(progress.done == 0)
+            .on_click(move |_, _, cx| update_state(cx, |state, cx| act(state, id, cx)))
+    };
+    menu.item(
+        PopupMenuItem::new(tr_app(cx, AppText::AddTaskMenu))
+            .icon(Icon::new(Lucide::Plus))
+            .on_click(move |_, window, cx| prompt_new_task(id, window, cx)),
+    )
+    .item(item(
+        AppText::ClearDoneTasks,
+        Lucide::ListX,
+        AppState::clear_done_tasks,
+    ))
+    .item(item(
+        AppText::UntickTasks,
+        Lucide::ListRestart,
+        AppState::untick_tasks,
+    ))
+}
+
+/// Asks for a task to be added to a note, wherever that is shown.
+fn prompt_new_task(id: NoteId, window: &mut Window, cx: &mut App) {
+    let prompt = TextPrompt {
+        title: tr_app(cx, AppText::AddTask).into(),
+        placeholder: tr_app(cx, AppText::NewTask),
+        ok: tr(cx, TextKey::Create),
+        initial: String::new(),
+        may_be_blank: false,
+    };
+    prompt.ask(window, cx, move |text, cx| {
+        update_state(cx, |state, cx| {
+            state.add_task(id, None, text.to_owned(), cx);
+        });
+        Ok(())
+    });
 }
 
 /// The note's category as a button that opens the menu to change it, for the
