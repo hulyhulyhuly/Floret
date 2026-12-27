@@ -29,7 +29,7 @@ use gpui_kit::{
 };
 use jiff::Timestamp;
 
-use crate::library::{CategoryFilter, NoteLibrary};
+use crate::library::{CategoryFilter, Found, NoteLibrary};
 use crate::open_board::HistoryStep;
 use crate::text::{AppText, format_template};
 
@@ -474,8 +474,8 @@ pub struct AppState {
     is_active_note_wanted: bool,
     search_query: String,
     category_filter: CategoryFilter,
-    /// Ids matching the search and category filter, in sidebar order.
-    visible_note_ids: Vec<NoteId>,
+    /// What the search and the category filter leave to be shown.
+    found: Found,
     /// Where the data folder is being copied in the background; the library
     /// is read-only meanwhile (see [`Self::start_data_dir_migration`]).
     migration: Option<PathBuf>,
@@ -510,7 +510,7 @@ impl AppState {
             is_active_note_wanted: false,
             search_query: String::new(),
             category_filter: CategoryFilter::All,
-            visible_note_ids: Vec::new(),
+            found: Found::default(),
             migration: None,
             migration_hold: None,
             pending_retry: None,
@@ -582,8 +582,11 @@ impl AppState {
         self.library.categories()
     }
 
-    pub fn tags(&self) -> Vec<(String, usize)> {
-        self.library.tags()
+    /// Every tag, the most common ones first, and how many of [`Self::visible_notes`] have
+    /// it.
+    pub fn tags(&self) -> impl Iterator<Item = (&str, usize)> {
+        let tags = self.library.tags().iter();
+        tags.map(|tag| (tag.as_str(), self.found.count_with_tag(tag)))
     }
 
     pub fn note(&self, id: NoteId) -> Option<&Note> {
@@ -655,17 +658,17 @@ impl AppState {
 
     /// Notes matching the search and category filter, in sidebar order.
     pub fn visible_notes(&self) -> impl Iterator<Item = &Note> {
-        self.visible_note_ids.iter().filter_map(|id| self.note(*id))
+        self.found.ids.iter().filter_map(|id| self.note(*id))
     }
 
     /// The ids of [`Self::visible_notes`], in the same order.
     pub fn visible_note_ids(&self) -> &[NoteId] {
-        &self.visible_note_ids
+        &self.found.ids
     }
 
-    /// Notes a category filter would show, ignoring the search.
+    /// How many notes there would be with another category filter, and the same search.
     pub fn count_in(&self, filter: &CategoryFilter) -> usize {
-        self.library.count(filter)
+        self.found.count_in(filter)
     }
 
     // ----- Selection -----------------------------------------------------
@@ -1841,7 +1844,7 @@ impl AppState {
             .is_some();
         self.notes_changed(cx);
         if lost_active {
-            self.active_note_id = self.visible_note_ids.first().copied();
+            self.active_note_id = self.found.ids.first().copied();
             cx.emit(AppEvent::ActiveNoteChanged(self.active_note_id));
         }
         let mut opening = Vec::new();
@@ -1922,21 +1925,17 @@ impl AppState {
     /// The note to select after `id` disappears: the next visible one, else
     /// the previous one.
     fn neighbor_of(&self, id: NoteId) -> Option<NoteId> {
-        let index = self.visible_note_ids.iter().position(|v| *v == id)?;
-        self.visible_note_ids
-            .get(index + 1)
-            .or_else(|| {
-                index
-                    .checked_sub(1)
-                    .and_then(|i| self.visible_note_ids.get(i))
-            })
+        let ids = &self.found.ids;
+        let index = ids.iter().position(|v| *v == id)?;
+        ids.get(index + 1)
+            .or_else(|| index.checked_sub(1).and_then(|i| ids.get(i)))
             .copied()
     }
 
     fn refresh_visible(&mut self) {
-        self.visible_note_ids = self
+        self.found = self
             .library
-            .search_ids(&self.search_query, &self.category_filter);
+            .search(&self.search_query, &self.category_filter);
     }
 
     fn notes_changed(&mut self, cx: &mut Context<Self>) {

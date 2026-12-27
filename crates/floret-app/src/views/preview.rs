@@ -5,21 +5,40 @@
 //! typing). Clicked task checkboxes are reported as
 //! [`PreviewEvent::ToggleTask`]; the host decides how to apply them, e.g.
 //! saving pending editor text first.
+//!
+//! `TextView` shows a text as a list of its blocks, and goes back to the start of it
+//! whenever their number changes. So the pane tells the list what has become of the blocks
+//! ([`MarkdownPreviewPane::keep_place`]). It also remembers where each note was left.
 
+mod find;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use floret_core::model::NoteId;
+use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::{
-    Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ListOffset, ListState, ParentElement as _,
+    Pixels, Render, Styled as _, Subscription, Task, Window, canvas, div, px,
 };
 
-use crate::markdown_plugins::TaskToggleHandler;
+use self::find::{FindBar, Marks};
+use crate::markdown_plugins::{PreparedMarkdown, TaskToggleHandler};
 use crate::state::{AppState, FloretAppGlobal};
 use crate::text::{AppText, tr_app};
 use crate::views::note_links::LinkPlace;
 use crate::views::note_text::NoteText;
 use crate::views::widgets::empty_state;
+use crate::views::{LONG_TEXT, TYPING_PAUSE};
+
+/// The longest line, in multiples of the size of the text. In longer ones it is hard to
+/// find the start of the next.
+const MAX_LINE: f32 = 48.;
+const MIN_MARGIN: Pixels = px(20.);
+
+/// How far an arrow key scrolls, and how much stays in sight when turning a page.
+const KEY_STEP: Pixels = px(48.);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewEvent {
@@ -28,47 +47,192 @@ pub enum PreviewEvent {
 
 pub struct MarkdownPreviewPane {
     app: Entity<AppState>,
-    note_id: Option<NoteId>,
+    /// What is shown, as soon as `view` has read it.
     text: NoteText,
+    view: Entity<TextViewState>,
+    /// What the list in `view` was made for: a note and its text.
+    laid_out: Option<(Option<NoteId>, PreparedMarkdown)>,
+    /// Where the notes were left that are not shown now.
+    places: HashMap<NoteId, ListOffset>,
+    find: Option<FindBar>,
+    marks: Marks,
+    pending_read: Option<Task<()>>,
+    /// Of the text, without the bar above it.
+    focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<PreviewEvent> for MarkdownPreviewPane {}
 
+impl Focusable for MarkdownPreviewPane {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
 impl MarkdownPreviewPane {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let app = FloretAppGlobal::state(cx);
-        // Images are elsewhere once the data folder has moved, and links depend on the
-        // titles of other notes.
-        let subscriptions = vec![cx.observe(&app, |this, app, cx| {
-            this.text.refresh(app.read(cx));
-            cx.notify();
-        })];
+        let view = cx.new(|cx| TextViewState::markdown("", cx));
+        let subscriptions = vec![
+            // Images are elsewhere once the data folder has moved, and links depend on the
+            // titles of other notes.
+            cx.observe(&app, |this, _, cx| {
+                // Text that is on its way is more recent than what is shown.
+                if this.pending_read.is_none() {
+                    let source = Arc::clone(this.text.source());
+                    this.set_source(this.text.note_id(), &source, cx);
+                }
+                cx.notify();
+            }),
+            // It reads long texts in the background.
+            cx.observe(&view, |_, _, cx| cx.notify()),
+        ];
         Self {
             text: NoteText::new(app.read(cx)),
             app,
-            note_id: None,
+            view,
+            laid_out: None,
+            places: HashMap::new(),
+            find: None,
+            marks: Marks::default(),
+            pending_read: None,
+            focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
     }
 
     /// Shows `markdown` as the content of `note_id`.
     pub fn set_source(&mut self, note_id: Option<NoteId>, markdown: &str, cx: &mut Context<Self>) {
-        self.note_id = note_id;
-        if self.text.set(note_id, markdown, self.app.read(cx)) {
-            cx.notify();
+        self.pending_read = None;
+        let is_other_note = self.text.note_id() != note_id;
+        let Some(source) = self.text.newer(note_id, markdown, self.app.read(cx)) else {
+            return;
+        };
+        if is_other_note || markdown.len() <= LONG_TEXT {
+            self.show(source.read(), cx);
+            return;
         }
+        self.pending_read = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPING_PAUSE).await;
+            let text = cx.background_spawn(async move { source.read() }).await;
+            this.update(cx, |this, cx| {
+                this.pending_read = None;
+                this.show(text, cx);
+            })
+            .ok();
+        }));
     }
 
-    /// The Markdown shown, as last pushed by [`Self::set_source`].
+    fn show(&mut self, text: NoteText, cx: &mut Context<Self>) {
+        if let Some((note_id, _)) = self.laid_out
+            && note_id != text.note_id()
+        {
+            if let Some(note_id) = note_id {
+                let place = self.list(cx).logical_scroll_top();
+                self.places.insert(note_id, place);
+            }
+            self.marks.is_first_wanted = true;
+        }
+        self.text = text;
+        cx.notify();
+    }
+
+    /// The Markdown shown. That of a long text can be a little behind what was pushed last
+    /// by [`Self::set_source`].
     pub fn source(&self) -> &str {
         self.text.source()
     }
+
+    /// The blocks of the text, as a list that can be scrolled.
+    pub(super) fn list<'a>(&self, cx: &'a App) -> &'a ListState {
+        self.view.read(cx).list_state()
+    }
+
+    /// The text whose blocks are in [`Self::list`]. `None` while a new one is being read.
+    pub(super) fn laid_out(&self) -> Option<&PreparedMarkdown> {
+        let (_, laid_out) = self.laid_out.as_ref()?;
+        laid_out.is_same(self.text.prepared()).then_some(laid_out)
+    }
+
+    /// Whether the user is reading here, or typing in the bar above the text.
+    pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.contains_focused(window, cx) || self.is_finding(window, cx)
+    }
+
+    /// Tells the list in `view` about new blocks before it is drawn. It goes back to the
+    /// start if it finds out by itself.
+    fn keep_place(&mut self, cx: &App) {
+        let view = self.view.read(cx);
+        let (note_id, prepared) = (self.text.note_id(), self.text.prepared());
+        if self.laid_out().is_some() || !prepared.is_shown_by(view) {
+            return;
+        }
+        let list = view.list_state();
+        match &self.laid_out {
+            Some((known, before)) if *known == note_id => {
+                let top = list.logical_scroll_top();
+                let (replaced, count) = before.replaced_blocks(prepared);
+                if replaced.len() != count && list.item_count() == before.block_count() {
+                    list.splice(replaced.clone(), count);
+                    // That goes to the start of the change.
+                    if replaced.contains(&top.item_ix) {
+                        let block = before.find_block_in(prepared, top.item_ix);
+                        list.scroll_to(ListOffset {
+                            item_ix: block.unwrap_or(top.item_ix),
+                            ..top
+                        });
+                    }
+                }
+            }
+            _ => {
+                list.reset(prepared.block_count());
+                if let Some(place) = note_id.and_then(|id| self.places.get(&id)) {
+                    list.scroll_to(*place);
+                }
+            }
+        }
+        self.laid_out = Some((note_id, prepared.clone()));
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let list = self.list(cx);
+        let page = (list.viewport_bounds().size.height - KEY_STEP).max(KEY_STEP);
+        match event.keystroke.key.as_str() {
+            "up" => list.scroll_by(-KEY_STEP),
+            "down" => list.scroll_by(KEY_STEP),
+            "pageup" => list.scroll_by(-page),
+            "pagedown" | "space" => list.scroll_by(page),
+            "home" => list.scroll_to(ListOffset::default()),
+            "end" => list.scroll_to_end(),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
+
+/// `view` with margins that keep its lines from getting longer than `max_line`. They belong
+/// to it, so that it can be scrolled there, too, and its scroll bar is at the edge.
+fn with_margins(view: TextView, max_line: Pixels) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let margin = ((bounds.size.width - max_line) / 2.).max(MIN_MARGIN);
+            let mut view = view.px(margin).into_any_element();
+            view.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+            view
+        },
+        |_, mut view, window, cx| view.paint(window, cx),
+    )
+    .size_full()
 }
 
 impl Render for MarkdownPreviewPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(note_id) = self.note_id else {
+        let Some(note_id) = self.text.note_id() else {
             return div()
                 .size_full()
                 .child(empty_state(tr_app(cx, AppText::SelectOrCreateNote), cx));
@@ -84,20 +248,149 @@ impl Render for MarkdownPreviewPane {
             })
             .ok();
         });
-        div().size_full().min_h_0().child(
-            self.text
-                .view(
-                    "note-preview",
-                    LinkPlace::MainWindow,
-                    Some(on_toggle),
-                    window,
-                    cx,
-                )
-                .scrollable(true)
-                .size_full()
-                .px_5()
-                .py_4()
-                .text_size(font_size),
-        )
+        let place = LinkPlace::MainWindow;
+        let view = self
+            .text
+            .view_in(&self.view, place, Some(on_toggle), window, cx)
+            .scrollable(true)
+            .size_full()
+            .py_4()
+            .text_size(font_size);
+        self.keep_place(cx);
+        self.mark_words(cx);
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .children(self.render_find(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .track_focus(&self.focus_handle)
+                    .on_key_down(cx.listener(Self::on_key_down))
+                    .child(with_margins(view, font_size * MAX_LINE)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use floret_core::model::ViewMode;
+    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+
+    use super::*;
+    use crate::test_app::{TestApp, press, resize, view};
+    use crate::views::main_window::MainWindow;
+
+    /// A main window that shows only the preview.
+    pub(super) fn open_preview(
+        app: &TestApp,
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, Entity<MarkdownPreviewPane>) {
+        app.state.update(cx, |state, cx| {
+            state.set_view_mode(ViewMode::Preview, cx);
+        });
+        let window = app.open_main(cx);
+        let pane = view::<MainWindow>(window, cx).read_with(cx, |main, _| main.preview().clone());
+        (window, pane)
+    }
+
+    pub(super) fn show(app: &TestApp, note: usize, cx: &mut TestAppContext) {
+        app.state.update(cx, |state, cx| {
+            state.set_active_note(Some(app.notes[note]), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    pub(super) fn top(pane: &Entity<MarkdownPreviewPane>, cx: &TestAppContext) -> ListOffset {
+        pane.read_with(cx, |pane, cx| pane.list(cx).logical_scroll_top())
+    }
+
+    pub(super) fn paragraphs(count: usize) -> String {
+        let paragraph = |n| format!("Paragraph {n}\n");
+        (0..count).map(paragraph).collect::<Vec<_>>().join("\n")
+    }
+
+    fn scroll_to(pane: &Entity<MarkdownPreviewPane>, item_ix: usize, cx: &mut TestAppContext) {
+        pane.update(cx, |pane, cx| {
+            pane.list(cx).scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(5.),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_change_leaves_the_text_where_it_is(cx: &mut TestAppContext) {
+        // One that is read at once, and one that is read in the background.
+        for count in [60, 2_000] {
+            let app = TestApp::start(&[&paragraphs(count)], cx);
+            let (_window, pane) = open_preview(&app, cx);
+            scroll_to(&pane, 20, cx);
+            let edit = |from: &str, to: &str, cx: &mut TestAppContext| {
+                let text = paragraphs(count).replace(from, to);
+                app.edit_elsewhere(app.notes[0], &text, cx);
+                app.wait(TYPING_PAUSE, cx);
+                let place = top(&pane, cx);
+                assert_eq!(place.offset_in_item, px(5.), "{count}");
+                place.item_ix
+            };
+            // Above, below, and right there.
+            assert_eq!(edit("Paragraph 3\n", "Paragraph 3\n\nNew\n", cx), 21);
+            assert_eq!(edit("Paragraph 40\n\n", "", cx), 20);
+            assert_eq!(edit("Paragraph 20\n", "Another\n\nParagraph\n", cx), 20);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn each_note_is_found_where_it_was_left(cx: &mut TestAppContext) {
+        let app = TestApp::start(&[&paragraphs(80), "short"], cx);
+        let (_window, pane) = open_preview(&app, cx);
+        show(&app, 0, cx);
+        scroll_to(&pane, 30, cx);
+        show(&app, 1, cx);
+        assert_eq!(top(&pane, cx).item_ix, 0);
+        show(&app, 0, cx);
+        assert_eq!(top(&pane, cx).item_ix, 30);
+    }
+
+    #[gpui_kit::test]
+    fn lines_do_not_get_too_long(cx: &mut TestAppContext) {
+        let app = TestApp::start(&[&"word ".repeat(400)], cx);
+        let (window, pane) = open_preview(&app, cx);
+        let width = |to: f32, cx: &mut TestAppContext| {
+            resize(window, size(px(to), px(900.)), cx);
+            pane.read_with(cx, |pane, cx| pane.list(cx).viewport_bounds().size.width)
+        };
+        let widest = px(14.) * MAX_LINE;
+        assert!((width(2_400., cx) - widest).abs() < px(1.));
+        assert!(width(700., cx) < widest);
+    }
+
+    #[gpui_kit::test]
+    fn keys_scroll_the_text(cx: &mut TestAppContext) {
+        let app = TestApp::start(&[&paragraphs(80)], cx);
+        let (window, pane) = open_preview(&app, cx);
+        window
+            .update(cx, |_, window, cx| {
+                let handle = pane.focus_handle(cx);
+                window.focus(&handle, cx);
+            })
+            .expect("open");
+        let after = |key: &str, cx: &mut TestAppContext| {
+            press(window, key, cx);
+            pane.read_with(cx, |pane, cx| {
+                -pane.list(cx).scroll_px_offset_for_scrollbar().y
+            })
+        };
+        assert_eq!(after("down", cx), KEY_STEP);
+        assert_eq!(after("up", cx), px(0.));
+        assert!(after("pagedown", cx) > KEY_STEP * 2.);
+        assert_eq!(after("home", cx), px(0.));
+        assert!(after("end", cx) > KEY_STEP * 10.);
     }
 }

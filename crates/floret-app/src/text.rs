@@ -48,6 +48,11 @@ app_text_catalog! {
     SelectOrCreateNote => "Select a note, or create a new one.", "選擇一則筆記，或建立新筆記。", "选择一条笔记，或新建笔记。";
     TitlePlaceholderHint => "Title (optional)", "標題（選填）", "标题（可选）";
     EditorPlaceholder => "Start writing in Markdown…", "開始用 Markdown 書寫…", "开始用 Markdown 书写…";
+    // The bar above the preview.
+    FindInNote => "Find in this note…", "在這則筆記中尋找…", "在这条笔记中查找…";
+    PreviousMatch => "Previous Match", "上一個", "上一个";
+    NextMatch => "Next Match", "下一個", "下一个";
+    CloseFindBar => "Close", "關閉", "关闭";
     // In the menu of the toolbar. Placeholders: `{level}`, from 1 to 6.
     HeadingLevel => "Heading {level}", "標題 {level}", "标题 {level}";
 
@@ -268,6 +273,8 @@ app_text_catalog! {
     LaunchAtLoginHint => "Starts quietly in the tray and reopens your desktop tiles.", "登入後在系統匣中安靜啟動，並重新開啟桌面磁貼。", "登录后在托盘中静默启动，并重新打开桌面磁贴。";
     CloseToTrayHint => "Keep Floret running in the tray after closing the main window.", "關閉主視窗後，Floret 仍在系統匣中執行。", "关闭主窗口后，Floret 仍在托盘中运行。";
     NoTrayHint => "No system tray is available on this desktop.", "此桌面環境沒有可用的系統匣。", "此桌面环境没有可用的托盘。";
+    KeepLineBreaks => "Keep Line Breaks", "保留換行", "保留换行";
+    KeepLineBreaksHint => "Every line you write is shown on its own. Turn this off to join the lines of a paragraph, as Markdown does elsewhere.", "寫成幾行，就顯示成幾行。關閉後會像一般 Markdown 一樣，把同一段的各行接在一起。", "写成几行，就显示成几行。关闭后会像一般 Markdown 一样，把同一段的各行接在一起。";
     TileOpacityHint => "Text stays fully opaque; only the paper becomes translucent.", "文字維持不透明，只有紙張背景會變得半透明。", "文字保持不透明，只有纸张背景会变得半透明。";
     TileLayersUnavailable => "This desktop can't keep tiles above or below other windows.", "此桌面環境無法讓磁貼保持在其他視窗上方或下方。", "此桌面环境无法让磁贴保持在其他窗口上方或下方。";
     ShortcutsHint => "System-wide shortcuts work even when Floret is in the background.", "全域快捷鍵在 Floret 位於背景時也能使用。", "全局快捷键在 Floret 位于后台时也能使用。";

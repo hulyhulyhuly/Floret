@@ -13,17 +13,22 @@
 //! `key:value` tokens such as `12:30`, `std::io` or `https://example.com` fall
 //! back to plain text search so ordinary queries never break.
 
-use std::collections::{HashMap, HashSet};
+mod digest;
+
+use std::cell::LazyCell;
+use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 
 use markdown::mdast::Node;
 
+pub use self::digest::NoteDigest;
 use crate::links::LinkGraph;
 use crate::markdown::text_source;
 use crate::model::{NOTE_ID_PREFIX_MIN_LEN, Note, NoteColor};
 
-/// Extracts unique, lowercase-normalized tags from a Markdown note body in
-/// deterministic order (YAML front matter first, then inline `#tag` tokens in
-/// document order).
+/// Extracts the tags from a Markdown note body in deterministic order (YAML
+/// front matter first, then inline `#tag` tokens in document order). `#Rust`
+/// and `#rust` are the same tag; it is spelled as in the first place.
 ///
 /// Recognized sources:
 /// - Top-level YAML front matter `tags:` entries (inline `[a, b]` flow lists,
@@ -51,21 +56,72 @@ pub fn extract_tags(body: &str) -> Vec<String> {
     }
 }
 
-/// Aggregates tags across `notes` as `(tag, note_count)` pairs, sorted by count
-/// descending and then tag name ascending. Each tag is counted at most once per
-/// note.
-pub fn collect_tags<'a>(notes: impl IntoIterator<Item = &'a Note>) -> Vec<(String, usize)> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for note in notes {
-        for tag in extract_tags(&note.body) {
-            *counts.entry(tag).or_insert(0) += 1;
+/// Where the inline tags of a note stand in `source`, which `root` was parsed from, each
+/// with its name. A tag that is written with escapes in it is left out.
+pub fn tag_ranges(root: &Node, source: &str) -> Vec<(Range<usize>, String)> {
+    let mut found = Vec::new();
+    walk_block_for_tags(root, source, &mut |tag, place| {
+        found.extend(place.map(|range| (range, tag.to_owned())));
+    });
+    found
+}
+
+/// Aggregates the tags of notes, each given by its [`extract_tags`], as
+/// `(tag, note_count)` pairs, sorted by count descending and then tag name
+/// ascending. A tag is spelled as most of the notes do it.
+pub fn count_tags<'a>(notes: impl IntoIterator<Item = &'a [String]>) -> Vec<(String, usize)> {
+    let mut spellings: BTreeMap<String, Vec<(&str, usize)>> = BTreeMap::new();
+    for tag in notes.into_iter().flatten() {
+        let known = spellings.entry(tag.to_lowercase()).or_default();
+        match known.iter_mut().find(|(spelling, _)| spelling == tag) {
+            Some((_, count)) => *count += 1,
+            None => known.push((tag, 1)),
         }
     }
-    let mut tags: Vec<(String, usize)> = counts.into_iter().collect();
-    tags.sort_by(|(a_name, a_count), (b_name, b_count)| {
-        b_count.cmp(a_count).then_with(|| a_name.cmp(b_name))
-    });
+    let mut tags: Vec<(String, usize)> = spellings
+        .into_values()
+        .map(|spellings| {
+            let count = spellings.iter().map(|(_, count)| count).sum();
+            // Of those that are as common, the one that was found first.
+            let usual = spellings.into_iter().rev().max_by_key(|(_, count)| *count);
+            (usual.map_or("", |(spelling, _)| spelling).to_owned(), count)
+        })
+        .collect();
+    // They are sorted by name already.
+    tags.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
     tags
+}
+
+/// Where `needle` is in `text`, no matter in which case. The places do not overlap.
+pub fn occurrences(text: &str, needle: &str) -> Vec<Range<usize>> {
+    let needle: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        match match_at(&text[at..], &needle) {
+            Some(len) => {
+                found.push(at..at + len);
+                at += len;
+            }
+            None => at += c.len_utf8(),
+        }
+    }
+    found
+}
+
+/// How much of the start of `text` is `needle`, which is in lower case and not empty.
+fn match_at(text: &str, needle: &[char]) -> Option<usize> {
+    let mut left = needle;
+    for (at, c) in text.char_indices() {
+        for lower in c.to_lowercase() {
+            // One character may become several, all of which have to fit.
+            left = left.strip_prefix(&[lower])?;
+        }
+        if left.is_empty() {
+            return Some(at + c.len_utf8());
+        }
+    }
+    None
 }
 
 /// A parsed structured search query.
@@ -147,6 +203,19 @@ impl SearchQuery {
         })
     }
 
+    /// What to look for in the texts that match, to show why they do: the terms and the
+    /// tags, without those that were ruled out.
+    pub fn terms(&self) -> Vec<String> {
+        let wanted = self.clauses.iter().filter(|clause| !clause.negated);
+        wanted
+            .filter_map(|clause| match &clause.predicate {
+                Predicate::Text(text) => Some(text.clone()),
+                Predicate::Tag(tag) => Some(format!("#{tag}")),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The links between `notes`, for [`Self::matches`], if the query asks for any.
     pub fn links_among(&self, notes: &[Note]) -> LinkGraph {
         let asks = self.clauses.iter().any(|clause| {
@@ -164,16 +233,23 @@ impl SearchQuery {
 
     /// Evaluates every clause against `note`. `links` are those of the whole library.
     pub fn matches(&self, note: &Note, links: &LinkGraph) -> bool {
-        if self.clauses.is_empty() {
-            return true;
-        }
+        // Many queries, such as `is:pinned`, can do without reading the note.
+        let digest = LazyCell::new(|| NoteDigest::of(note));
+        self.holds_for(note, links, || &digest)
+    }
 
-        let mut ast: Option<Option<Node>> = None;
-        let mut tags: Option<Vec<String>> = None;
-        let mut tasks: Option<TaskSummary> = None;
-        let mut text_fields: Option<(String, String, String)> = None;
-        let mut category_lower: Option<String> = None;
+    /// [`Self::matches`] with what was read out of `note` before, which takes hardly any
+    /// time.
+    pub fn matches_digest(&self, note: &Note, digest: &NoteDigest, links: &LinkGraph) -> bool {
+        self.holds_for(note, links, || digest)
+    }
 
+    fn holds_for<'a>(
+        &self,
+        note: &Note,
+        links: &LinkGraph,
+        digest: impl Fn() -> &'a NoteDigest,
+    ) -> bool {
         self.clauses.iter().all(|clause| {
             let matched = match &clause.predicate {
                 Predicate::Color(color) => note.color == *color,
@@ -184,46 +260,19 @@ impl SearchQuery {
                     .linked_with(note.id)
                     .iter()
                     .any(|linked| linked.id.short(prefix.len()) == *prefix),
-                Predicate::Category(target) => {
-                    let cat = category_lower.get_or_insert_with(|| note.category.to_lowercase());
-                    cat == target
+                Predicate::Category(target) => note.category.to_lowercase() == *target,
+                Predicate::Tag(target) => digest().tag_keys().contains(target),
+                Predicate::HasTodo => {
+                    let tasks = digest().tasks;
+                    tasks.has_open || tasks.has_done
                 }
-                Predicate::Tag(target) => {
-                    let note_tags = tags.get_or_insert_with(|| {
-                        let root = ast.get_or_insert_with(|| crate::markdown::parse(&note.body));
-                        root.as_ref()
-                            .map_or_default(|root| extract_tags_from_ast(root, &note.body))
-                    });
-                    note_tags.iter().any(|t| t == target)
-                }
-                Predicate::HasTodo | Predicate::HasOpen | Predicate::HasDone => {
-                    let summary = *tasks.get_or_insert_with(|| {
-                        let root = ast.get_or_insert_with(|| crate::markdown::parse(&note.body));
-                        root.as_ref().map_or_default(TaskSummary::from_ast)
-                    });
-                    match clause.predicate {
-                        Predicate::HasTodo => summary.has_todo(),
-                        Predicate::HasOpen => summary.has_open,
-                        Predicate::HasDone => summary.has_done,
-                        _ => unreachable!(),
-                    }
-                }
+                Predicate::HasOpen => digest().tasks.has_open,
+                Predicate::HasDone => digest().tasks.has_done,
                 Predicate::Text(needle) => {
-                    let (title, body, category) = text_fields.get_or_insert_with(|| {
-                        (
-                            note.display_title("").to_lowercase(),
-                            note.body.to_lowercase(),
-                            note.category.to_lowercase(),
-                        )
-                    });
-                    // Check each field separately so terms/phrases never match
-                    // across field boundaries.
-                    title.contains(needle.as_str())
-                        || body.contains(needle.as_str())
-                        || category.contains(needle.as_str())
+                    note.category.to_lowercase().contains(needle) || digest().has_text(needle)
                 }
             };
-            if clause.negated { !matched } else { matched }
+            matched != clause.negated
         })
     }
 }
@@ -238,6 +287,7 @@ impl SearchQuery {
 /// quote, the new filter is inserted before that token instead, since anything
 /// appended after it would become part of the quoted text.
 pub fn toggle_tag_in_query(query: &str, tag: &str) -> String {
+    let tag = tag.trim().trim_prefix('#').trim();
     let target = normalize_tag_lookup(tag);
     if target.is_empty() {
         return query.to_owned();
@@ -267,7 +317,7 @@ pub fn toggle_tag_in_query(query: &str, tag: &str) -> String {
     if removed {
         return kept.join(" ");
     }
-    let formatted = format_tag_token(&target);
+    let formatted = format_tag_token(tag);
     // Inserting in front leaves the user's text untouched. Closing the quote
     // instead would fail after a trailing `\`, which would escape it.
     let at = kept.len() - usize::from(ends_in_quote);
@@ -281,7 +331,7 @@ fn normalize_tag_lookup(tag: &str) -> String {
 
 fn format_tag_token(tag: &str) -> String {
     let candidate = format!("#{tag}");
-    if parse_inline_tag_token(&candidate).as_deref() == Some(tag) {
+    if parse_inline_tag_token(&candidate) == Some(tag.to_lowercase()) {
         candidate
     } else {
         let escaped = tag.replace('"', "\\\"");
@@ -291,22 +341,24 @@ fn format_tag_token(tag: &str) -> String {
 
 // ----- Tag extraction from mdast --------------------------------------------
 
+/// Hears of every tag, and where it stands in the source if that is known.
+type TagSink<'a> = &'a mut dyn FnMut(&str, Option<Range<usize>>);
+
 /// `source` must be the text `root` was parsed from.
 fn extract_tags_from_ast(root: &Node, source: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    walk_block_for_tags(root, source, &mut seen, &mut out);
+    walk_block_for_tags(root, source, &mut |tag, _| {
+        if seen.insert(tag.to_lowercase()) {
+            out.push(tag.to_owned());
+        }
+    });
     out
 }
 
-fn walk_block_for_tags(
-    node: &Node,
-    source: &str,
-    seen: &mut HashSet<String>,
-    out: &mut Vec<String>,
-) {
+fn walk_block_for_tags(node: &Node, source: &str, sink: TagSink) {
     match node {
-        Node::Yaml(yaml) => extract_yaml_tags(&yaml.value, seen, out),
+        Node::Yaml(yaml) => extract_yaml_tags(&yaml.value, sink),
         // Skip non-prose / metadata / code blocks completely.
         Node::Toml(_)
         | Node::Code(_)
@@ -323,7 +375,7 @@ fn walk_block_for_tags(
         | Node::Table(_)
         | Node::TableRow(_) => {
             for child in node.children().into_iter().flatten() {
-                walk_block_for_tags(child, source, seen, out);
+                walk_block_for_tags(child, source, sink);
             }
         }
         // Leaf blocks (Paragraph, Heading, TableCell, etc.): scan inline text
@@ -331,25 +383,25 @@ fn walk_block_for_tags(
         // already been stripped by the Markdown parser.
         leaf => {
             let mut prev_char = None;
-            walk_inline_for_tags(leaf, source, &mut prev_char, seen, out);
+            walk_inline_for_tags(leaf, source, &mut prev_char, sink);
         }
     }
 }
 
-fn walk_inline_for_tags(
-    node: &Node,
-    source: &str,
-    prev_char: &mut Option<char>,
-    seen: &mut HashSet<String>,
-    out: &mut Vec<String>,
-) {
+fn walk_inline_for_tags(node: &Node, source: &str, prev_char: &mut Option<char>, sink: TagSink) {
     match node {
         Node::Text(text) => {
-            let raw = text
-                .position
-                .as_ref()
-                .map_or_default(|p| text_source(source, p.start.offset, p.end.offset));
-            scan_text_for_tags(&text.value, &escaped_hashes(raw), prev_char, seen, out);
+            let hashes = text.position.as_ref().map_or_default(|p| {
+                let raw = text_source(source, p.start.offset, p.end.offset);
+                hashes_in(raw, p.end.offset - raw.len())
+            });
+            scan_text_for_tags(&text.value, &hashes, prev_char, &mut |tag, hash| {
+                let range = hash..hash + '#'.len_utf8() + tag.len();
+                let is_as_written = source
+                    .get(range.clone())
+                    .is_some_and(|written| written.ends_with(tag));
+                sink(tag, is_as_written.then_some(range));
+            });
         }
         Node::Break(_) => *prev_char = Some('\n'),
         // Inline code, links (including GFM autolinks), images, HTML and math
@@ -367,26 +419,26 @@ fn walk_inline_for_tags(
         // forward the boundary character across their inline children.
         other => {
             for child in other.children().into_iter().flatten() {
-                walk_inline_for_tags(child, source, prev_char, seen, out);
+                walk_inline_for_tags(child, source, prev_char, sink);
             }
         }
     }
 }
 
 /// For every `#` that the Markdown `source` of a text node contributes to its
-/// value, in order, records whether it was written as an escape or character
-/// reference.
+/// value, in order, records where it stands, or `None` if it was written as an
+/// escape or character reference. `start` is where `source` begins in the note.
 ///
 /// The parsed value no longer shows this, and its byte offsets drift from the
 /// source after any escape, reference or stripped line prefix. None of those
 /// reorder the `#` characters, so they are matched by ordinal.
-fn escaped_hashes(source: &str) -> Vec<bool> {
+fn hashes_in(source: &str, start: usize) -> Vec<Option<usize>> {
     let mut hashes = Vec::new();
     let mut rest = source;
     while let Some(ch) = rest.chars().next() {
         let mut len = ch.len_utf8();
         match ch {
-            '#' => hashes.push(false),
+            '#' => hashes.push(Some(start + source.len() - rest.len())),
             // Consume the escaped punctuation too, so that in `\\&#35;` the
             // second backslash does not escape the `&`.
             '\\' => {
@@ -394,19 +446,19 @@ fn escaped_hashes(source: &str) -> Vec<bool> {
                     && next.is_ascii_punctuation()
                 {
                     if next == '#' {
-                        hashes.push(true);
+                        hashes.push(None);
                     }
                     len += next.len_utf8();
                 }
             }
             '&' => {
                 if rest.starts_with("&num;") {
-                    hashes.push(true);
+                    hashes.push(None);
                     len = "&num;".len();
                 } else if let Some((code, reference_len)) = numeric_reference(rest) {
                     // The `#` of the reference syntax never reaches the value.
                     if code == u32::from('#') {
-                        hashes.push(true);
+                        hashes.push(None);
                     }
                     len = reference_len;
                 }
@@ -434,19 +486,22 @@ fn numeric_reference(s: &str) -> Option<(u32, usize)> {
     Some((code, s.len() - digits.len() + count + 1))
 }
 
+/// Hands every tag in the value of a text node to `found`, with the place of its `#`.
+/// `hashes` are from [`hashes_in`].
 fn scan_text_for_tags(
     text: &str,
-    escaped: &[bool],
+    hashes: &[Option<usize>],
     prev_char: &mut Option<char>,
-    seen: &mut HashSet<String>,
-    out: &mut Vec<String>,
+    found: &mut dyn FnMut(&str, usize),
 ) {
-    let mut escaped = escaped.iter();
+    let mut hashes = hashes.iter();
     let mut iter = text.char_indices().peekable();
     while let Some((idx, ch)) = iter.next() {
         // Advance once per `#`, whether or not it can start a tag.
-        let is_escaped = ch == '#' && escaped.next() == Some(&true);
-        if ch == '#' && !is_escaped && is_tag_boundary(*prev_char) {
+        let hash = (ch == '#').then(|| hashes.next().copied().flatten());
+        if let Some(hash) = hash.flatten()
+            && is_tag_boundary(*prev_char)
+        {
             let start = idx + '#'.len_utf8();
             if let Some(&(_, first)) = iter.peek()
                 && first.is_alphanumeric()
@@ -464,7 +519,7 @@ fn scan_text_for_tags(
                 }
                 let raw = text[start..end].trim_end_matches('/');
                 if !raw.is_empty() && !is_hex_color(raw) {
-                    push_unique_tag(raw, seen, out);
+                    found(raw, hash);
                 }
                 *prev_char = Some(last);
                 continue;
@@ -591,16 +646,9 @@ fn is_hex_color(raw: &str) -> bool {
     matches!(raw.len(), 3 | 6 | 8) && raw.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn push_unique_tag(raw: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
-    let normalized = raw.to_lowercase();
-    if seen.insert(normalized.clone()) {
-        out.push(normalized);
-    }
-}
-
 // ----- YAML front matter `tags:` parsing ------------------------------------
 
-fn extract_yaml_tags(yaml: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
+fn extract_yaml_tags(yaml: &str, sink: TagSink) {
     let lines: Vec<&str> = yaml.lines().collect();
     let mut i = 0;
     while i < lines.len() {
@@ -632,7 +680,7 @@ fn extract_yaml_tags(yaml: &str, seen: &mut HashSet<String>, out: &mut Vec<Strin
             }
             let inner = slice_before_unquoted_char(&flow, ']');
             for item in split_unquoted_commas(inner) {
-                push_frontmatter_tag(item, seen, out);
+                push_frontmatter_tag(item, sink);
             }
             i += 1;
         } else if value.is_empty()
@@ -654,7 +702,7 @@ fn extract_yaml_tags(yaml: &str, seen: &mut HashSet<String>, out: &mut Vec<Strin
                     && (after_dash.is_empty() || after_dash.starts_with([' ', '\t']))
                 {
                     let raw_item = strip_yaml_trailing_comment(after_dash.trim());
-                    push_frontmatter_tag(raw_item, seen, out);
+                    push_frontmatter_tag(raw_item, sink);
                     i += 1;
                     continue;
                 }
@@ -665,10 +713,10 @@ fn extract_yaml_tags(yaml: &str, seen: &mut HashSet<String>, out: &mut Vec<Strin
             // `tags: rust, work`.
             let cleaned = strip_yaml_trailing_comment(value);
             if is_single_quoted_scalar(cleaned) {
-                push_frontmatter_tag(cleaned, seen, out);
+                push_frontmatter_tag(cleaned, sink);
             } else {
                 for item in split_unquoted_commas(cleaned) {
-                    push_frontmatter_tag(item, seen, out);
+                    push_frontmatter_tag(item, sink);
                 }
             }
             i += 1;
@@ -692,11 +740,11 @@ fn block_list_follows(lines: &[&str]) -> bool {
         .is_some_and(|line| line == "-" || line.starts_with("- ") || line.starts_with("-\t"))
 }
 
-fn push_frontmatter_tag(raw: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
+fn push_frontmatter_tag(raw: &str, sink: TagSink) {
     let unquoted = strip_matching_quotes(raw.trim());
     let cleaned = unquoted.trim().trim_prefix('#').trim();
     if !cleaned.is_empty() {
-        push_unique_tag(cleaned, seen, out);
+        sink(cleaned, None);
     }
 }
 
@@ -877,42 +925,6 @@ fn strip_yaml_trailing_comment(s: &str) -> &str {
         }
     }
     s.trim_end()
-}
-
-// ----- Task summary from mdast ----------------------------------------------
-
-#[derive(Debug, Default, Clone, Copy)]
-struct TaskSummary {
-    has_open: bool,
-    has_done: bool,
-}
-
-impl TaskSummary {
-    fn from_ast(root: &Node) -> Self {
-        fn walk(node: &Node, summary: &mut TaskSummary) {
-            if summary.has_open && summary.has_done {
-                return;
-            }
-            if let Node::ListItem(item) = node {
-                match item.checked {
-                    Some(false) => summary.has_open = true,
-                    Some(true) => summary.has_done = true,
-                    None => {}
-                }
-            }
-            for child in node.children().into_iter().flatten() {
-                walk(child, summary);
-            }
-        }
-
-        let mut summary = Self::default();
-        walk(root, &mut summary);
-        summary
-    }
-
-    fn has_todo(self) -> bool {
-        self.has_open || self.has_done
-    }
 }
 
 // ----- Query tokenization and parsing ---------------------------------------
@@ -1161,7 +1173,7 @@ mod tests {
             "---\ntitle: Demo\ntags: [Rust, \"#Work\", 'project/alpha', 筆記]\n---\n\nBody";
         assert_eq!(
             extract_tags(inline),
-            vec!["rust", "work", "project/alpha", "筆記"]
+            vec!["Rust", "Work", "project/alpha", "筆記"]
         );
 
         let multiline = concat!(
@@ -1179,7 +1191,7 @@ mod tests {
         );
         assert_eq!(
             extract_tags(multiline),
-            vec!["rust", "work", "daily/log", "unquoted-hash", "學習"]
+            vec!["Rust", "Work", "daily/log", "unquoted-hash", "學習"]
         );
 
         let flush_list = "---\ntags:\n- alpha\n- beta\n---\n";
@@ -1189,7 +1201,7 @@ mod tests {
         assert_eq!(extract_tags(scalar), vec!["rust", "go"]);
 
         let crlf = "---\r\ntags: [One, Two]\r\n---\r\n\r\nHello #three\r\n";
-        assert_eq!(extract_tags(crlf), vec!["one", "two", "three"]);
+        assert_eq!(extract_tags(crlf), vec!["One", "Two", "three"]);
     }
 
     #[test]
@@ -1208,7 +1220,7 @@ mod tests {
         assert_eq!(
             extract_tags(body),
             vec![
-                "rust",
+                "Rust",
                 "work",
                 "project/v2",
                 "foo_bar-1",
@@ -1277,20 +1289,81 @@ mod tests {
         );
     }
 
+    /// The tags of notes with these texts, and in how many of them they are.
+    fn counted(bodies: &[&str]) -> Vec<(String, usize)> {
+        let tags: Vec<_> = bodies.iter().map(|body| extract_tags(body)).collect();
+        count_tags(tags.iter().map(Vec::as_slice))
+    }
+
     #[test]
-    fn collect_tags_sorts_by_count_desc_then_name_asc() {
-        let a = Note::new("#rust #rust #zebra");
-        let b = Note::new("#rust #alpha");
-        let c = Note::new("---\ntags: [alpha, beta]\n---\n");
+    fn count_tags_sorts_by_count_desc_then_name_asc() {
+        let bodies = [
+            "#rust #rust #zebra",
+            "#rust #alpha",
+            "---\ntags: [alpha, beta]\n---\n",
+        ];
         assert_eq!(
-            collect_tags([&a, &b, &c]),
-            vec![
+            counted(&bodies),
+            [
                 ("alpha".to_owned(), 2),
                 ("rust".to_owned(), 2),
                 ("beta".to_owned(), 1),
                 ("zebra".to_owned(), 1),
             ]
         );
+    }
+
+    #[test]
+    fn a_tag_keeps_the_case_that_most_notes_write_it_in() {
+        assert_eq!(counted(&["#專案B"]), [("專案B".to_owned(), 1)]);
+        assert_eq!(
+            counted(&["#rust", "#Rust", "#Rust #a", "#A"]),
+            [("Rust".to_owned(), 3), ("a".to_owned(), 2)]
+        );
+        assert!(matches("#專案b", &Note::new("#專案B")));
+        assert_eq!(toggle_tag_in_query("milk", "專案B"), "milk #專案B");
+        assert_eq!(toggle_tag_in_query("milk #專案b", "專案B"), "milk");
+    }
+
+    #[test]
+    fn inline_tags_are_found_where_they_stand() {
+        let places = |body: &str| -> Vec<(String, String)> {
+            let root = crate::markdown::parse(body).expect("Markdown");
+            let ranges = tag_ranges(&root, body).into_iter();
+            ranges
+                .map(|(range, tag)| (body[range].to_owned(), tag))
+                .collect()
+        };
+        let own = |tag: &str| (format!("#{tag}"), tag.to_owned());
+        assert_eq!(
+            places("---\ntags: [no]\n---\n\n\\# a #Work/ and\n> q\n> **#專案B**\n"),
+            [own("Work"), own("專案B")]
+        );
+        assert_eq!(places("&num;no `#no` [#no](x) #yes"), [own("yes")]);
+        // Nothing can stand for a tag that is not written as it reads.
+        assert!(places("#a\\_b").is_empty());
+        assert_eq!(extract_tags("#a\\_b"), ["a_b"]);
+    }
+
+    #[test]
+    fn occurrences_are_found_in_any_case() {
+        let found = |text: &str, needle: &str| -> Vec<String> {
+            let ranges = occurrences(text, needle).into_iter();
+            ranges.map(|range| text[range].to_owned()).collect()
+        };
+        assert_eq!(found("Plan the PLANET", "plan"), ["Plan", "PLAN"]);
+        assert_eq!(found("aaaa", "aa"), ["aa", "aa"]);
+        assert_eq!(found("買票訂位，再訂位", "訂位"), ["訂位", "訂位"]);
+        // `İ` is two characters in lower case.
+        assert_eq!(found("İstanbul İ", "i\u{307}"), ["İ", "İ"]);
+        assert!(found("İ", "i").is_empty());
+        assert!(found("text", "").is_empty() && found("", "a").is_empty());
+    }
+
+    #[test]
+    fn the_terms_say_what_to_look_for_in_the_text() {
+        let query = SearchQuery::parse("Milk \"two words\" #Shop is:pinned -draft -#old cat:x");
+        assert_eq!(query.terms(), ["milk", "two words", "#shop"]);
     }
 
     // ----- Structured SearchQuery -----
@@ -1515,7 +1588,7 @@ mod tests {
     #[test]
     fn toggle_tag_in_query_and_has_tag_filter() {
         assert_eq!(toggle_tag_in_query("", "rust"), "#rust");
-        assert_eq!(toggle_tag_in_query("   ", "Rust"), "#rust");
+        assert_eq!(toggle_tag_in_query("   ", "Rust"), "#Rust");
         assert_eq!(toggle_tag_in_query("#rust", "rust"), "");
         assert_eq!(toggle_tag_in_query("#Rust", "rust"), "");
         assert_eq!(toggle_tag_in_query("tag:rust", "rust"), "");

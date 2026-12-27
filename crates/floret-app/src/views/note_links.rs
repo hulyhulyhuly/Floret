@@ -5,7 +5,7 @@
 //! goes to the other kind: from the main window to a tile and back.
 
 use floret_core::i18n::TextKey;
-use floret_core::links::{FoundNote, LinkDirection, LinkTarget};
+use floret_core::links::{FoundNote, LinkDirection, LinkTarget, tag_in_url};
 use floret_core::model::NoteId;
 use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -49,8 +49,8 @@ pub(crate) fn goes_elsewhere(event: &ClickEvent, cx: &App) -> bool {
     event.modifiers().secondary(cx)
 }
 
-/// Follows a link that was clicked in the text of the note `source`: to another note,
-/// or out of the app.
+/// Follows a link that was clicked in the text of the note `source`: to another note, to
+/// all that have a tag, or out of the app.
 pub(crate) fn follow_link(
     url: &str,
     source: Option<NoteId>,
@@ -60,6 +60,10 @@ pub(crate) fn follow_link(
     cx: &mut App,
 ) {
     if !(event.standard_click() || event.is_middle_click()) {
+        return;
+    }
+    if let Some(tag) = tag_in_url(url) {
+        crate::commands::show_tag_in_main_window(&tag, cx);
         return;
     }
     let Some(target) = LinkTarget::from_url(url) else {

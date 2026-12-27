@@ -5,6 +5,7 @@
 //! type is GPUI-free so its rules are unit-tested without a window system;
 //! [`crate::state::AppState`] wraps it and turns changes into events.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use floret_core::links::{FoundNote, LinkGraph, LinkTarget, LinkedNote, LinkedPai
 use floret_core::model::{
     CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, display_order,
 };
-use floret_core::search::{SearchQuery, collect_tags};
+use floret_core::search::{NoteDigest, SearchQuery, count_tags};
 use floret_core::storage::{DeleteMode, FsNoteStore, ImportedBoard, NoteStore as _, TileChange};
 use floret_core::{CoreError, Result};
 use jiff::Timestamp;
@@ -55,15 +56,44 @@ impl CategoryFilter {
     }
 }
 
+/// What a search finds, and how much of it there is where.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// The notes in the selected category, in sidebar order.
+    pub ids: Vec<NoteId>,
+    /// Of all that fit the search, how many are in each category, which is `""` for those
+    /// that are in none.
+    by_category: HashMap<String, usize>,
+    /// How many of `ids` have a tag, by its name in lower case.
+    by_tag: HashMap<String, usize>,
+}
+
+impl Found {
+    /// How many notes there would be if `filter` was the selected category.
+    pub fn count_in(&self, filter: &CategoryFilter) -> usize {
+        match filter.as_query() {
+            None => self.by_category.values().sum(),
+            Some(name) => self.by_category.get(name).copied().unwrap_or_default(),
+        }
+    }
+
+    /// How many of the notes have the tag `name`.
+    pub fn count_with_tag(&self, name: &str) -> usize {
+        let key = name.to_lowercase();
+        self.by_tag.get(&key).copied().unwrap_or_default()
+    }
+}
+
 /// Write-through cache of every note and category.
 pub struct NoteLibrary {
     store: Arc<FsNoteStore>,
     /// Always sorted by [`display_order`].
     notes: Vec<Note>,
     categories: Vec<CategoryName>,
-    /// Cached `(tag, count)` pairs across every note, sorted by count
-    /// descending and then tag name ascending.
-    tags: Vec<(String, usize)>,
+    /// What was read out of each of `notes`.
+    digests: HashMap<NoteId, NoteDigest>,
+    /// Every tag, the most common ones first.
+    tags: Vec<String>,
     /// The links between `notes`, also those in their texts.
     links: LinkGraph,
     /// Which tiles share a window. What is in front there may be newer than on disk; see
@@ -88,6 +118,7 @@ impl NoteLibrary {
             store: Arc::new(store),
             notes: Vec::new(),
             categories: Vec::new(),
+            digests: HashMap::new(),
             tags: Vec::new(),
             links: LinkGraph::default(),
             groups: TileGroups::default(),
@@ -134,7 +165,7 @@ impl NoteLibrary {
         self.categories = categories;
         self.groups = groups;
         if changed {
-            self.refresh_tags();
+            self.refresh_digests();
             self.refresh_links();
         }
         Ok(self.reload_board() || changed)
@@ -154,24 +185,49 @@ impl NoteLibrary {
         &self.categories
     }
 
-    /// Tags used across every note with their note counts, sorted by count
-    /// descending and then tag name ascending.
-    pub fn tags(&self) -> Vec<(String, usize)> {
-        self.tags.clone()
+    /// Every tag there is, the most common ones first.
+    pub fn tags(&self) -> &[String] {
+        &self.tags
     }
 
     pub fn note(&self, id: NoteId) -> Option<&Note> {
         self.notes.iter().find(|note| note.id == id)
     }
 
-    /// Ids of the notes matching `query` in `filter`, in sidebar order.
-    pub fn search_ids(&self, query: &str, filter: &CategoryFilter) -> Vec<NoteId> {
-        let parsed = SearchQuery::parse(query);
-        self.notes
-            .iter()
-            .filter(|note| filter.matches(note) && parsed.matches(note, &self.links))
-            .map(|note| note.id)
-            .collect()
+    /// What was read out of a note.
+    pub fn digest(&self, id: NoteId) -> Option<&NoteDigest> {
+        self.digests.get(&id)
+    }
+
+    /// Finds the notes that match `query`, and among them those in `filter`.
+    pub fn search(&self, query: &str, filter: &CategoryFilter) -> Found {
+        let query = SearchQuery::parse(query);
+        let mut found = Found::default();
+        let notes = self.notes.iter().filter_map(|note| {
+            let digest = self.digest(note.id)?;
+            let is_found = query.matches_digest(note, digest, &self.links);
+            is_found.then_some((note, digest))
+        });
+        for (note, digest) in notes {
+            match found.by_category.get_mut(&note.category) {
+                Some(count) => *count += 1,
+                None => {
+                    found.by_category.insert(note.category.clone(), 1);
+                }
+            }
+            if filter.matches(note) {
+                found.ids.push(note.id);
+                for key in digest.tag_keys() {
+                    match found.by_tag.get_mut(key) {
+                        Some(count) => *count += 1,
+                        None => {
+                            found.by_tag.insert(key.clone(), 1);
+                        }
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// Every note that is linked with `id`, as seen from there.
@@ -189,14 +245,6 @@ impl NoteLibrary {
         self.links.version()
     }
 
-    /// How many notes `filter` shows when nothing is searched.
-    pub fn count(&self, filter: &CategoryFilter) -> usize {
-        self.notes
-            .iter()
-            .filter(|note| filter.matches(note))
-            .count()
-    }
-
     // ----- Notes ---------------------------------------------------------
 
     /// Creates and persists a note.
@@ -210,7 +258,7 @@ impl NoteLibrary {
             self.refresh_categories()?;
         }
         self.insert_sorted(note.clone());
-        self.refresh_tags();
+        self.refresh_digests();
         self.refresh_links();
         Ok(note)
     }
@@ -843,7 +891,7 @@ impl NoteLibrary {
             self.refresh_categories()?;
         }
         self.insert_sorted(note.clone());
-        self.refresh_tags();
+        self.refresh_digests();
         self.refresh_links();
         Ok(note)
     }
@@ -881,7 +929,7 @@ impl NoteLibrary {
         {
             self.cache_stored(note);
         }
-        self.refresh_tags();
+        self.refresh_digests();
         self.refresh_links();
     }
 
@@ -924,12 +972,9 @@ impl NoteLibrary {
             .position(|note| note.id == stored.id)
             .map(|index| self.notes.remove(index));
         let changed = previous.as_ref() != Some(&stored);
-        let body_changed = previous.is_none_or(|previous| previous.body != stored.body);
         self.insert_sorted(stored);
-        if body_changed {
-            self.refresh_tags();
-        }
         if changed {
+            self.refresh_digests();
             self.refresh_links();
         }
         changed
@@ -957,8 +1002,19 @@ impl NoteLibrary {
         Ok(())
     }
 
-    fn refresh_tags(&mut self) {
-        self.tags = collect_tags(&self.notes);
+    /// Reads the notes that are new, or not the same as before.
+    fn refresh_digests(&mut self) {
+        let ids: HashSet<NoteId> = self.notes.iter().map(|note| note.id).collect();
+        self.digests.retain(|id, _| ids.contains(id));
+        for note in &self.notes {
+            let known = self.digests.get(&note.id);
+            if !known.is_some_and(|digest| digest.is_current(note)) {
+                self.digests.insert(note.id, NoteDigest::of(note));
+            }
+        }
+        let digests = self.notes.iter().filter_map(|note| self.digest(note.id));
+        let tags = count_tags(digests.map(|digest| &*digest.tags));
+        self.tags = tags.into_iter().map(|(tag, _)| tag).collect();
     }
 
     fn refresh_links(&mut self) {
@@ -1681,7 +1737,6 @@ mod tests {
         let note = library
             .create_note("x", "Ideas", NoteColor::Yellow)
             .expect("create");
-        assert_eq!(library.count(&CategoryFilter::Named("Ideas".into())), 1);
 
         assert_eq!(
             library.rename_category("Ideas", "Plans").expect("rename"),
@@ -1713,23 +1768,23 @@ mod tests {
             .create_note("quarterly taxes", "", NoteColor::Yellow)
             .expect("create");
 
+        let in_work = CategoryFilter::Named("Work".into());
+        let search = |query: &str, filter| library.search(query, filter).ids;
         assert_eq!(
-            library.search_ids("quarterly", &CategoryFilter::All),
-            vec![home.id, work.id]
+            search("quarterly", &CategoryFilter::All),
+            [home.id, work.id]
         );
-        assert_eq!(
-            library.search_ids("", &CategoryFilter::Uncategorized),
-            vec![home.id]
-        );
-        assert_eq!(
-            library.search_ids("REPORT", &CategoryFilter::Named("Work".into())),
-            vec![work.id]
-        );
-        assert_eq!(
-            CategoryFilter::Named("Work".into()).category_for_new_note(),
-            "Work"
-        );
+        assert_eq!(search("", &CategoryFilter::Uncategorized), [home.id]);
+        assert_eq!(search("REPORT", &in_work), [work.id]);
+        assert_eq!(in_work.category_for_new_note(), "Work");
         assert_eq!(CategoryFilter::Uncategorized.category_for_new_note(), "");
+
+        // Elsewhere there are as many as the same search would find there.
+        let found = library.search("report", &CategoryFilter::Uncategorized);
+        assert!(found.ids.is_empty());
+        assert_eq!(found.count_in(&CategoryFilter::All), 1);
+        assert_eq!(found.count_in(&in_work), 1);
+        assert_eq!(found.count_in(&CategoryFilter::Uncategorized), 0);
     }
 
     #[test]
@@ -1751,43 +1806,28 @@ mod tests {
             .expect("create");
         library.set_pinned(rust_open.id, true).expect("pin");
 
-        assert_eq!(
-            library.tags(),
-            vec![
-                ("rust".to_owned(), 2),
-                ("alpha".to_owned(), 1),
-                ("work".to_owned(), 1),
-            ]
-        );
-        assert_eq!(
-            library.search_ids("#rust -color:gray", &CategoryFilter::All),
-            vec![rust_open.id]
-        );
-        assert_eq!(
-            library.search_ids("is:pinned has:open", &CategoryFilter::All),
-            vec![rust_open.id]
-        );
-        assert_eq!(
-            library.search_ids("has:done -#work", &CategoryFilter::All),
-            vec![rust_done.id]
-        );
+        assert_eq!(library.tags(), ["rust", "alpha", "work"]);
+        let search = |query: &str| library.search(query, &CategoryFilter::All);
+        assert_eq!(search("#rust -color:gray").ids, [rust_open.id]);
+        assert_eq!(search("is:pinned has:open").ids, [rust_open.id]);
+        assert_eq!(search("has:done -#work").ids, [rust_done.id]);
+
+        let with_tags = |query: &str| {
+            let found = search(query);
+            ["Rust", "alpha", "work"].map(|tag| found.count_with_tag(tag))
+        };
+        assert_eq!(with_tags(""), [2, 1, 1]);
+        assert_eq!(with_tags("#work"), [1, 0, 1]);
 
         library
             .update_body(rust_done.id, "updated #beta")
             .expect("update");
-        assert_eq!(
-            library.tags(),
-            vec![
-                ("beta".to_owned(), 1),
-                ("rust".to_owned(), 1),
-                ("work".to_owned(), 1),
-            ]
-        );
+        assert_eq!(library.tags(), ["beta", "rust", "work"]);
 
         library
             .delete_note(rust_open.id, DeleteMode::Permanent)
             .expect("delete");
-        assert_eq!(library.tags(), vec![("beta".to_owned(), 1)]);
+        assert_eq!(library.tags(), ["beta"]);
     }
 
     #[test]

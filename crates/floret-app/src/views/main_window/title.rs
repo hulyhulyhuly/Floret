@@ -77,7 +77,7 @@ impl MainWindow {
                 self.focus_text(window, cx);
             }
             InputEvent::Blur => self.commit_title(cx),
-            _ => {}
+            InputEvent::Focus => {}
         }
     }
 

@@ -187,6 +187,12 @@ pub fn note_text_size(config: &AppConfig) -> Pixels {
     px(f32::from(config.font_size) * sanitize_ui_scale(config.ui_scale))
 }
 
+/// What is behind a word that somebody is looking for; stronger behind the one they are at.
+pub fn match_color(is_current: bool, cx: &App) -> Hsla {
+    let strength = if is_current { 0.6 } else { 0.28 };
+    cx.theme().warning.opacity(strength)
+}
+
 // ----- Fonts -----------------------------------------------------------------
 
 /// The virtual family GPUI maps to the platform's UI font. gpui-component

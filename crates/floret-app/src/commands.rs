@@ -4,6 +4,7 @@
 use floret_core::config::ZoomStep;
 use floret_core::i18n::{Locale, TextKey};
 use floret_core::model::NoteId;
+use floret_core::search::toggle_tag_in_query;
 use floret_platform::hotkey::HotkeyAction;
 use floret_platform::single_instance::InstanceMessage;
 use floret_platform::tray::TrayCommand;
@@ -370,6 +371,16 @@ pub fn show_in_main_window(id: NoteId, cx: &mut App) {
         state.set_active_note(Some(id), cx);
     });
     show_main_window_with(Some(id), cx);
+}
+
+/// Lists the notes with a tag in the main window, and shows that window.
+pub fn show_tag_in_main_window(tag: &str, cx: &mut App) {
+    let state = FloretAppGlobal::state(cx);
+    state.update(cx, |state, cx| {
+        state.set_category_filter(CategoryFilter::All, cx);
+        state.set_search_query(&toggle_tag_in_query("", tag), cx);
+    });
+    views::main_window::open_or_focus_main_window(cx);
 }
 
 /// Imports a Markdown file passed on the command line or forwarded by a

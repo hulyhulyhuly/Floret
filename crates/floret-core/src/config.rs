@@ -208,6 +208,9 @@ pub struct AppConfig {
     pub board_view: bool = true,
     /// Raw HTML embedded in notes is rendered rather than shown as text.
     pub render_raw_html: bool = true,
+    /// What is on lines of its own in a note is shown like that, too. Markdown would join
+    /// the lines of a paragraph.
+    pub keep_line_breaks: bool = true,
     /// Custom data directory; `None` uses the platform default. Must be
     /// absolute, see [`AppConfig::sanitized`].
     pub data_dir_override: Option<PathBuf>,
@@ -563,6 +566,7 @@ mod tests {
         assert!(config.tile_double_click_to_edit);
         assert!((config.tile_opacity - 0.96).abs() < f32::EPSILON);
         assert!(config.render_raw_html);
+        assert!(config.keep_line_breaks);
         assert_eq!(config.data_dir_override, None);
         assert!((config.ui_scale - 1.0).abs() < f32::EPSILON);
         assert_eq!(config.ui_font_family, None);
@@ -795,6 +799,7 @@ mod tests {
             tile_docking: false,
             board_view: false,
             render_raw_html: false,
+            keep_line_breaks: false,
             data_dir_override: Some(absolute_dir()),
             ui_scale: 1.35,
             ui_font_family: Some("Noto Sans TC".into()),

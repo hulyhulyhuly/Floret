@@ -204,11 +204,9 @@ impl MainWindow {
     /// The `#tags` written in the notes, as search filters. They cannot be
     /// added here, so while there are none the section says how to get one.
     fn render_tags(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (tags, parsed_query) = {
-            let state = self.app.read(cx);
-            let parsed = SearchQuery::parse(state.search_query());
-            (state.tags(), parsed)
-        };
+        let state = self.app.read(cx);
+        let parsed_query = SearchQuery::parse(state.search_query());
+        let tags = state.tags().map(|(tag, count)| (tag.to_owned(), count));
         let theme = cx.theme().clone();
         let muted = sidebar_muted(&theme);
 
@@ -221,7 +219,6 @@ impl MainWindow {
         );
 
         let pills: Vec<_> = tags
-            .into_iter()
             .enumerate()
             .map(|(ix, (tag, count))| {
                 let active = parsed_query.has_tag_filter(&tag);

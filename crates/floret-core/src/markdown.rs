@@ -53,8 +53,12 @@ pub(crate) fn is_in_code(source: &str, position: usize) -> bool {
 /// Derives a display title: the first line of the first block with visible
 /// text, stripped of Markdown syntax and truncated to [`TITLE_MAX_CHARS`].
 pub fn derive_title(source: &str) -> Option<String> {
-    let root = parse(source)?;
-    leaf_block_texts(&root).into_iter().find_map(|text| {
+    title_of(&parse(source)?)
+}
+
+/// [`derive_title`] of what `root` was parsed from.
+pub(crate) fn title_of(root: &Node) -> Option<String> {
+    leaf_block_texts(root).into_iter().find_map(|text| {
         let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
         Some(truncate_chars(line, TITLE_MAX_CHARS))
     })

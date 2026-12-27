@@ -1,75 +1,117 @@
 //! The text of a note the way windows show it: rendered Markdown in which the links to
 //! other notes work.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use floret_core::links::{FoundNote, LinkTarget, with_plain_links};
+use floret_core::links::{FoundNote, LinkTarget, titles_in};
 use floret_core::model::NoteId;
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::{App, ElementId, Entity, Window};
 
-use crate::markdown_plugins::{PreparedMarkdown, TaskToggleHandler};
-use crate::state::{AppState, FloretAppGlobal};
+use crate::markdown_plugins::{MarkdownOptions, PreparedMarkdown, TaskToggleHandler};
+use crate::state::AppState;
 use crate::views::note_links::{LinkPlace, follow_link};
 
 /// The text of one note, which is only read again if something in it has changed.
 pub(crate) struct NoteText {
-    note_id: Option<NoteId>,
-    source: Arc<str>,
-    data_dir: PathBuf,
-    links_version: u64,
+    source: NoteSource,
     prepared: PreparedMarkdown,
+}
+
+/// Everything that the look of a text depends on. Reading a long one takes a while, which
+/// can be done on another thread with this.
+pub(crate) struct NoteSource {
+    note_id: Option<NoteId>,
+    markdown: Arc<str>,
+    data_dir: PathBuf,
+    options: MarkdownOptions,
+    /// The titles in double brackets that other notes have.
+    links: HashSet<LinkTarget>,
+    /// Of the library, when `links` were looked up.
+    links_version: u64,
+}
+
+impl NoteSource {
+    fn of(note_id: Option<NoteId>, markdown: &str, state: &AppState) -> Self {
+        let is_link = |target: &LinkTarget| {
+            note_id.is_some_and(|id| state.find_linked(target, id) != FoundNote::Nothing)
+        };
+        let titles = titles_in(markdown).into_iter().map(LinkTarget::Title);
+        Self {
+            note_id,
+            markdown: Arc::from(markdown),
+            data_dir: state.store().data_dir().to_path_buf(),
+            options: MarkdownOptions::of(state.config()),
+            links: titles.filter(is_link).collect(),
+            links_version: state.links_version(),
+        }
+    }
+
+    pub fn read(self) -> NoteText {
+        let is_link = |target: &LinkTarget| self.links.contains(target);
+        NoteText {
+            prepared: PreparedMarkdown::new(&self.markdown, &self.data_dir, self.options, is_link),
+            source: self,
+        }
+    }
 }
 
 impl NoteText {
     pub fn new(state: &AppState) -> Self {
-        let data_dir = state.store().data_dir();
-        Self {
-            note_id: None,
-            source: Arc::from(""),
-            data_dir: data_dir.to_path_buf(),
-            links_version: state.links_version(),
-            prepared: PreparedMarkdown::new("", data_dir),
+        NoteSource::of(None, "", state).read()
+    }
+
+    /// What to read to show `markdown`, the text of `note_id`, or `None` if this looks the
+    /// same. Costs little then, so it can be asked for every frame.
+    pub fn newer(
+        &mut self,
+        note_id: Option<NoteId>,
+        markdown: &str,
+        state: &AppState,
+    ) -> Option<NoteSource> {
+        let source = &mut self.source;
+        let is_same = source.note_id == note_id
+            && *source.markdown == *markdown
+            && source.data_dir == state.store().data_dir()
+            && source.options == MarkdownOptions::of(state.config());
+        // What a title in brackets means depends on the other notes.
+        if is_same && (source.links_version == state.links_version() || !markdown.contains("[[")) {
+            return None;
         }
+        let newer = NoteSource::of(note_id, markdown, state);
+        if is_same && newer.links == source.links {
+            source.links_version = newer.links_version;
+            return None;
+        }
+        Some(newer)
     }
 
     /// Takes `markdown` for the text of `note_id`, and returns whether that shows
     /// anything new. Costs little if it does not, so it can be done for every frame.
     pub fn set(&mut self, note_id: Option<NoteId>, markdown: &str, state: &AppState) -> bool {
-        let data_dir = state.store().data_dir();
-        // What a title in brackets means depends on the other notes.
-        let links_are_current =
-            self.links_version == state.links_version() || !markdown.contains("[[");
-        let is_current = self.note_id == note_id
-            && *self.source == *markdown
-            && self.data_dir == data_dir
-            && links_are_current;
-        if is_current {
-            return false;
+        let newer = self.newer(note_id, markdown, state);
+        let has_changed = newer.is_some();
+        if let Some(source) = newer {
+            *self = source.read();
         }
-        let is_link = |target: &LinkTarget| {
-            note_id.is_some_and(|id| state.find_linked(target, id) != FoundNote::Nothing)
-        };
-        *self = Self {
-            note_id,
-            source: Arc::from(markdown),
-            data_dir: data_dir.to_path_buf(),
-            links_version: state.links_version(),
-            prepared: PreparedMarkdown::new(&with_plain_links(markdown, is_link), data_dir),
-        };
-        true
+        has_changed
     }
 
-    /// [`Self::set`] with the text it has already, after something else has changed.
-    pub fn refresh(&mut self, state: &AppState) -> bool {
-        let source = Arc::clone(&self.source);
-        self.set(self.note_id, &source, state)
+    /// The note whose text this is.
+    pub const fn note_id(&self) -> Option<NoteId> {
+        self.source.note_id
     }
 
     /// The Markdown as it is stored, not as it is shown.
-    pub fn source(&self) -> &Arc<str> {
-        &self.source
+    pub const fn source(&self) -> &Arc<str> {
+        &self.source.markdown
+    }
+
+    /// The Markdown as it is shown.
+    pub const fn prepared(&self) -> &PreparedMarkdown {
+        &self.prepared
     }
 
     /// The text as an element; see [`PreparedMarkdown::view`]. `place` is where it is
@@ -82,8 +124,7 @@ impl NoteText {
         window: &Window,
         cx: &App,
     ) -> TextView {
-        let raw_html = renders_raw_html(cx);
-        let view = self.prepared.view(id, raw_html, on_toggle_task, window, cx);
+        let view = self.prepared.view(id, on_toggle_task, window, cx);
         self.with_links(view, place)
     }
 
@@ -97,21 +138,14 @@ impl NoteText {
         window: &Window,
         cx: &mut App,
     ) -> TextView {
-        let raw_html = renders_raw_html(cx);
-        let view = self
-            .prepared
-            .view_in(state, raw_html, on_toggle_task, window, cx);
+        let view = self.prepared.view_in(state, on_toggle_task, window, cx);
         self.with_links(view, place)
     }
 
     fn with_links(&self, view: TextView, place: LinkPlace) -> TextView {
-        let source = self.note_id;
+        let source = self.source.note_id;
         view.on_link_click(move |url, event, window, cx| {
             follow_link(url, source, place, event, window, cx);
         })
     }
-}
-
-fn renders_raw_html(cx: &App) -> bool {
-    FloretAppGlobal::state(cx).read(cx).config().render_raw_html
 }

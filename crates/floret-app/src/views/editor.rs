@@ -17,6 +17,7 @@
 
 mod images;
 mod kept;
+mod marks;
 #[cfg(test)]
 mod testing;
 mod toolbar;
@@ -44,6 +45,7 @@ use crate::actions::{ApplyFormat, EDITOR_CONTEXT, SaveNote};
 use crate::state::{AppEvent, AppState, FloretAppGlobal, SAVE_RETRY_DELAY};
 use crate::text::{AppText, tr_app, tr_app_fmt};
 use crate::theme::note_text_size;
+use crate::views::LONG_TEXT;
 
 /// Whether the pane's text is on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +82,8 @@ pub struct NoteEditorPane {
     locale: Locale,
     /// The notes that a link can lead to, while one is typed.
     link_offers: Option<Vec<LinkOffer>>,
+    /// In lower case; see [`Self::mark_words`].
+    marked_words: Vec<String>,
     /// Around the text, the bar that searches it, and the toolbar.
     frame: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -128,11 +132,17 @@ impl NoteEditorPane {
             tab_size,
             locale,
             link_offers: None,
+            marked_words: Vec::new(),
             frame: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         pane.set_note(note_id, window, cx);
         pane
+    }
+
+    /// The text field itself, for whoever has to know what is where in it.
+    pub(super) const fn state(&self) -> &Entity<EditorState> {
+        &self.editor.state
     }
 
     fn new_editor(tab_size: u8, window: &mut Window, cx: &mut Context<Self>) -> NoteEditor {
@@ -151,8 +161,12 @@ impl NoteEditorPane {
             lsp.set_completion_highlighter(Rc::new(highlight_characters));
             editor
         });
+        let marks = state.update(cx, |editor, cx| {
+            editor.create_range_decorations_collection(Vec::new(), cx)
+        });
         NoteEditor {
             _events: cx.subscribe_in(&state, window, Self::on_editor_event),
+            marks,
             state,
         }
     }
@@ -243,6 +257,7 @@ impl NoteEditorPane {
         } else {
             self.show_edit_made_elsewhere(&body, window, cx);
         }
+        self.refresh_marks(cx);
         if has_focus {
             self.focus(window, cx);
         }
@@ -321,6 +336,10 @@ impl NoteEditorPane {
                 cx.emit(NoteEditorEvent::TextChanged);
                 self.schedule_save(cx);
                 self.offer_links(window, cx);
+                // In a long text, those that are there just move along.
+                if !self.marked_words.is_empty() && self.text(cx).len() <= LONG_TEXT {
+                    self.refresh_marks(cx);
+                }
             }
             InputEvent::Blur => self.flush(cx),
             _ => {}
@@ -371,7 +390,10 @@ impl NoteEditorPane {
                 let state = self.app.read(cx);
                 self.kept.forget(|note| state.note(note).is_none());
             }
-            AppEvent::ConfigChanged => self.sync_settings(window, cx),
+            AppEvent::ConfigChanged => {
+                self.sync_settings(window, cx);
+                self.refresh_marks(cx);
+            }
             _ => {}
         }
     }

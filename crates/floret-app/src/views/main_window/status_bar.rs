@@ -88,7 +88,7 @@ impl MainWindow {
                 this.child(tr_fmt(
                     cx,
                     TextKey::WordCountValue,
-                    &[("count", &self.word_count)],
+                    &[("count", &self.words.count)],
                 ))
                 .child(div().text_color(status_color).child(status_text))
                 .when(status != SaveStatus::Saved, |this| {

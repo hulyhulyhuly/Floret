@@ -30,6 +30,8 @@ pub(crate) mod tile_placement;
 pub(crate) mod updates;
 pub(crate) mod widgets;
 
+use std::time::Duration;
+
 use gpui_kit::base::Root;
 use gpui_kit::component::{ActiveTheme as _, TitleBar};
 use gpui_kit::{
@@ -39,6 +41,11 @@ use gpui_kit::{
 
 use crate::state::{FloretAppGlobal, WindowSlot};
 use crate::theme::{current_ui_scale, scaled_px};
+
+/// Typing would lag behind if a text of more bytes than this was read for every key. It is
+/// read when the typing pauses.
+const LONG_TEXT: usize = 16 * 1024;
+const TYPING_PAUSE: Duration = Duration::from_millis(200);
 
 /// Opens a window into `slot`, or focuses the one already there.
 ///

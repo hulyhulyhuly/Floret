@@ -600,6 +600,15 @@ impl SettingsView {
                         |c, v| c.tab_indent_size = v.round() as u8,
                         f64::from(defaults.tab_indent_size),
                     ))
+                    .item(
+                        switch_item(
+                            tr_app(cx, AppText::KeepLineBreaks),
+                            |c| c.keep_line_breaks,
+                            |c, v| c.keep_line_breaks = v,
+                            defaults.keep_line_breaks,
+                        )
+                        .description(tr_app(cx, AppText::KeepLineBreaksHint)),
+                    )
                     .item(switch_item(
                         tr(cx, TextKey::RenderRawHtml),
                         |c| c.render_raw_html,

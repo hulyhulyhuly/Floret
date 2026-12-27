@@ -4,7 +4,7 @@
 //! text where they were, and can still undo what they did there.
 
 use floret_core::model::NoteId;
-use gpui_kit::component::input::EditorState;
+use gpui_kit::component::input::{EditorState, RangeDecorationCollection};
 use gpui_kit::{Entity, Subscription};
 
 /// How many notes keep their editor: enough to go back and forth between those one works
@@ -13,6 +13,7 @@ const KEPT_EDITORS: usize = 16;
 
 pub(super) struct NoteEditor {
     pub state: Entity<EditorState>,
+    pub marks: RangeDecorationCollection,
     pub _events: Subscription,
 }
 

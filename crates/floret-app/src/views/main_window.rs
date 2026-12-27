@@ -8,13 +8,16 @@ mod board_pane;
 mod note_header;
 mod note_list;
 mod sidebar;
+mod split;
 mod status_bar;
 mod title;
 mod title_bar;
 
 use floret_core::config::ThemePreference;
 use floret_core::i18n::TextKey;
+use floret_core::markdown::word_count;
 use floret_core::model::{NoteId, ViewMode};
+use floret_core::search::SearchQuery;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, ResizableState, h_resizable, resizable_panel, v_flex};
@@ -26,6 +29,7 @@ use gpui_kit::{
 
 use self::board_pane::BoardPane;
 use self::note_list::NoteList;
+use self::split::{Pane, SplitScroll};
 use self::status_bar::Toast;
 use self::title::TitleField;
 use crate::actions::{
@@ -45,7 +49,7 @@ use crate::views::editor::{NoteEditorEvent, NoteEditorPane};
 use crate::views::history::open_version_history;
 use crate::views::note_links::toggle_link;
 use crate::views::preview::{MarkdownPreviewPane, PreviewEvent};
-use crate::views::{centered_window_options, note_actions, open_in_slot};
+use crate::views::{LONG_TEXT, TYPING_PAUSE, centered_window_options, note_actions, open_in_slot};
 
 /// The smallest window at 100 % UI scale.
 const MIN_SIZE: Size<f32> = Size {
@@ -97,15 +101,26 @@ fn adjacent_index<T: PartialEq>(items: &[T], current: Option<&T>, step: Step) ->
     })
 }
 
+/// How many words the text in the editor has.
+#[derive(Default)]
+struct WordCount {
+    note: Option<NoteId>,
+    count: usize,
+    pending: Option<Task<()>>,
+}
+
 pub struct MainWindow {
     app: Entity<AppState>,
     editor: Entity<NoteEditorPane>,
     preview: Entity<MarkdownPreviewPane>,
+    split: SplitScroll,
     search: Entity<InputState>,
     /// The state's search query when `search` last matched it.
     search_synced: String,
     title: TitleField,
-    word_count: usize,
+    /// Nobody sees the preview, which does not have the text of the editor for that.
+    is_preview_behind: bool,
+    words: WordCount,
     note_list: NoteList,
     toast: Option<Toast>,
     toast_task: Option<Task<()>>,
@@ -155,8 +170,12 @@ impl MainWindow {
         let subscriptions = vec![
             cx.observe_in(&app, window, |this, _, window, cx| {
                 this.sync_search_input(window, cx);
+                this.sync_marks(cx);
                 this.check_board(window, cx);
                 this.show_wanted_note(window, cx);
+                if this.is_preview_behind {
+                    this.sync_preview(cx);
+                }
                 cx.notify();
             }),
             // Keep MAIN_CONTEXT bindings reachable: when the focused element
@@ -197,6 +216,7 @@ impl MainWindow {
             cx.subscribe(&editor, |this, _, event, cx| {
                 if *event == NoteEditorEvent::TextChanged {
                     this.sync_text(cx);
+                    this.split.follow_cursor();
                 }
                 cx.notify();
             }),
@@ -237,10 +257,12 @@ impl MainWindow {
             app,
             editor,
             preview,
+            split: SplitScroll::new(),
             search,
             search_synced: search_query,
             title: TitleField::new(title_input),
-            word_count: 0,
+            is_preview_behind: false,
+            words: WordCount::default(),
             note_list: NoteList::new(),
             toast: None,
             toast_task: None,
@@ -254,6 +276,7 @@ impl MainWindow {
         };
         this.sync_title(window, cx);
         this.sync_text(cx);
+        this.sync_marks(cx);
         if this.app.read(cx).shows_board() {
             this.show_board(window, cx);
         }
@@ -286,6 +309,14 @@ impl MainWindow {
                 self.commit_title(cx);
                 self.sync_title(window, cx);
                 self.sync_text(cx);
+                self.split.start_over();
+                // Whoever is searching wants to see why the note was found.
+                if self
+                    .editor
+                    .update(cx, |editor, cx| editor.go_to_first_mark(cx))
+                {
+                    self.split.follow_cursor();
+                }
             }
             AppEvent::NotesChanged => {
                 self.sync_title(window, cx);
@@ -321,12 +352,49 @@ impl MainWindow {
 
     /// Pushes the editor text to the preview and refreshes the word count.
     fn sync_text(&mut self, cx: &mut Context<Self>) {
+        self.sync_preview(cx);
         let editor = self.editor.read(cx);
-        let note_id = editor.note_id();
-        let text = editor.text(cx);
-        self.word_count = floret_core::markdown::word_count(&text);
+        let (note, text) = (editor.note_id(), editor.text(cx));
+        if self.words.note != note || text.len() <= LONG_TEXT {
+            self.words = WordCount {
+                note,
+                count: word_count(&text),
+                pending: None,
+            };
+            return;
+        }
+        self.words.pending = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPING_PAUSE).await;
+            let count = cx.background_spawn(async move { word_count(&text) }).await;
+            this.update(cx, |this, cx| {
+                this.words.count = count;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn sync_preview(&mut self, cx: &mut Context<Self>) {
+        self.is_preview_behind = self.app.read(cx).view_mode() == ViewMode::Edit;
+        if self.is_preview_behind {
+            return;
+        }
+        let editor = self.editor.read(cx);
+        let (note_id, text) = (editor.note_id(), editor.text(cx));
         self.preview
             .update(cx, |preview, cx| preview.set_source(note_id, &text, cx));
+    }
+
+    /// Marks in the editor what the notes are searched for. The preview does it by itself.
+    fn sync_marks(&self, cx: &mut Context<Self>) {
+        let words = SearchQuery::parse(self.app.read(cx).search_query()).terms();
+        self.editor
+            .update(cx, |editor, cx| editor.mark_words(words, cx));
+    }
+
+    #[cfg(test)]
+    pub fn preview(&self) -> &Entity<MarkdownPreviewPane> {
+        &self.preview
     }
 
     fn active_id(&self, cx: &App) -> Option<NoteId> {
@@ -411,10 +479,30 @@ impl MainWindow {
         }
     }
 
+    /// Finds something in the note that somebody is reading, and if they are doing that
+    /// already, in all notes. The editor has the same key for the same.
     fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_reading(window, cx) && !self.preview.read(cx).is_finding(window, cx) {
+            self.preview
+                .update(cx, |preview, cx| preview.open_find(window, cx));
+            return;
+        }
         self.sidebar_visible = true;
         self.search.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
+    }
+
+    /// Whether it is the preview that the user is looking at.
+    fn is_reading(&self, window: &Window, cx: &App) -> bool {
+        let state = self.app.read(cx);
+        if self.board.is_some() || state.active_note_id().is_none() {
+            return false;
+        }
+        match state.view_mode() {
+            ViewMode::Edit => false,
+            ViewMode::Split => self.preview.read(cx).contains_focus(window, cx),
+            ViewMode::Preview => !self.search.focus_handle(cx).is_focused(window),
+        }
     }
 
     fn on_close(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
@@ -694,24 +782,25 @@ impl MainWindow {
                 .into_any_element();
         };
         let mode = state.view_mode();
+        if mode == ViewMode::Split {
+            self.sync_panes(window, cx);
+        }
+        let editor = self.editor.clone().into_any_element();
+        let editor = self.render_pane(Pane::Editor, editor, cx);
+        let preview = self.preview.clone().into_any_element();
+        let preview = self.render_pane(Pane::Preview, preview, cx);
         let content = match mode {
-            ViewMode::Edit => div()
-                .size_full()
-                .child(self.editor.clone())
-                .into_any_element(),
-            ViewMode::Preview => div()
-                .size_full()
-                .child(self.preview.clone())
-                .into_any_element(),
+            ViewMode::Edit => editor,
+            ViewMode::Preview => preview,
             ViewMode::Split => h_resizable("editor-split")
-                .child(resizable_panel().child(self.editor.clone()))
+                .child(resizable_panel().child(editor))
                 .child(
                     resizable_panel().child(
                         div()
                             .size_full()
                             .border_l_1()
                             .border_color(cx.theme().border)
-                            .child(self.preview.clone()),
+                            .child(preview),
                     ),
                 )
                 .into_any_element(),
@@ -935,6 +1024,54 @@ mod tests {
         let versions = open_history(cx);
         assert!(versions[0].contains("typed"), "{versions:?}");
         assert_eq!(versions[1..], ["third", "second", "first"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_note_that_was_searched_for_opens_at_the_match(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["hay\n\nhay needle", "a needle"], cx);
+        let window = app.open_main(cx);
+        let editor = focus_editor(window, cx);
+        app.state
+            .update(cx, |state, cx| state.set_search_query("needle", cx));
+        cx.run_until_parked();
+        let cursor = |cx: &TestAppContext| {
+            editor.read_with(cx, |editor, cx| editor.state().read(cx).selected_range())
+        };
+        assert_eq!(cursor(cx), 0..0, "it stays while one is typing");
+        cx.dispatch_action(window, SelectNextNote);
+        cx.run_until_parked();
+        assert_eq!(app.active(cx), app.notes[0]);
+        assert_eq!(cursor(cx), 9..9);
+    }
+
+    #[gpui_kit::test]
+    fn a_hidden_preview_and_the_count_of_a_long_text_catch_up(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["short", &"word ".repeat(LONG_TEXT / 4)], cx);
+        let window = app.open_main(cx);
+        let main = view::<MainWindow>(window, cx);
+        let count = |cx: &TestAppContext| main.read_with(cx, |main, _| main.words.count);
+        let shown = |cx: &TestAppContext| {
+            main.read_with(cx, |main, cx| main.preview.read(cx).source().to_owned())
+        };
+        assert_eq!(count(cx), LONG_TEXT / 4);
+        cx.dispatch_action(window, SetEditMode);
+        focus_editor(window, cx);
+        cx.simulate_input(window, "more ");
+        cx.run_until_parked();
+        assert_eq!(count(cx), LONG_TEXT / 4, "somebody is typing");
+        app.wait(TYPING_PAUSE, cx);
+        assert_eq!(count(cx), LONG_TEXT / 4 + 1);
+        assert!(!shown(cx).starts_with("more"));
+
+        cx.dispatch_action(window, SelectNextNote);
+        cx.run_until_parked();
+        assert_eq!(count(cx), 1);
+        focus_editor(window, cx);
+        cx.simulate_input(window, "not so ");
+        cx.dispatch_action(window, SetPreviewMode);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), "not so short");
+        assert_eq!(count(cx), 3);
     }
 
     #[test]

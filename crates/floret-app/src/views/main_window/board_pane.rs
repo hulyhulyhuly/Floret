@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use super::MainWindow;
-use crate::actions::{CloseNoteBesideBoard, NewNote, ShortcutId, ShowBoard};
+use crate::actions::{CloseNoteBesideBoard, ShortcutId, ShowBoard};
 use crate::assets::Lucide;
 use crate::text::{AppText, tr_app, tr_app_fmt};
 use crate::theme::ui_rems;
@@ -285,7 +285,7 @@ mod tests {
     use gpui_kit::{Modifiers, TestAppContext, size};
 
     use super::*;
-    use crate::actions::SetEditMode;
+    use crate::actions::{NewNote, SetEditMode};
     use crate::test_app::{bounds, click, close, resize, view};
     use crate::views::board::testing::Shown;
 

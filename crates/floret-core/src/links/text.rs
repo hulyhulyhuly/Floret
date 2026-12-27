@@ -5,17 +5,19 @@
 //! `\[[Title]]`.
 
 use std::borrow::Cow;
-use std::fmt::Write as _;
 use std::ops::Range;
 
 use markdown::mdast::Node;
 
 use crate::markdown::{is_in_code, parse, text_source};
 use crate::model::NoteId;
+use crate::search::tag_ranges;
 use crate::url::{percent_decode, percent_encode};
 
 const NOTE_URL: &str = "floret://note/";
 const TITLE_URL: &str = "floret://title/";
+/// Only in what is shown of a note, never in its text.
+const TAG_URL: &str = "floret://tag/";
 
 /// The note that a link in a text means.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -29,15 +31,10 @@ pub enum LinkTarget {
 impl LinkTarget {
     /// What a URL means, if it leads to a note at all.
     pub fn from_url(url: &str) -> Option<Self> {
-        let after = |prefix: &str| {
-            let head = url.get(..prefix.len())?;
-            head.eq_ignore_ascii_case(prefix)
-                .then(|| percent_decode(&url[prefix.len()..]))?
-        };
-        if let Some(id) = after(NOTE_URL) {
+        if let Some(id) = decoded_after(NOTE_URL, url) {
             return Some(Self::Id(id));
         }
-        after(TITLE_URL).map(Self::Title)
+        decoded_after(TITLE_URL, url).map(Self::Title)
     }
 
     pub fn to_url(&self) -> String {
@@ -46,6 +43,17 @@ impl LinkTarget {
             Self::Title(title) => format!("{TITLE_URL}{}", percent_encode(title, "")),
         }
     }
+}
+
+fn decoded_after(prefix: &str, url: &str) -> Option<String> {
+    let head = url.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| percent_decode(&url[prefix.len()..]))?
+}
+
+/// The tag that a URL leads to, if it is one of [`plain_links`].
+pub fn tag_in_url(url: &str) -> Option<String> {
+    decoded_after(TAG_URL, url)
 }
 
 /// A Markdown link to the note `id`, to be pasted into another one.
@@ -139,12 +147,26 @@ pub(super) fn targets(body: &str) -> Vec<LinkTarget> {
     found
 }
 
-/// `body` with ordinary Markdown links in place of `[[…]]`, for something that only
-/// knows those. Where `is_link` says that no note is meant, the brackets stay, as they
-/// do in `[[1, 2], [3, 4]]`.
+/// The titles that stand in double brackets in `body`. That may include some in code,
+/// which are no links.
+pub fn titles_in(body: &str) -> Vec<String> {
+    if !has_wiki_link(body) {
+        return Vec::new();
+    }
+    scan(body).into_iter().map(|link| link.title).collect()
+}
+
+/// What to write in `body`, which `root` was parsed from, to have ordinary Markdown links
+/// in place of `[[…]]` and `#tag`, for something that only knows those. Where `is_link`
+/// says that no note is meant, the brackets stay, as they do in `[[1, 2], [3, 4]]`.
 ///
-/// [`LinkTarget::from_url`] reads the URLs in them.
-pub fn with_plain_links(body: &str, is_link: impl Fn(&LinkTarget) -> bool) -> Cow<'_, str> {
+/// [`LinkTarget::from_url`] and [`tag_in_url`] read the URLs in them. The places are
+/// sorted, and do not overlap.
+pub fn plain_links(
+    root: &Node,
+    body: &str,
+    is_link: impl Fn(&LinkTarget) -> bool,
+) -> Vec<(Range<usize>, String)> {
     fn walk(node: &Node, body: &str, found: &mut Vec<WikiLink>) {
         if matches!(node, Node::Link(_) | Node::Definition(_)) {
             return;
@@ -155,31 +177,35 @@ pub fn with_plain_links(body: &str, is_link: impl Fn(&LinkTarget) -> bool) -> Co
         }
     }
 
-    if !has_wiki_link(body) {
-        return body.into();
+    let mut titles = Vec::new();
+    if has_wiki_link(body) {
+        walk(root, body, &mut titles);
     }
-    let Some(root) = parse(body) else {
-        return body.into();
-    };
-    let mut links = Vec::new();
-    walk(&root, body, &mut links);
-
-    let mut out = String::with_capacity(body.len() + links.len() * 32);
-    let mut copied = 0;
-    for link in links {
-        let text = link.text.unwrap_or_else(|| link.title.clone());
-        let target = LinkTarget::Title(link.title);
-        if is_link(&target) {
-            out.push_str(&body[copied..link.range.start]);
-            let _ = write!(out, "[{}]({})", escaped(&text), target.to_url());
-            copied = link.range.end;
+    let mut links: Vec<_> = titles
+        .into_iter()
+        .filter_map(|link| {
+            let text = link.text.unwrap_or_else(|| link.title.clone());
+            let target = LinkTarget::Title(link.title);
+            let markdown = format!("[{}]({})", escaped(&text), target.to_url());
+            is_link(&target).then_some((link.range, markdown))
+        })
+        .collect();
+    links.extend(tag_ranges(root, body).into_iter().map(|(range, tag)| {
+        let text = escaped(&body[range.clone()]);
+        let url = percent_encode(&tag, "");
+        (range, format!("[{text}]({TAG_URL}{url})"))
+    }));
+    links.sort_by_key(|(range, _)| range.start);
+    // A title can have a tag in it.
+    let mut end = 0;
+    links.retain(|(range, _)| {
+        let is_free = range.start >= end;
+        if is_free {
+            end = range.end;
         }
-    }
-    if copied == 0 {
-        return body.into();
-    }
-    out.push_str(&body[copied..]);
-    out.into()
+        is_free
+    });
+    links
 }
 
 /// `text`, which a Markdown parser has read already, without the brackets of wiki
@@ -297,7 +323,6 @@ fn escaped(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
 
     use super::*;
 
@@ -311,8 +336,17 @@ mod tests {
             .collect()
     }
 
+    fn with_plain_links(body: &str, is_link: impl Fn(&LinkTarget) -> bool) -> String {
+        let root = parse(body).expect("Markdown");
+        let mut out = body.to_owned();
+        for (range, link) in plain_links(&root, body, is_link).into_iter().rev() {
+            out.replace_range(range, &link);
+        }
+        out
+    }
+
     fn shown(body: &str) -> String {
-        with_plain_links(body, |_| true).into_owned()
+        with_plain_links(body, |_| true)
     }
 
     /// What a reader sees of `body`, and where its links lead.
@@ -330,6 +364,20 @@ mod tests {
         let (mut text, mut urls) = (String::new(), Vec::new());
         walk(&parse(body).expect("Markdown"), &mut text, &mut urls);
         (text, urls)
+    }
+
+    #[test]
+    fn a_tag_becomes_a_link_to_the_notes_with_it() {
+        let (text, urls) = read(&shown("see #專案B/x, [[a #b]] and `#no`"));
+        assert_eq!(text, "see #專案B/x, a #b and ");
+        assert_eq!(urls.len(), 2);
+        assert_eq!(tag_in_url(&urls[0]).as_deref(), Some("專案B/x"));
+        assert_eq!(tag_in_url(&urls[1]), None);
+        assert_eq!(
+            titles_in("[[a]] `[[b]]` [[c|text]]"),
+            ["a", "b", "c"],
+            "more than there are links"
+        );
     }
 
     #[test]
@@ -486,7 +534,7 @@ mod tests {
             "a[[0]] is [Plan](floret://title/Plan), and \
              [so](floret://title/Plan) is [[this]]."
         );
-        assert_matches!(with_plain_links(body, |_| false), Cow::Borrowed(same) if same == body);
+        assert_eq!(with_plain_links(body, |_| false), body);
     }
 
     #[test]
