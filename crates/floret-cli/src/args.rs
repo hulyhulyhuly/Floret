@@ -10,6 +10,7 @@ use floret_platform::ai_clients::AiClient;
 
 const ID_HELP: &str = "Note id: the full UUID or a unique prefix of at least 4 hex digits";
 const TARGET_HELP: &str = "Id of the note the link leads to, given like <ID>";
+const BOARD_HELP: &str = "The board: its name, or its id or the beginning of that";
 const IF_UNMODIFIED_HELP: &str = "Fail with exit code 4, changing nothing, if the note's content \
      was edited after this RFC 3339 time (its `updated_at` from an earlier read)";
 
@@ -89,6 +90,12 @@ pub enum Command {
     /// [words](floret://note/ID). Only an edit of the text changes the latter.
     #[command(subcommand)]
     Link(LinkCommand),
+    /// List boards, and take them to other programs and back
+    ///
+    /// A board has cards of notes on a plane, with lines for the links between
+    /// them. The notes are not a part of it.
+    #[command(subcommand)]
+    Board(BoardCommand),
     /// Run the Model Context Protocol (MCP) stdio server for AI agents
     ///
     /// Stdout carries only protocol messages. Logs go to stderr; RUST_LOG
@@ -457,6 +464,31 @@ pub enum LinkCommand {
         id: String,
         #[arg(help = TARGET_HELP)]
         target: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BoardCommand {
+    /// List the boards, the one that was shown last first
+    List,
+    /// Write a board as a JSON Canvas file, for Obsidian and others
+    ///
+    /// Makes a new folder in FOLDER, named like the board, with that file and
+    /// the Markdown files and images of its notes.
+    Export {
+        #[arg(help = BOARD_HELP)]
+        board: String,
+        folder: PathBuf,
+    },
+    /// Make a board of a JSON Canvas file
+    ///
+    /// The texts and the Markdown files in it become notes, unless they are
+    /// there already, and the lines become links.
+    Import {
+        file: PathBuf,
+        /// Category for the new notes
+        #[arg(long, value_name = "NAME")]
+        category: Option<String>,
     },
 }
 

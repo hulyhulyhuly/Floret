@@ -192,7 +192,16 @@ pub fn quit(cx: &mut App) {
 /// "New note" from anywhere: create it, select it and show the main window.
 pub fn new_note_in_main_window(cx: &mut App) {
     let state = FloretAppGlobal::state(cx);
-    state.update(cx, |state, cx| state.create_and_select_note(cx));
+    let note = state.update(cx, |state, cx| state.create_and_select_note(cx));
+    show_main_window_with(note, cx);
+}
+
+/// Shows the main window, and in it the active note, which is `note`.
+fn show_main_window_with(note: Option<NoteId>, cx: &mut App) {
+    if note.is_some() {
+        let state = FloretAppGlobal::state(cx);
+        state.update(cx, |state, cx| state.want_active_note(cx));
+    }
     views::main_window::open_or_focus_main_window(cx);
 }
 
@@ -360,15 +369,15 @@ pub fn show_in_main_window(id: NoteId, cx: &mut App) {
         }
         state.set_active_note(Some(id), cx);
     });
-    views::main_window::open_or_focus_main_window(cx);
+    show_main_window_with(Some(id), cx);
 }
 
 /// Imports a Markdown file passed on the command line or forwarded by a
 /// second launch, selects it and shows the main window.
 pub fn open_file(path: &std::path::Path, cx: &mut App) {
     let state = FloretAppGlobal::state(cx);
-    state.update(cx, |state, cx| state.import_markdown_file(path, cx));
-    views::main_window::open_or_focus_main_window(cx);
+    let note = state.update(cx, |state, cx| state.import_markdown_file(path, cx));
+    show_main_window_with(note, cx);
 }
 
 /// Reopens the tiles that were open when the app last quit, without taking

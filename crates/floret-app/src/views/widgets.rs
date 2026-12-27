@@ -296,4 +296,17 @@ mod tests {
         assert_eq!(export_file_name("  ..  "), "note.md");
         assert_eq!(export_file_name("日記"), "日記.md");
     }
+
+    #[test]
+    fn row_excerpt_drops_a_repeated_title_at_a_word_boundary() {
+        assert_eq!(
+            row_excerpt("Welcome to Floret Floret keeps notes", "Welcome to Floret"),
+            "Floret keeps notes"
+        );
+        assert_eq!(row_excerpt("Groceries", "Groceries"), "");
+        // Not a word boundary: "Plan" must not eat the start of "Planning".
+        assert_eq!(row_excerpt("Planning ahead", "Plan"), "Planning ahead");
+        assert_eq!(row_excerpt("Body text", "Other title"), "Body text");
+        assert_eq!(row_excerpt("Body text", ""), "Body text");
+    }
 }

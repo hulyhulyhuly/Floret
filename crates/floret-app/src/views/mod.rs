@@ -5,6 +5,7 @@
 //! [`open_in_slot`]).
 
 pub mod about;
+mod board;
 pub(crate) mod color_editor;
 pub(crate) mod color_orb;
 pub(crate) mod color_palette;

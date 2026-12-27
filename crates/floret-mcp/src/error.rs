@@ -152,6 +152,7 @@ impl From<CoreError> for ServiceError {
         }
         let kind = match &error {
             CoreError::NoteNotFound(_)
+            | CoreError::BoardNotFound(_)
             | CoreError::VersionNotFound { .. }
             | CoreError::CategoryNotFound(_) => ErrorKind::NotFound,
             CoreError::InvalidCategory(_)
@@ -162,7 +163,8 @@ impl From<CoreError> for ServiceError {
             | CoreError::UnsupportedImportFile(_)
             | CoreError::TooLarge { .. }
             | CoreError::InvalidLink(_)
-            | CoreError::InvalidGroup(_) => ErrorKind::InvalidInput,
+            | CoreError::InvalidGroup(_)
+            | CoreError::InvalidBoard(_) => ErrorKind::InvalidInput,
             CoreError::DataDirBusy | CoreError::DataDirLocked(_) => ErrorKind::Busy,
             // `DataDirMoved` returned above.
             CoreError::DataDirMoved { .. }

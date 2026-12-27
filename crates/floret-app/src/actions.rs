@@ -16,6 +16,8 @@
 //!   on the same element while the tile is *not* edited in place, so plain
 //!   keys such as `e` only act when no text field has focus;
 //! - [`QUICK_NOTE_CONTEXT`]: a quick-note window's root;
+//! - [`BOARD_CONTEXT`]: the board in the main window. No text field is in there, so plain
+//!   keys act on what is selected;
 //! - [`EDITOR_CONTEXT`]: a [`crate::views::editor::NoteEditorPane`] wherever
 //!   it is hosted (main window, tiles, quick notes).
 //!
@@ -29,6 +31,7 @@
 
 use std::rc::Rc;
 
+use floret_core::boards::CardSide;
 use floret_core::i18n::TextKey;
 use floret_core::markdown::FormatAction;
 use floret_core::model::NoteColor;
@@ -120,8 +123,40 @@ gpui_kit::actions!(
         MoveTileForward,
         /// Close the window and all tiles in it.
         CloseAllTiles,
+        /// Show the notes on a board in the main window.
+        ShowBoard,
+        /// Close the note that is edited next to the board.
+        CloseNoteBesideBoard,
+        /// Choose notes to put on the board.
+        AddNotesToBoard,
+        /// Edit the note of the card that is selected, or name the frame or the link.
+        OpenSelection,
+        /// Take what is selected off the board, or remove the link.
+        RemoveSelection,
+        SelectAll,
+        ClearSelection,
+        SelectNextCard,
+        SelectPreviousCard,
+        /// Put a frame around what is selected.
+        FrameSelection,
+        UndoBoardChange,
+        RedoBoardChange,
+        MagnifyBoard,
+        ShrinkBoard,
+        /// Show the board in its natural size.
+        NaturalBoardSize,
+        /// Bring the whole board into sight.
+        FitBoard,
     ]
 );
+
+/// Move what is selected on the board.
+#[derive(Clone, Copy, Debug, PartialEq, gpui_kit::Action)]
+#[action(namespace = floret, no_json)]
+pub struct MoveSelection {
+    pub towards: CardSide,
+    pub is_far: bool,
+}
 
 /// Apply a Markdown formatting command to the editor's selection.
 #[derive(Clone, Copy, Debug, PartialEq, gpui_kit::Action)]
@@ -143,6 +178,8 @@ pub const TILE_CONTEXT: &str = "FloretTile";
 pub const TILE_VIEW_CONTEXT: &str = "FloretTileView";
 /// Key context of a quick-note window's root element.
 pub const QUICK_NOTE_CONTEXT: &str = "FloretQuickNote";
+/// Key context of the board in the main window.
+pub const BOARD_CONTEXT: &str = "FloretBoard";
 
 /// Where a shortcut applies: a key context, or the whole app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -153,6 +190,7 @@ pub enum Scope {
     TileView,
     QuickNote,
     Editor,
+    Board,
 }
 
 impl Scope {
@@ -164,6 +202,7 @@ impl Scope {
             Self::TileView => Some(TILE_VIEW_CONTEXT),
             Self::QuickNote => Some(QUICK_NOTE_CONTEXT),
             Self::Editor => Some(EDITOR_CONTEXT),
+            Self::Board => Some(BOARD_CONTEXT),
         }
     }
 
@@ -174,6 +213,7 @@ impl Scope {
             Self::Tile | Self::TileView => ShortcutGroup::Tile,
             Self::QuickNote => ShortcutGroup::QuickNote,
             Self::Editor => ShortcutGroup::Editor,
+            Self::Board => ShortcutGroup::Board,
         }
     }
 }
@@ -186,16 +226,18 @@ pub enum ShortcutGroup {
     Tile,
     QuickNote,
     Editor,
+    Board,
 }
 
 impl ShortcutGroup {
     /// Cheat-sheet order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Application,
         Self::MainWindow,
         Self::Tile,
         Self::QuickNote,
         Self::Editor,
+        Self::Board,
     ];
 
     pub fn title(self, cx: &App) -> &'static str {
@@ -205,6 +247,7 @@ impl ShortcutGroup {
             Self::Tile => tr_app(cx, AppText::ShortcutGroupTile),
             Self::QuickNote => tr(cx, TextKey::QuickNote),
             Self::Editor => tr_app(cx, AppText::ShortcutGroupEditor),
+            Self::Board => tr_app(cx, AppText::ShortcutGroupBoard),
         }
     }
 }
@@ -242,6 +285,9 @@ pub struct Shortcut {
     pub listed: bool,
     /// Key `n` triggers item `n` of a series; the cheat sheet shows a range.
     pub series: bool,
+    /// Does nothing unless there are boards; see
+    /// [`AppConfig::board_view`](floret_core::config::AppConfig::board_view).
+    needs_boards: bool,
 }
 
 impl Shortcut {
@@ -258,6 +304,7 @@ impl Shortcut {
             action,
             listed: true,
             series: false,
+            needs_boards: matches!(scope, Scope::Board),
         }
     }
 
@@ -269,6 +316,16 @@ impl Shortcut {
     const fn series(mut self) -> Self {
         self.series = true;
         self
+    }
+
+    const fn for_boards(mut self) -> Self {
+        self.needs_boards = true;
+        self
+    }
+
+    /// Whether the cheat sheet has it.
+    pub fn is_listed(&self, has_boards: bool) -> bool {
+        self.listed && (has_boards || !self.needs_boards)
     }
 
     /// The action bound to `keys[index]`.
@@ -300,6 +357,16 @@ const COLOR_KEYS: &[&str; 10] = &[
 fn set_color(index: usize) -> Box<dyn Action> {
     Box::new(SetNoteColor(NoteColor::PRESETS[index]))
 }
+
+/// The arrow keys, and where they lead.
+const ARROW_KEYS: &[&str; 4] = &["up", "right", "down", "left"];
+const FAR_ARROW_KEYS: &[&str; 4] = &["shift-up", "shift-right", "shift-down", "shift-left"];
+const ARROWS: [CardSide; 4] = [
+    CardSide::Top,
+    CardSide::Right,
+    CardSide::Bottom,
+    CardSide::Left,
+];
 
 /// Declares [`ShortcutId`] and [`SHORTCUTS`] from one list, so every id
 /// indexes its own row.
@@ -354,6 +421,7 @@ shortcut_table! {
     MainEditMode => Shortcut::new(Scope::Main, Core(TextKey::ModeEdit), &["secondary-1"], unit::<SetEditMode>),
     MainSplitMode => Shortcut::new(Scope::Main, Core(TextKey::ModeSplit), &["secondary-2"], unit::<SetSplitMode>),
     MainPreviewMode => Shortcut::new(Scope::Main, Core(TextKey::ModePreview), &["secondary-3"], unit::<SetPreviewMode>),
+    MainBoard => Shortcut::new(Scope::Main, Local(AppText::ShowBoard), &["secondary-4"], unit::<ShowBoard>).for_boards(),
     MainSearch => Shortcut::new(Scope::Main, Local(AppText::SearchNotes), &["secondary-f"], unit::<FocusSearch>),
     MainPreviousNote => Shortcut::new(Scope::Main, Local(AppText::PreviousNote), &["alt-up"], unit::<SelectPreviousNote>),
     MainNextNote => Shortcut::new(Scope::Main, Local(AppText::NextNote), &["alt-down"], unit::<SelectNextNote>),
@@ -368,6 +436,7 @@ shortcut_table! {
     MainExport => Shortcut::new(Scope::Main, Core(TextKey::ExportMarkdown), &["secondary-e"], unit::<ExportMarkdown>),
     MainDelete => Shortcut::new(Scope::Main, Core(TextKey::DeleteNote), &["secondary-shift-backspace"], unit::<DeleteActiveNote>),
     MainClose => Shortcut::new(Scope::Main, Local(AppText::CloseWindow), &["secondary-w"], unit::<CloseWindow>),
+    MainCloseBeside => Shortcut::new(Scope::Main, Local(AppText::CloseBesideBoard), &["escape"], unit::<CloseNoteBesideBoard>).for_boards(),
 
     // Desktop tiles.
     TileEdit => Shortcut::new(Scope::TileView, Local(AppText::EditInPlace), &["enter", "e"], unit::<EditInPlace>),
@@ -416,6 +485,24 @@ shortcut_table! {
     CodeBlock => Shortcut::new(Scope::Editor, Core(TextKey::FormatCodeBlock), &["secondary-shift-k"], |_| Box::new(ApplyFormat(FormatAction::CodeBlock))),
     InsertImage => Shortcut::new(Scope::Editor, Local(AppText::InsertImage), &["secondary-shift-i"], unit::<InsertImage>),
     PasteImage => Shortcut::new(Scope::Editor, Local(AppText::PasteImage), &["secondary-shift-v"], unit::<PasteImage>),
+
+    // The board.
+    BoardOpen => Shortcut::new(Scope::Board, Local(AppText::EditCard), &["enter"], unit::<OpenSelection>),
+    BoardAdd => Shortcut::new(Scope::Board, Local(AppText::AddNotesToBoard), &["a"], unit::<AddNotesToBoard>),
+    BoardNext => Shortcut::new(Scope::Board, Local(AppText::NextCard), &["tab"], unit::<SelectNextCard>),
+    BoardPrevious => Shortcut::new(Scope::Board, Local(AppText::PreviousCard), &["shift-tab"], unit::<SelectPreviousCard>),
+    BoardMove => Shortcut::new(Scope::Board, Local(AppText::MoveCards), ARROW_KEYS, |index| Box::new(MoveSelection { towards: ARROWS[index], is_far: false })),
+    BoardMoveFar => Shortcut::new(Scope::Board, Local(AppText::MoveCardsFar), FAR_ARROW_KEYS, |index| Box::new(MoveSelection { towards: ARROWS[index], is_far: true })),
+    BoardFrame => Shortcut::new(Scope::Board, Local(AppText::FrameSelection), &["f"], unit::<FrameSelection>),
+    BoardRemove => Shortcut::new(Scope::Board, Local(AppText::RemoveFromBoard), &["delete", "backspace"], unit::<RemoveSelection>),
+    BoardSelectAll => Shortcut::new(Scope::Board, Local(AppText::SelectAllCards), &["secondary-a"], unit::<SelectAll>),
+    BoardClear => Shortcut::new(Scope::Board, Local(AppText::ClearSelection), &["escape"], unit::<ClearSelection>),
+    BoardUndo => Shortcut::new(Scope::Board, Local(AppText::UndoBoard), &["secondary-z"], unit::<UndoBoardChange>),
+    BoardRedo => Shortcut::new(Scope::Board, Local(AppText::RedoBoard), &["secondary-shift-z", "secondary-y"], unit::<RedoBoardChange>),
+    BoardMagnify => Shortcut::new(Scope::Board, Local(AppText::BoardZoomIn), &["+", "="], unit::<MagnifyBoard>),
+    BoardShrink => Shortcut::new(Scope::Board, Local(AppText::BoardZoomOut), &["-"], unit::<ShrinkBoard>),
+    BoardNaturalSize => Shortcut::new(Scope::Board, Local(AppText::BoardNaturalSize), &["0"], unit::<NaturalBoardSize>),
+    BoardFit => Shortcut::new(Scope::Board, Local(AppText::ZoomToFit), &["1"], unit::<FitBoard>),
 }
 
 impl ShortcutId {
@@ -724,8 +811,8 @@ mod tests {
         for os in DESKTOP_OSES {
             let input = input_chords(os);
             for (scope, chord, _, keys) in bindings(os) {
-                // A tile in view mode has no text field to break.
-                let exempt = scope == Scope::TileView
+                // Neither a tile in view mode nor a board has a text field to break.
+                let exempt = matches!(scope, Scope::TileView | Scope::Board)
                     || (scope != Scope::App && PROPAGATED_BY_INPUT.contains(&keys))
                     // Find-in-note while typing, the sidebar search otherwise.
                     || (scope == Scope::Main && keys == "secondary-f");
@@ -763,13 +850,17 @@ mod tests {
         assert_eq!(ShortcutId::TileClose.shortcut().scope, Scope::Tile);
         assert_eq!(ShortcutId::Bold.shortcut().scope, Scope::Editor);
         for group in ShortcutGroup::ALL {
-            assert!(
-                SHORTCUTS
-                    .iter()
-                    .any(|s| s.listed && s.scope.group() == group),
-                "{group:?}"
-            );
+            let mut rows = SHORTCUTS.iter().filter(|s| s.scope.group() == group);
+            assert!(rows.any(|s| s.is_listed(true)), "{group:?}");
         }
+    }
+
+    #[test]
+    fn keys_for_boards_are_not_listed_without_them() {
+        let is_listed = |id: ShortcutId| id.shortcut().is_listed(false);
+        assert!(!is_listed(ShortcutId::BoardUndo) && !is_listed(ShortcutId::MainBoard));
+        assert!(is_listed(ShortcutId::MainSearch) && !is_listed(ShortcutId::MainSave));
+        assert!(ShortcutId::BoardUndo.shortcut().is_listed(true));
     }
 
     #[test]

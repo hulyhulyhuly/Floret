@@ -8,6 +8,7 @@
 use std::io::{self, Write};
 
 use chrono::{DateTime, Utc};
+use floret_core::boards::Board;
 use floret_core::groups::{GroupLayout, TileGroup};
 use floret_core::links::{LinkDirection, LinkOrigin, LinkedNote};
 use floret_core::markdown::TaskItem;
@@ -243,6 +244,31 @@ impl GroupView {
     }
 }
 
+/// A board, as listed by `board list`.
+#[derive(Debug, Serialize)]
+pub struct BoardView {
+    pub id: String,
+    pub name: String,
+    /// How many notes are on it.
+    pub cards: usize,
+    pub frames: usize,
+    pub shown_at: String,
+}
+
+impl BoardView {
+    /// `exists` tells which notes there are. A board can have cards of others.
+    pub fn new(board: &Board, exists: impl Fn(NoteId) -> bool) -> Self {
+        let cards = board.cards().iter();
+        Self {
+            id: board.id.to_string(),
+            name: board.name().to_owned(),
+            cards: cards.filter(|card| exists(card.note)).count(),
+            frames: board.frames().len(),
+            shown_at: rfc3339(board.shown_at),
+        }
+    }
+}
+
 // ----- Plain-text views ------------------------------------------------
 
 /// One line per note, in columns.
@@ -406,6 +432,12 @@ pub fn link_line(
         target.display_title(),
         notified_suffix(gui_notified)
     )
+}
+
+/// `<id>  <count> cards  <name>`.
+pub fn board_line(board: &BoardView) -> String {
+    let cards = if board.cards == 1 { "card" } else { "cards" };
+    format!("{}  {} {cards}  {}\n", board.id, board.cards, board.name)
 }
 
 /// `<layout> (<layer>)`, and then a line for each note, with a mark at the one in front.

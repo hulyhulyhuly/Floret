@@ -378,52 +378,47 @@ fn category_items(
 /// Asks for a name and files the note under that category, creating it if
 /// there is none by that name.
 fn prompt_category_for_note(id: NoteId, window: &mut Window, cx: &mut App) {
-    prompt_category_name(
-        TextKey::NewCategory,
-        TextKey::Create,
-        String::new(),
-        window,
-        cx,
-        move |name, cx| {
-            let state = FloretAppGlobal::state(cx);
-            state.update(cx, |state, cx| {
-                // With the note deleted elsewhere, there is nothing left to file.
-                state.set_note_category(id, name, cx) || state.note(id).is_none()
-            })
-        },
-    );
+    prompt_for_text(new_category_prompt(cx), window, cx, move |name, cx| {
+        let state = FloretAppGlobal::state(cx);
+        state.update(cx, |state, cx| {
+            // With the note deleted elsewhere, there is nothing left to file.
+            state.set_note_category(id, name, cx) || state.note(id).is_none()
+        })
+    });
+}
+
+fn new_category_prompt(cx: &App) -> TextPrompt {
+    TextPrompt {
+        title: tr(cx, TextKey::NewCategory),
+        placeholder: tr(cx, TextKey::CategoryNamePlaceholder),
+        ok: tr(cx, TextKey::Create),
+        initial: String::new(),
+        may_be_blank: false,
+    }
 }
 
 /// Asks for a name and creates a category.
 pub fn prompt_new_category(window: &mut Window, cx: &mut App) {
-    prompt_category_name(
-        TextKey::NewCategory,
-        TextKey::Create,
-        String::new(),
-        window,
-        cx,
-        |name, cx| {
-            let state = FloretAppGlobal::state(cx);
-            state
-                .update(cx, |state, cx| state.create_category(name, cx))
-                .is_some()
-        },
-    );
+    prompt_for_text(new_category_prompt(cx), window, cx, |name, cx| {
+        let state = FloretAppGlobal::state(cx);
+        state
+            .update(cx, |state, cx| state.create_category(name, cx))
+            .is_some()
+    });
 }
 
 /// Asks for a new name and renames `old`.
 pub fn prompt_rename_category(old: String, window: &mut Window, cx: &mut App) {
-    prompt_category_name(
-        TextKey::RenameCategory,
-        TextKey::Rename,
-        old.clone(),
-        window,
-        cx,
-        move |new, cx| {
-            let state = FloretAppGlobal::state(cx);
-            state.update(cx, |state, cx| state.rename_category(&old, new, cx))
-        },
-    );
+    let prompt = TextPrompt {
+        title: tr(cx, TextKey::RenameCategory),
+        ok: tr(cx, TextKey::Rename),
+        initial: old.clone(),
+        ..new_category_prompt(cx)
+    };
+    prompt_for_text(prompt, window, cx, move |new, cx| {
+        let state = FloretAppGlobal::state(cx);
+        state.update(cx, |state, cx| state.rename_category(&old, new, cx))
+    });
 }
 
 /// Asks for confirmation, then deletes the category (its notes become
@@ -441,37 +436,50 @@ pub fn confirm_delete_category(name: String, window: &mut Window, cx: &mut App) 
     });
 }
 
-/// A dialog with one text field. `submit` returns whether to close it.
+/// What a dialog with one text field says.
+pub(crate) struct TextPrompt {
+    pub title: &'static str,
+    pub placeholder: &'static str,
+    /// What the button is called that takes the text.
+    pub ok: &'static str,
+    pub initial: String,
+    /// Whether no text is an answer as well.
+    pub may_be_blank: bool,
+}
+
+/// Asks for a line of text. `submit` returns whether to close the dialog.
 ///
 /// It opens once the current event is handled. By then the menu that led here
 /// has closed and given the focus back, usually to the editor, and that is
 /// where the dialog returns it. Opened at once, the dialog would return it to
 /// the menu, which no longer exists.
-fn prompt_category_name(
-    title: TextKey,
-    ok: TextKey,
-    initial: String,
+pub(crate) fn prompt_for_text(
+    prompt: TextPrompt,
     window: &mut Window,
     cx: &mut App,
     submit: impl Fn(&str, &mut App) -> bool + 'static,
 ) {
     window
         .spawn(cx, async move |cx| {
-            cx.update(|window, cx| open_category_dialog(title, ok, initial, window, cx, submit))
+            cx.update(|window, cx| open_text_dialog(prompt, window, cx, submit))
                 .ok();
         })
         .detach();
 }
 
-fn open_category_dialog(
-    title: TextKey,
-    ok: TextKey,
-    initial: String,
+fn open_text_dialog(
+    prompt: TextPrompt,
     window: &mut Window,
     cx: &mut App,
     submit: impl Fn(&str, &mut App) -> bool + 'static,
 ) {
-    let placeholder = tr(cx, TextKey::CategoryNamePlaceholder);
+    let TextPrompt {
+        title,
+        placeholder,
+        ok,
+        initial,
+        may_be_blank,
+    } = prompt;
     let input = cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder(placeholder)
@@ -484,17 +492,17 @@ fn open_category_dialog(
             let input_for_ok = input.clone();
             let submit = submit.clone();
             alert
-                .title(tr(cx, title))
+                .title(title)
                 .child(Input::new(&input))
                 .confirm()
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text(tr(cx, ok))
+                        .ok_text(ok)
                         .cancel_text(tr(cx, TextKey::Cancel)),
                 )
                 .on_ok(move |_, window, cx| {
-                    let name = input_for_ok.read(cx).value();
-                    if !name.trim().is_empty() && submit(&name, cx) {
+                    let text = input_for_ok.read(cx).value();
+                    if (may_be_blank || !text.trim().is_empty()) && submit(&text, cx) {
                         // Gives the focus back at once. If `true` closed the
                         // dialog, that would wait until it has faded out, and
                         // whatever is typed until then would be lost.

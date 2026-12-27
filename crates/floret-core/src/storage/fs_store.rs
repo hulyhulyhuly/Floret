@@ -19,8 +19,8 @@ use super::{
     CATEGORIES_FILE_NAME, DeleteMode, HISTORY_DIR_NAME, IMAGE_EXTENSIONS, IMAGES_DIR_NAME,
     LOCK_FILE_NAME, MAX_IMAGE_BYTES, MAX_IMPORT_BYTES, META_DIR_NAME, MOVED_MARKER_FILE_NAME,
     NOTES_DIR_NAME, NoteStore, NoteVersion, SEEDED_MARKER_FILE_NAME, TILE_GROUPS_FILE_NAME,
-    history, is_temp_file_name, json_keeping_unknown_fields, read_lock, remove_file,
-    set_aside_corrupt, strip_bom, tile_groups, write_atomic, write_lock,
+    deserialize_leniently, history, is_temp_file_name, json_keeping_unknown_fields, read_lock,
+    remove_file, set_aside_corrupt, strip_bom, tile_groups, write_atomic, write_lock,
 };
 use crate::error::{CoreError, Result};
 use crate::groups::{GroupLayout, LastMember, Side, TileGroups, place_outside};
@@ -71,7 +71,7 @@ struct NoteMeta {
     tile_open: bool,
     shaded: bool,
     title_override: Option<String>,
-    #[serde(deserialize_with = "links::deserialize_leniently")]
+    #[serde(deserialize_with = "deserialize_leniently")]
     links: Vec<NoteLink>,
     created_at: Option<DateTime<Utc>>,
     updated_at: Option<DateTime<Utc>>,
@@ -381,7 +381,7 @@ impl FsNoteStore {
 
     /// Guards a read: the in-process read lock, then the shared
     /// cross-process lock.
-    fn read_guard(&self) -> Result<StoreGuard<RwLockReadGuard<'_, ()>>> {
+    pub(super) fn read_guard(&self) -> Result<StoreGuard<RwLockReadGuard<'_, ()>>> {
         let local = read_lock(&self.lock);
         let dir = self.dir_lock.acquire(LockMode::Shared)?;
         self.ensure_not_moved()?;
@@ -393,7 +393,7 @@ impl FsNoteStore {
 
     /// Guards a mutation: the in-process write lock, then the exclusive
     /// cross-process lock.
-    fn write_guard(&self) -> Result<StoreGuard<RwLockWriteGuard<'_, ()>>> {
+    pub(super) fn write_guard(&self) -> Result<StoreGuard<RwLockWriteGuard<'_, ()>>> {
         let local = write_lock(&self.lock);
         let dir = self.dir_lock.acquire(LockMode::Exclusive)?;
         self.ensure_not_moved()?;
@@ -447,7 +447,7 @@ impl FsNoteStore {
         self.update_note_unlocked(id, change)
     }
 
-    fn update_note_unlocked<E: From<CoreError>>(
+    pub(super) fn update_note_unlocked<E: From<CoreError>>(
         &self,
         id: NoteId,
         change: impl FnOnce(&mut Note) -> std::result::Result<bool, E>,
@@ -773,27 +773,12 @@ impl FsNoteStore {
     /// the file name becomes the title override. Files over
     /// [`MAX_IMPORT_BYTES`] fail with [`CoreError::TooLarge`].
     pub fn import_markdown_file(&self, path: &Path, category: &str) -> Result<Note> {
-        let supported = path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
-            IMPORT_EXTENSIONS
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(ext))
-        });
-        if !supported {
-            return Err(CoreError::UnsupportedImportFile(path.to_owned()));
-        }
         let category = normalize_category(category)?;
-        let bytes = read_bounded(path, "imported file", MAX_IMPORT_BYTES)?;
-        let mut note = Note::new(decode_body(path, bytes)?);
+        let mut note = note_from_file(path)?;
         note.category = category
             .as_ref()
             .map(|name| name.as_str().to_owned())
             .unwrap_or_default();
-        if note.title().is_none() {
-            note.title_override = path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().trim().to_owned())
-                .filter(|stem| !stem.is_empty());
-        }
 
         let _guard = self.write_guard()?;
         self.write_note_unlocked(&note, category.as_ref())?;
@@ -831,6 +816,15 @@ impl FsNoteStore {
         lock_mutex(&self.session_images).insert(file_name.to_lowercase());
         write_atomic(&self.images_dir().join(&file_name), bytes)?;
         Ok(format!("{IMAGES_DIR_NAME}/{file_name}"))
+    }
+
+    /// Stores an image under the name that a note which comes from elsewhere has for it.
+    /// `name` must be safe; see [`is_safe_image_file_name`].
+    pub(super) fn keep_image(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        // As for `save_image_bytes`.
+        let _guard = self.read_guard()?;
+        lock_mutex(&self.session_images).insert(name.to_lowercase());
+        write_atomic(&self.images_dir().join(name), bytes)
     }
 
     /// Resolves a note's image reference (`images/<file>`, optionally with
@@ -1045,7 +1039,11 @@ impl FsNoteStore {
         })
     }
 
-    fn write_note_unlocked(&self, note: &Note, category: Option<&CategoryName>) -> Result<()> {
+    pub(super) fn write_note_unlocked(
+        &self,
+        note: &Note,
+        category: Option<&CategoryName>,
+    ) -> Result<()> {
         // Body first: if the process dies before the sidecar is written the
         // note still loads (with synthesized metadata) instead of leaving an
         // orphaned sidecar and a lost body.
@@ -1234,7 +1232,7 @@ impl FsNoteStore {
                 .map_or(true, |meta| meta.is_some_and(|meta| meta.tile_open))
     }
 
-    fn delete_unlocked(&self, id: NoteId, mode: DeleteMode) -> Result<()> {
+    pub(super) fn delete_unlocked(&self, id: NoteId, mode: DeleteMode) -> Result<()> {
         let note_path = self.note_path(id);
         let meta_path = self.meta_path(id);
         let exists = note_path
@@ -1365,7 +1363,7 @@ impl WriterHold {
 /// Both locks of one store operation. Fields drop in declaration order, so
 /// the cross-process lock is released before the in-process guard: the
 /// reverse of the order they were taken in.
-struct StoreGuard<G> {
+pub(super) struct StoreGuard<G> {
     _dir: DataDirLock,
     _local: G,
 }
@@ -1637,7 +1635,7 @@ fn normalize_image_extension(ext: &str) -> Result<&'static str> {
         .ok_or_else(|| CoreError::InvalidImageExtension(ext.to_owned()))
 }
 
-fn image_extension(file_name: &str) -> Option<&'static str> {
+pub(super) fn image_extension(file_name: &str) -> Option<&'static str> {
     let ext = Path::new(file_name).extension()?.to_str()?;
     normalize_image_extension(ext).ok()
 }
@@ -1659,6 +1657,28 @@ fn check_size(what: &'static str, size: u64, limit: u64) -> Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// The note that a `.md`, `.markdown` or `.txt` file becomes; see
+/// [`FsNoteStore::import_markdown_file`].
+pub(super) fn note_from_file(path: &Path) -> Result<Note> {
+    let supported = path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+        IMPORT_EXTENSIONS
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(ext))
+    });
+    if !supported {
+        return Err(CoreError::UnsupportedImportFile(path.to_owned()));
+    }
+    let bytes = read_bounded(path, "imported file", MAX_IMPORT_BYTES)?;
+    let mut note = Note::new(decode_body(path, bytes)?);
+    if note.title().is_none() {
+        note.title_override = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().trim().to_owned())
+            .filter(|stem| !stem.is_empty());
+    }
+    Ok(note)
 }
 
 /// Reads at most `limit` bytes of `path`, failing with
@@ -1693,7 +1713,7 @@ fn is_plain_file_name(name: &str) -> bool {
 }
 
 /// `CON`, `NUL`, `COM1`, … (with any extension) name devices on Windows.
-fn is_windows_reserved_name(name: &str) -> bool {
+pub(super) fn is_windows_reserved_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end();
     let numbered = |prefix: &str| {
         stem.len() == 4

@@ -480,7 +480,10 @@ mod tests {
             .into_iter()
             .map(printed_within)
             .find(|printed| !printed.is_empty());
-        assert_eq!(printed.as_deref(), Some("before"));
+        // Windows stops the inner program first, and the script can go on until it is its
+        // turn. On a busy computer that has been enough for one more line.
+        let printed = printed.expect("the script got started");
+        assert!(printed.starts_with("before"), "{printed}");
     }
 
     #[test]

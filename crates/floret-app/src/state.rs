@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use floret_core::boards::{Board, BoardId, Camera};
 use floret_core::config::{AppConfig, ZoomStep, ui_scale_percent};
 use floret_core::groups::{GroupId, GroupLayout, Side, TileGroup};
 use floret_core::i18n::{Locale, TextKey};
-use floret_core::links::{FoundNote, LinkDirection, LinkTarget, LinkedNote};
+use floret_core::links::{FoundNote, LinkDirection, LinkTarget, LinkedNote, LinkedPair};
 use floret_core::model::{CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, ViewMode};
 use floret_core::storage::{AppDirs, DeleteMode, FsNoteStore, WriterHold};
 use floret_core::{CoreError, Result};
@@ -25,6 +26,7 @@ use gpui_kit::{
 };
 
 use crate::library::{CategoryFilter, NoteLibrary};
+use crate::open_board::HistoryStep;
 use crate::text::{AppText, format_template};
 
 /// While the user edits a note, how often its text is kept as a version.
@@ -32,8 +34,8 @@ use crate::text::{AppText, format_template};
 /// back weeks rather than minutes.
 const HISTORY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
-/// What happens to a note that the user deletes. Tests must not fill the trash of whoever
-/// runs them.
+/// What happens to a note or a board that the user deletes. Tests must not fill the trash
+/// of whoever runs them.
 const DELETED: DeleteMode = if cfg!(test) {
     DeleteMode::Permanent
 } else {
@@ -459,6 +461,10 @@ pub struct AppState {
     library: NoteLibrary,
     active_note_id: Option<NoteId>,
     view_mode: ViewMode,
+    /// Whether the main window shows the board instead, also when it opens again.
+    shows_board: bool,
+    /// The main window was asked for the active note, and has not shown it yet.
+    is_active_note_wanted: bool,
     search_query: String,
     category_filter: CategoryFilter,
     /// Ids matching the search and category filter, in sidebar order.
@@ -492,6 +498,8 @@ impl AppState {
             library,
             active_note_id,
             view_mode,
+            shows_board: false,
+            is_active_note_wanted: false,
             search_query: String::new(),
             category_filter: CategoryFilter::All,
             visible_note_ids: Vec::new(),
@@ -621,6 +629,11 @@ impl AppState {
         self.visible_note_ids.iter().filter_map(|id| self.note(*id))
     }
 
+    /// The ids of [`Self::visible_notes`], in the same order.
+    pub fn visible_note_ids(&self) -> &[NoteId] {
+        &self.visible_note_ids
+    }
+
     /// Notes a category filter would show, ignoring the search.
     pub fn count_in(&self, filter: &CategoryFilter) -> usize {
         self.library.count(filter)
@@ -635,6 +648,18 @@ impl AppState {
             cx.emit(AppEvent::ActiveNoteChanged(id));
             cx.notify();
         }
+    }
+
+    /// Has the main window show the active note, whatever it shows now. If it is still
+    /// about to open, it does so then.
+    pub fn want_active_note(&mut self, cx: &mut Context<Self>) {
+        self.is_active_note_wanted = true;
+        cx.notify();
+    }
+
+    /// Whether the main window is to show the active note. It is asked only once.
+    pub fn take_wanted_note(&mut self) -> bool {
+        std::mem::take(&mut self.is_active_note_wanted)
     }
 
     pub fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
@@ -1104,6 +1129,156 @@ impl AppState {
         self.apply(result, cx);
     }
 
+    // ----- Boards ----------------------------------------------------------
+
+    /// Whether the main window shows the board, or did so when it was closed.
+    pub fn shows_board(&self) -> bool {
+        self.shows_board
+    }
+
+    pub fn set_shows_board(&mut self, shows_board: bool) {
+        self.shows_board = shows_board;
+    }
+
+    /// The board that the main window shows, if it shows one.
+    pub fn board(&self) -> Option<&Board> {
+        self.library.board()
+    }
+
+    /// The boards there are, the one that was open last first.
+    pub fn boards(&mut self, cx: &mut Context<Self>) -> Vec<Board> {
+        let result = self.library.boards();
+        self.report(result, cx).unwrap_or_default()
+    }
+
+    /// Opens a board; see [`NoteLibrary::open_board`]. Returns whether one is open now.
+    pub fn open_board(&mut self, id: Option<BoardId>, cx: &mut Context<Self>) -> bool {
+        let first_name = self.text(AppText::Board);
+        let result = self.library.open_board(id, first_name);
+        self.report(result, cx);
+        cx.notify();
+        self.board().is_some()
+    }
+
+    pub fn close_board(&mut self, cx: &mut Context<Self>) {
+        self.library.close_board();
+        cx.notify();
+    }
+
+    /// Makes a board and opens it. Returns whether that worked.
+    pub fn create_board(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        let result = self.library.create_board(name);
+        let is_created = self.report(result, cx).is_some();
+        cx.notify();
+        is_created
+    }
+
+    /// Lets `change` edit the open board. Returns what `change` returned, or `None` if
+    /// that could not be stored.
+    pub fn change_board<T>(
+        &mut self,
+        change: impl FnOnce(&mut Board) -> Result<T>,
+        cx: &mut Context<Self>,
+    ) -> Option<T> {
+        let result = self.library.change_board(change);
+        // Also if it failed: what was dragged goes back then.
+        cx.notify();
+        let (result, _) = self.report(result, cx)?;
+        Some(result)
+    }
+
+    /// Takes the last change to the layout of the open board back, or makes it again.
+    pub fn step_board(&mut self, step: HistoryStep, cx: &mut Context<Self>) {
+        let result = self.library.step_board(step);
+        self.report(result, cx);
+        cx.notify();
+    }
+
+    pub fn can_step_board(&self, step: HistoryStep) -> bool {
+        self.library.can_step_board(step)
+    }
+
+    /// Stores what is in sight on the open board, unless that is not possible right now.
+    /// Nothing shows it but the board itself, so nobody is told.
+    pub fn save_camera(&mut self, camera: Camera) {
+        if let Err(error) = self.library.save_camera(camera) {
+            tracing::debug!(%error, "did not save what is in sight on a board");
+        }
+    }
+
+    /// Moves the open board to the trash, and opens another one. Its notes stay.
+    pub fn delete_board(&mut self, cx: &mut Context<Self>) {
+        let result = self.library.delete_board(DELETED);
+        if self.report(result, cx).is_some() {
+            self.open_board(None, cx);
+        }
+    }
+
+    /// Writes the open board and its notes into a new folder in `into`.
+    pub fn export_board(&mut self, into: &Path, cx: &mut Context<Self>) {
+        match self.library.export_board(into) {
+            Ok(path) => {
+                let message = self.text_fmt(AppText::ExportedNote, &[("path", &path.display())]);
+                self.toast(message, false, cx);
+            }
+            Err(error) => self.toast_error(AppText::ExportFailed, &error, cx),
+        }
+    }
+
+    /// Makes a board of a JSON Canvas file and opens it. What becomes a note goes into the
+    /// current category.
+    pub fn import_canvas(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let category = self.category_filter.category_for_new_note().to_owned();
+        let imported = match self.library.import_canvas(path, &category) {
+            Ok(imported) => imported,
+            Err(error) => {
+                self.toast_error(AppText::ImportFailed, &error, cx);
+                return;
+            }
+        };
+        self.notes_changed(cx);
+        let text = if imported.left_out == 0 {
+            AppText::ImportedBoard
+        } else {
+            AppText::ImportedBoardInPart
+        };
+        let message = self.text_fmt(
+            text,
+            &[
+                ("name", &imported.board.name()),
+                ("notes", &imported.new_notes),
+                ("count", &imported.left_out),
+            ],
+        );
+        self.toast(message, false, cx);
+    }
+
+    /// The links between `notes`, every two of them once.
+    pub fn links_between(&self, notes: &[NoteId]) -> Vec<LinkedPair> {
+        self.library.links_between(notes)
+    }
+
+    /// Gives a link a label, or takes it away if that is blank. Returns whether that
+    /// worked.
+    pub fn label_link(&mut self, link: &LinkedPair, label: &str, cx: &mut Context<Self>) -> bool {
+        let mut result = self.library.label_link(link.from, link.to, label);
+        // There can be one for each direction, but only one is shown.
+        let goes_back = self
+            .note(link.to)
+            .is_some_and(|note| note.is_linked_to(link.from));
+        if goes_back {
+            result = result.and_then(|changed| {
+                let back = self.library.label_link(link.to, link.from, label)?;
+                Ok(changed || back)
+            });
+        }
+        let changed = self.report(result, cx);
+        if changed == Some(true) {
+            self.notes_changed(cx);
+        }
+        changed.is_some()
+    }
+
     // ----- Categories ----------------------------------------------------
 
     pub fn create_category(&mut self, name: &str, cx: &mut Context<Self>) -> Option<CategoryName> {
@@ -1489,6 +1664,7 @@ impl AppState {
             .map(|note| note.id)
             .collect();
         let places = self.window_places();
+        let had_board = self.board().is_some();
         let changed = match self.library.reload() {
             Ok(changed) => changed,
             Err(error) => {
@@ -1498,6 +1674,10 @@ impl AppState {
         };
         if !changed {
             return false;
+        }
+        if had_board && self.board().is_none() {
+            // Another program has deleted it.
+            self.open_board(None, cx);
         }
         let changes = TileChanges::between(
             &was_open,
@@ -1577,9 +1757,13 @@ impl AppState {
         // `tile_open` flags belong to the old folder and stay as they are.
         // The new folder's open tiles are restored on `LibraryReplaced`.
         close_windows_after_update(self.windows.take_tiles(), cx);
-        // A migration copies note ids, so the selection usually survives.
+        // A migration copies note ids, so the selection usually survives, and boards too.
         let keep = self.active_note_id.filter(|id| library.note(*id).is_some());
+        let board = self.board().map(|board| board.id);
         self.library = library;
+        if board.is_some() {
+            self.open_board(board, cx);
+        }
         self.category_filter = CategoryFilter::All;
         self.notes_changed(cx);
         let next = keep.or_else(|| self.library.notes().first().map(|note| note.id));
@@ -1669,6 +1853,11 @@ impl AppState {
                     &[("count", &floret_core::groups::MAX_GROUP_MEMBERS)],
                 );
                 self.toast(message, true, cx);
+                None
+            }
+            Err(CoreError::BoardNotFound(id)) => {
+                tracing::info!(%id, "board disappeared on disk; reloading library");
+                self.reload_from_disk(cx);
                 None
             }
             Err(error) => {

@@ -171,6 +171,7 @@ impl From<CoreError> for CliError {
     fn from(error: CoreError) -> Self {
         let kind = match &error {
             CoreError::NoteNotFound(_)
+            | CoreError::BoardNotFound(_)
             | CoreError::VersionNotFound { .. }
             | CoreError::CategoryNotFound(_) => ErrorKind::NotFound,
             CoreError::InvalidCategory(_)
@@ -181,7 +182,8 @@ impl From<CoreError> for CliError {
             | CoreError::UnsupportedImportFile(_)
             | CoreError::TooLarge { .. }
             | CoreError::InvalidLink(_)
-            | CoreError::InvalidGroup(_) => ErrorKind::InvalidInput,
+            | CoreError::InvalidGroup(_)
+            | CoreError::InvalidBoard(_) => ErrorKind::InvalidInput,
             CoreError::DataDirBusy
             | CoreError::DataDirLocked(_)
             | CoreError::DataDirMoved { .. } => ErrorKind::Busy,

@@ -5,13 +5,15 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use floret_core::boards::Board;
 use floret_core::config::AppConfig;
-use floret_core::model::{Note, NoteColor, NoteId, resolve_note_id};
+use floret_core::model::{NOTE_ID_PREFIX_MIN_LEN, Note, NoteColor, NoteId, resolve_note_id};
 use floret_core::storage::{AppDirs, FsNoteStore, MAX_IMPORT_BYTES, read_bounded};
 use floret_platform::single_instance::{
     DEFAULT_NOTIFY_TIMEOUT, InstanceMessage, notify_running_primary,
     notify_running_primary_with_key,
 };
+use serde_json::json;
 
 use crate::args::BodySource;
 use crate::error::{CliError, CliResult, ErrorKind};
@@ -145,6 +147,39 @@ impl Context {
             .collect::<Result<Vec<_>, _>>()?;
         let notes = listing.into_notes_with(&ids)?;
         Ok((ids, notes))
+    }
+
+    /// The board that has the name `query`, or an id that is or begins with that.
+    pub fn resolve_board(&self, query: &str) -> CliResult<Board> {
+        let query = query.trim().to_lowercase();
+        let boards = self.store.boards()?;
+        let has_name = |board: &Board| board.name().to_lowercase() == query;
+        let has_id = |board: &Board| {
+            let id = board.id.to_string();
+            query.len() >= NOTE_ID_PREFIX_MIN_LEN
+                && [id.replace('-', ""), id]
+                    .iter()
+                    .any(|id| id.starts_with(&query))
+        };
+        let (mut found, others): (Vec<_>, Vec<_>) = boards.into_iter().partition(has_name);
+        if found.is_empty() {
+            found = others.into_iter().filter(has_id).collect();
+        }
+        let count = found.len();
+        match found.pop() {
+            Some(board) if count == 1 => Ok(board),
+            Some(last) => {
+                let candidates = found.iter().chain([&last]);
+                let ids: Vec<_> = candidates.map(|board| board.id.to_string()).collect();
+                let message = format!("{query:?} means {count} boards; give the id of one");
+                Err(CliError::new(ErrorKind::Ambiguous, message)
+                    .with_detail("candidates", json!(ids)))
+            }
+            None => Err(CliError::new(
+                ErrorKind::NotFound,
+                format!("no board matches {query:?}"),
+            )),
+        }
     }
 
     /// As [`Self::resolve_note`], for the two ends of a link.

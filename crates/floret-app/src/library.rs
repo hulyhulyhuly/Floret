@@ -5,19 +5,21 @@
 //! type is GPUI-free so its rules are unit-tested without a window system;
 //! [`crate::state::AppState`] wraps it and turns changes into events.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use floret_core::boards::{Board, BoardId, Camera};
 use floret_core::groups::{GroupLayout, Side, TileGroup, TileGroups};
-use floret_core::links::{FoundNote, LinkGraph, LinkTarget, LinkedNote};
+use floret_core::links::{FoundNote, LinkGraph, LinkTarget, LinkedNote, LinkedPair};
 use floret_core::model::{
     CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, display_order,
 };
 use floret_core::search::{SearchQuery, collect_tags};
-use floret_core::storage::{DeleteMode, FsNoteStore, NoteStore as _, TileChange};
+use floret_core::storage::{DeleteMode, FsNoteStore, ImportedBoard, NoteStore as _, TileChange};
 use floret_core::{CoreError, Result};
 
+use crate::open_board::{HistoryStep, OpenBoard};
 use crate::pending::PendingChanges;
 
 /// Sidebar category selection.
@@ -67,6 +69,9 @@ pub struct NoteLibrary {
     /// Which tiles share a window. What is in front there may be newer than on disk; see
     /// [`Self::bring_to_front`].
     groups: TileGroups,
+    /// The board that the main window shows, if it shows one. The others are only read
+    /// when somebody asks for them.
+    open_board: Option<OpenBoard>,
     /// Set while the data folder is copied elsewhere: a write now would land
     /// in the folder being left behind, so every mutation fails with
     /// [`CoreError::DataDirBusy`] instead (editors keep such text unsaved and
@@ -86,6 +91,7 @@ impl NoteLibrary {
             tags: Vec::new(),
             links: LinkGraph::default(),
             groups: TileGroups::default(),
+            open_board: None,
             read_only: false,
             pending: PendingChanges::default(),
         };
@@ -131,7 +137,7 @@ impl NoteLibrary {
             self.refresh_tags();
             self.refresh_links();
         }
-        Ok(changed)
+        Ok(self.reload_board() || changed)
     }
 
     /// Shared handle to the store, e.g. for background work.
@@ -500,6 +506,173 @@ impl NoteLibrary {
         self.modify(id, |note| replace(&mut note.geometry, geometry))
     }
 
+    // ----- Boards ----------------------------------------------------------
+
+    /// The board that is open.
+    pub fn board(&self) -> Option<&Board> {
+        self.open_board.as_ref().map(OpenBoard::board)
+    }
+
+    /// All boards, the one that was open last first.
+    pub fn boards(&self) -> Result<Vec<Board>> {
+        self.store.boards()
+    }
+
+    /// Opens a board: `id`, or else the one that was open last. If there is none at all,
+    /// one with the name `first_name` is made.
+    pub fn open_board(&mut self, id: Option<BoardId>, first_name: &str) -> Result<()> {
+        let mut boards = self.store.boards()?;
+        let place = id.and_then(|id| boards.iter().position(|board| board.id == id));
+        let board = match place.or((!boards.is_empty()).then_some(0)) {
+            Some(place) => self.with_show_date(boards.swap_remove(place)),
+            None => self.new_board(first_name)?,
+        };
+        self.open_board = Some(OpenBoard::new(board));
+        Ok(())
+    }
+
+    pub fn close_board(&mut self) {
+        self.open_board = None;
+    }
+
+    /// Makes a board and opens it.
+    pub fn create_board(&mut self, name: &str) -> Result<()> {
+        let board = self.new_board(name)?;
+        self.open_board = Some(OpenBoard::new(board));
+        Ok(())
+    }
+
+    fn new_board(&self, name: &str) -> Result<Board> {
+        self.ensure_writable()?;
+        let board = Board::new(name)?;
+        self.store.create_board(&board)?;
+        Ok(board)
+    }
+
+    /// Says that a board is shown now, by which it is the first one the next time. It can
+    /// be shown all the same if that cannot be stored.
+    fn with_show_date(&self, mut board: Board) -> Board {
+        board.shown_at = Utc::now();
+        let stored = self.ensure_writable().and_then(|()| {
+            self.store.update_board(board.id, |stored| {
+                stored.shown_at = board.shown_at;
+                Ok::<_, CoreError>(())
+            })
+        });
+        if let Err(error) = stored {
+            tracing::debug!(%error, "did not store when a board was shown");
+        }
+        board
+    }
+
+    /// Lets `change` edit the open board. Returns what `change` returned, and whether that
+    /// has changed anything.
+    pub fn change_board<T>(
+        &mut self,
+        change: impl FnOnce(&mut Board) -> Result<T>,
+    ) -> Result<(T, bool)> {
+        self.ensure_writable()?;
+        let open = self.open_board.as_mut().ok_or(NO_BOARD)?;
+        let (stored, result) = self.store.update_board(open.board().id, change)?;
+        Ok((result, open.accept(stored)))
+    }
+
+    /// Takes the last change to the layout of the open board back, or makes it again.
+    /// `Ok(false)` if there is none.
+    pub fn step_board(&mut self, step: HistoryStep) -> Result<bool> {
+        self.ensure_writable()?;
+        let open = self.open_board.as_mut().ok_or(NO_BOARD)?;
+        let Some(layout) = open.layout_after(step).cloned() else {
+            return Ok(false);
+        };
+        let (stored, ()) = self.store.update_board(open.board().id, |board| {
+            board.restore_layout(layout);
+            Ok::<_, CoreError>(())
+        })?;
+        open.accept_step(step, stored);
+        Ok(true)
+    }
+
+    /// Whether [`Self::step_board`] would do anything.
+    pub fn can_step_board(&self, step: HistoryStep) -> bool {
+        let open = self.open_board.as_ref();
+        open.is_some_and(|open| open.layout_after(step).is_some())
+    }
+
+    /// Stores what is in sight on the open board, for when it is opened again.
+    pub fn save_camera(&mut self, camera: Camera) -> Result<()> {
+        let open = self.open_board.as_mut().ok_or(NO_BOARD)?;
+        open.look_at(camera);
+        let id = open.board().id;
+        self.ensure_writable()?;
+        self.store.update_board(id, |board| {
+            board.camera = Some(camera);
+            Ok::<_, CoreError>(())
+        })?;
+        Ok(())
+    }
+
+    /// Removes the open board, but none of the notes on it.
+    pub fn delete_board(&mut self, mode: DeleteMode) -> Result<()> {
+        self.ensure_writable()?;
+        let id = self.board().ok_or(NO_BOARD)?.id;
+        self.store.delete_board(id, mode)?;
+        self.open_board = None;
+        Ok(())
+    }
+
+    /// Writes the open board for other programs; see [`FsNoteStore::export_board`].
+    pub fn export_board(&self, into: &Path) -> Result<PathBuf> {
+        let id = self.board().ok_or(NO_BOARD)?.id;
+        self.store.export_board(id, into)
+    }
+
+    /// Makes a board of a JSON Canvas file and opens it; see
+    /// [`FsNoteStore::import_canvas`].
+    pub fn import_canvas(&mut self, path: &Path, category: &str) -> Result<ImportedBoard> {
+        self.ensure_writable()?;
+        let imported = self.store.import_canvas(path, category)?;
+        self.open_board = Some(OpenBoard::new(imported.board.clone()));
+        self.reload()?;
+        Ok(imported)
+    }
+
+    /// The links between `notes`, every two of them once.
+    pub fn links_between(&self, notes: &[NoteId]) -> Vec<LinkedPair> {
+        self.links.between(notes)
+    }
+
+    /// Gives the link from `source` to `target` a label, or takes it away if that is
+    /// blank. A link that is only in the text is stored with that.
+    pub fn label_link(&mut self, source: NoteId, target: NoteId, label: &str) -> Result<bool> {
+        self.require(target)?;
+        // Says what is wrong before the store is asked: `modify` cannot.
+        let mut preview = self.require(source)?.clone();
+        preview.link_to(target, Some(label))?;
+        self.modify(source, |note| {
+            note.link_to(target, Some(label)).unwrap_or(false)
+        })
+    }
+
+    /// Follows changes that another program has made to the open board. It closes if it
+    /// is gone.
+    fn reload_board(&mut self) -> bool {
+        let Some(open) = &mut self.open_board else {
+            return false;
+        };
+        match self.store.board(open.board().id) {
+            Ok(stored) => open.accept_elsewhere(stored),
+            Err(CoreError::BoardNotFound(_)) => {
+                self.open_board = None;
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "cannot read the open board; leaving it as it is");
+                false
+            }
+        }
+    }
+
     // ----- Tasks, deleting -------------------------------------------------
 
     /// Toggles the `task_index`-th task checkbox when the note on disk still
@@ -792,6 +965,9 @@ impl NoteLibrary {
     }
 }
 
+/// The answer to a change to the open board while there is none. No window offers that.
+const NO_BOARD: CoreError = CoreError::InvalidBoard("no board is open");
+
 /// Whether the store may take the same change a little later.
 fn is_busy(error: &CoreError) -> bool {
     matches!(error, CoreError::DataDirBusy | CoreError::DataDirLocked(_))
@@ -830,6 +1006,8 @@ fn replace<T: PartialEq>(slot: &mut T, value: T) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use floret_core::boards::{Area, Card};
+
     use super::*;
 
     fn library() -> (tempfile::TempDir, NoteLibrary) {
@@ -925,6 +1103,126 @@ mod tests {
                 .update_body(note.id, "changed")
                 .expect("writable again")
         );
+    }
+
+    fn card(note: NoteId, x: f32) -> Card {
+        let area = Area::new(x, 0., 200., 100.);
+        Card { note, area }
+    }
+
+    #[test]
+    fn the_board_that_was_open_last_opens_again() {
+        let (_dir, mut library) = library();
+        assert!(library.board().is_none());
+        library.open_board(None, "Board").expect("the first one");
+        let first = library.board().expect("open").id;
+        assert_eq!(library.board().expect("open").name(), "Board");
+        library.create_board("Trip").expect("another one");
+        let trip = library.board().expect("open").id;
+        assert_ne!(trip, first);
+
+        library.close_board();
+        library.open_board(None, "Board").expect("open");
+        assert_eq!(library.board().expect("open").id, trip);
+        library.open_board(Some(first), "Board").expect("open");
+        library.open_board(None, "Board").expect("open");
+        assert_eq!(library.board().expect("open").id, first);
+        assert_eq!(library.boards().expect("list").len(), 2, "none was made");
+
+        library
+            .delete_board(DeleteMode::Permanent)
+            .expect("deleted");
+        assert!(library.board().is_none());
+        library.open_board(Some(first), "Board").expect("open");
+        assert_eq!(library.board().expect("open").id, trip, "the one left");
+    }
+
+    #[test]
+    fn changes_to_a_board_are_stored_and_can_be_taken_back() {
+        let (_dir, mut library) = library();
+        let note = library
+            .create_note("a", "", NoteColor::Yellow)
+            .expect("create");
+        library.open_board(None, "Board").expect("open");
+        let ((), changed) = library
+            .change_board(|board| board.add_cards([card(note.id, 0.)]))
+            .expect("change");
+        assert!(changed);
+        let stored = |library: &NoteLibrary| {
+            let id = library.board().expect("open").id;
+            library.store().board(id).expect("stored").cards().len()
+        };
+        assert_eq!(stored(&library), 1);
+
+        assert!(library.can_step_board(HistoryStep::Undo));
+        assert!(library.step_board(HistoryStep::Undo).expect("undo"));
+        assert_eq!(stored(&library), 0);
+        assert!(!library.step_board(HistoryStep::Undo).expect("no more"));
+        assert!(library.step_board(HistoryStep::Redo).expect("redo"));
+        assert_eq!(stored(&library), 1);
+
+        let camera = Camera {
+            zoom: 0.5,
+            ..Camera::default()
+        };
+        library.save_camera(camera).expect("save");
+        library.close_board();
+        library.open_board(None, "Board").expect("open");
+        assert_eq!(library.board().expect("open").camera, Some(camera));
+
+        library.set_read_only(true);
+        assert!(library.change_board(|_| Ok(())).is_err());
+        assert!(library.step_board(HistoryStep::Undo).is_err());
+        assert!(library.create_board("Another").is_err());
+        assert!(library.delete_board(DeleteMode::Permanent).is_err());
+        library.open_board(None, "Board").expect("only to look at");
+    }
+
+    #[test]
+    fn an_open_board_follows_other_programs() {
+        let (_dir, mut library) = library();
+        let note = library
+            .create_note("a", "", NoteColor::Yellow)
+            .expect("create");
+        library.open_board(None, "Board").expect("open");
+        let id = library.board().expect("open").id;
+        let other = FsNoteStore::open(library.store().data_dir()).expect("open");
+        assert!(!library.reload().expect("reload"), "nothing new");
+
+        let add = |board: &mut Board| board.add_cards([card(note.id, 0.)]);
+        other
+            .update_board::<_, CoreError>(id, add)
+            .expect("elsewhere");
+        assert!(library.reload().expect("reload"));
+        assert_eq!(library.board().expect("open").cards().len(), 1);
+
+        other
+            .delete_board(id, DeleteMode::Permanent)
+            .expect("elsewhere");
+        assert!(library.reload().expect("reload"));
+        assert!(library.board().is_none());
+    }
+
+    #[test]
+    fn links_have_labels() {
+        let (_dir, mut library) = library();
+        let [a, b] = ["a", "b"].map(|body| {
+            let note = library.create_note(body, "", NoteColor::Yellow);
+            note.expect("create").id
+        });
+        library.link_notes(a, b).expect("link");
+        let label = |library: &NoteLibrary| {
+            let links = library.links_between(&[a, b]);
+            assert_eq!((links.len(), links[0].from, links[0].to), (1, a, b));
+            links[0].label.clone()
+        };
+        assert_eq!(label(&library), None);
+        assert!(library.label_link(a, b, " next ").expect("label"));
+        assert_eq!(label(&library).as_deref(), Some("next"));
+        assert!(!library.label_link(a, b, "next").expect("the same"));
+        assert!(library.label_link(a, b, &"x".repeat(33)).is_err());
+        assert!(library.label_link(a, b, "").expect("no label"));
+        assert_eq!(label(&library), None);
     }
 
     #[test]

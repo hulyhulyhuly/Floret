@@ -18,6 +18,7 @@ mod integrations;
 mod keycaps;
 mod library;
 mod markdown_plugins;
+mod open_board;
 mod pending;
 mod platform_runtime;
 mod state;

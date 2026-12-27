@@ -233,6 +233,7 @@ Searching (`search_notes`, `list_notes` `search`, `note search`, `note list --se
 | Desktop tile open / close & layer | Yes (`open_tile`, `close_tile`) | Yes (`tile list`, `tile open`, `tile close`) |
 | Tiles that share a window | Yes (`list_tile_groups`, `group_tiles`, `ungroup_tile`) | Yes (`tile groups`, `tile group`, `tile ungroup`) |
 | Links between notes | Yes (`list_links`, `link_notes`, `unlink_notes`) | Yes (`link list`, `link add`, `link remove`) |
+| Boards, from and to JSON Canvas files | No | Yes (`board list`, `board export`, `board import`) |
 | Focus note in running app | Yes (`open_note`, reports `app_not_running` offline) | Yes (`note open`) |
 | Live GUI reload notifications | Built-in IPC (disable with `--no-notify`) | Built-in IPC (disable with `--no-notify`) |
 | Shared JSON error envelope + `retryable` | Yes (`isError: true` content) | Yes (stderr JSON + exit codes `0`–`6`) |

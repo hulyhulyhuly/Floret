@@ -53,6 +53,13 @@ Tiles*:
 - Dragging tiles together: hold a tile over another one for a moment and let go, and
   both share a window (Windows and macOS). The other one shows how: behind tabs in the
   middle, below each other at the top or the bottom.
+- Boards: lay notes out in the main window, with `Ctrl/Cmd+4` or the button beside the
+  three views. Drag notes there from the list. Each has a card, the links between them
+  are lines, and a line that you drag from the dot of a card to another one links the
+  two. Frames keep cards together, and can be opened as tiles in one window. *Tidy Up*
+  arranges cards by their links. Double-click a card to edit its note next to the
+  board. A board goes to Obsidian and other programs, and comes back, as a
+  [JSON Canvas](https://jsoncanvas.org) file with the notes as Markdown files.
 
 **For scripts and AI tools**
 
@@ -60,15 +67,20 @@ Tiles*:
   work with links between notes. They list the links in the text of notes as well.
 - `floret-cli tile group`, `ungroup` and `groups`, and the MCP tools `group_tiles`,
   `ungroup_tile` and `list_tile_groups`, put tiles into one window and apart again.
+- `floret-cli board list`, `board export` and `board import` take boards to JSON Canvas
+  files and back.
 
 ### Changed
 
 - The menu of a note shows each color next to its name.
+- The main window stays quick with hundreds of notes. Typing no longer takes longer with
+  every note in the list.
 
 ### Fixed
 
 - Tables no longer break the longest text of a column into two lines when the UI scale
   is not 100 %.
+- The heads of tables can be read in dark windows. They were dark gray on black.
 - A tile on a second monitor comes back to its place after a restart. It opened in the
   middle of the main screen before, and far too big.
 - Windows that open on a second monitor with another scale have the right size.
