@@ -282,7 +282,7 @@ fn handle_instance_message(message: InstanceMessage, reloaded: &mut bool, cx: &m
         }
         InstanceMessage::OpenFile(path) => {
             *reloaded = false;
-            open_file(&path, cx);
+            open_files(vec![path], cx);
         }
         InstanceMessage::Reload => {
             ensure_reloaded(reloaded, cx);
@@ -399,12 +399,11 @@ pub fn show_tag_in_main_window(tag: &str, cx: &mut App) {
     views::main_window::open_or_focus_main_window(cx);
 }
 
-/// Imports a Markdown file passed on the command line or forwarded by a
-/// second launch, selects it and shows the main window.
-pub fn open_file(path: &std::path::Path, cx: &mut App) {
-    let state = FloretAppGlobal::state(cx);
-    let note = state.update(cx, |state, cx| state.import_markdown_file(path, cx));
-    show_main_window_with(note, cx);
+/// Imports files that were picked, dropped, passed on the command line or forwarded by a
+/// second launch as notes, and shows the main window with the first of them.
+pub fn open_files(paths: Vec<std::path::PathBuf>, cx: &mut App) {
+    FloretAppGlobal::state(cx).update(cx, |state, cx| state.import_files(paths, cx));
+    views::main_window::open_or_focus_main_window(cx);
 }
 
 /// Reopens the tiles that were open when the app last quit, without taking

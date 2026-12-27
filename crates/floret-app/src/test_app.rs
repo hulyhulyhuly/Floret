@@ -11,17 +11,18 @@
 //! stand-in font draws every character equally wide). Rules that can live in
 //! GPUI-free code are tested there.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use floret_core::config::AppConfig;
 use floret_core::i18n::Locale;
-use floret_core::model::{NoteColor, NoteId};
+use floret_core::model::{Note, NoteColor, NoteId};
 use floret_core::storage::{AppDirs, DeleteMode, FsNoteStore, NoteStore as _};
 use gpui_kit::base::Root;
 use gpui_kit::{
-    Action, AnyWindowHandle, AppContext as _, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke,
-    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, Size,
-    TestAppContext, VisualTestContext,
+    Action, AnyWindowHandle, AppContext as _, Bounds, Entity, ExternalPaths, FileDropEvent,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    Pixels, Point, Render, Size, TestAppContext, VisualTestContext,
 };
 
 use crate::state::{AppState, FloretAppGlobal, open_library};
@@ -117,17 +118,19 @@ impl TestApp {
         FsNoteStore::open(AppDirs::rooted_at(self.dirs.path()).data_dir).expect("open store")
     }
 
+    /// The note as another process sees it.
+    pub fn on_disk(&self, id: NoteId) -> Note {
+        self.other_process().load(id).expect("load note")
+    }
+
     /// The note's text on disk.
     pub fn body_on_disk(&self, id: NoteId) -> String {
-        self.other_process().load(id).expect("load note").body
+        self.on_disk(id).body
     }
 
     /// The note's title override on disk.
     pub fn title_on_disk(&self, id: NoteId) -> Option<String> {
-        self.other_process()
-            .load(id)
-            .expect("load note")
-            .title_override
+        self.on_disk(id).title_override
     }
 
     /// Makes every save fail (or work again), as while the data folder is
@@ -245,8 +248,66 @@ pub fn point_at(window: AnyWindowHandle, position: Point<Pixels>, cx: &mut TestA
 
 /// Moves the pointer to `position` in the window and clicks there.
 pub fn click(window: AnyWindowHandle, position: Point<Pixels>, cx: &mut TestAppContext) {
+    click_with(window, position, Modifiers::none(), cx);
+}
+
+/// [`click`] while some keys are held.
+pub fn click_with(
+    window: AnyWindowHandle,
+    position: Point<Pixels>,
+    modifiers: Modifiers,
+    cx: &mut TestAppContext,
+) {
     point_at(window, position, cx);
-    VisualTestContext::from_window(window, cx).simulate_click(position, Modifiers::none());
+    VisualTestContext::from_window(window, cx).simulate_click(position, modifiers);
+}
+
+/// Presses the left button at `from`, and lets go of it at `to`.
+pub fn drag(
+    window: AnyWindowHandle,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    cx: &mut TestAppContext,
+) {
+    point_at(window, from, cx);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    // The first of them only starts it.
+    for position in [from + (to - from) * 0.7, to] {
+        visual.simulate_mouse_move(position, MouseButton::Left, Modifiers::none());
+    }
+    visual.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Drags files from elsewhere to `position` in the window.
+pub fn drag_files(
+    window: AnyWindowHandle,
+    files: &[PathBuf],
+    position: Point<Pixels>,
+    cx: &mut TestAppContext,
+) {
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths(files.iter().cloned().collect()),
+    });
+    visual.simulate_event(FileDropEvent::Pending { position });
+    cx.run_until_parked();
+}
+
+/// [`drag_files`], and lets go of them there.
+pub fn drop_files(
+    window: AnyWindowHandle,
+    files: &[PathBuf],
+    position: Point<Pixels>,
+    cx: &mut TestAppContext,
+) {
+    drag_files(window, files, position, cx);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_event(FileDropEvent::Submit { position });
+    visual.simulate_event(FileDropEvent::Exited);
+    cx.run_until_parked();
 }
 
 /// Clicks twice at `position`, as fast as it takes for a double click.

@@ -36,8 +36,8 @@ use floret_core::model::NoteId;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
     App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
-    Subscription, Task, Window, div,
+    IntoElement, ParentElement as _, Pixels, Point, Render, Styled as _, Subscription, Task,
+    Window, div,
 };
 
 use self::cards::CardText;
@@ -74,32 +74,6 @@ pub(crate) enum BoardEvent {
     OpenNote(NoteId),
     /// Let the user choose which notes to add.
     ChooseNotes,
-}
-
-/// A note that is dragged from the list onto the board.
-#[derive(Debug, Clone)]
-pub(crate) struct DraggedNote {
-    pub id: NoteId,
-    pub title: SharedString,
-}
-
-/// What a dragged note looks like on its way.
-impl Render for DraggedNote {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .max_w(crate::theme::ui_rems(220.))
-            .px_2()
-            .py_1()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .text_sm()
-            .truncate()
-            .child(self.title.clone())
-    }
 }
 
 pub(crate) struct BoardView {

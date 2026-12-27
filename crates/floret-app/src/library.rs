@@ -251,10 +251,25 @@ impl NoteLibrary {
 
     /// Creates and persists a note.
     pub fn create_note(&mut self, body: &str, category: &str, color: NoteColor) -> Result<Note> {
-        self.ensure_writable()?;
         let mut note = Note::new(body);
         note.category = normalized_category(category)?;
         note.color = color;
+        self.add_note(note)
+    }
+
+    /// Makes a note with the text, the category and the color of another one, and with
+    /// another title. The tile and the links are only those of the first one.
+    pub fn duplicate_note(&mut self, id: NoteId, title: &str) -> Result<Note> {
+        let original = self.require(id)?;
+        let mut note = Note::new(original.body.clone());
+        note.title_override = Some(title.to_owned());
+        note.category.clone_from(&original.category);
+        note.color = original.color;
+        self.add_note(note)
+    }
+
+    fn add_note(&mut self, note: Note) -> Result<Note> {
+        self.ensure_writable()?;
         self.store.save(&note)?;
         if !note.category.is_empty() {
             self.refresh_categories()?;
@@ -306,28 +321,24 @@ impl NoteLibrary {
         })
     }
 
-    pub fn set_color(&mut self, id: NoteId, color: NoteColor) -> Result<bool> {
-        self.modify(id, |note| replace(&mut note.color, color))
+    pub fn color_notes(&mut self, ids: &[NoteId], color: NoteColor) -> Result<bool> {
+        self.modify_each(ids, |note| replace(&mut note.color, color))
     }
 
-    /// Files the note under `category` (`""` for uncategorized). Filing is
-    /// not an edit, so `updated_at` is kept.
-    pub fn set_category(&mut self, id: NoteId, category: &str) -> Result<bool> {
+    /// Files notes under `category` (`""` for uncategorized). Filing is not an edit, so
+    /// `updated_at` is kept.
+    pub fn file_notes(&mut self, ids: &[NoteId], category: &str) -> Result<bool> {
         let category = normalized_category(category)?;
-        let changed = self.modify(id, |note| replace(&mut note.category, category.clone()))?;
+        let changed =
+            self.modify_each(ids, |note| replace(&mut note.category, category.clone()))?;
         if changed {
             self.refresh_categories()?;
         }
         Ok(changed)
     }
 
-    pub fn set_pinned(&mut self, id: NoteId, pinned: bool) -> Result<bool> {
-        self.modify(id, |note| replace(&mut note.pinned, pinned))
-    }
-
-    pub fn toggle_pinned(&mut self, id: NoteId) -> Result<bool> {
-        let pinned = self.require(id)?.pinned;
-        self.set_pinned(id, !pinned)
+    pub fn pin_notes(&mut self, ids: &[NoteId], pinned: bool) -> Result<bool> {
+        self.modify_each(ids, |note| replace(&mut note.pinned, pinned))
     }
 
     /// Links `source` to `target`. Links are not part of the text, so
@@ -901,9 +912,9 @@ impl NoteLibrary {
 
     // ----- Files ---------------------------------------------------------
 
-    pub fn import_markdown_file(&mut self, path: &Path, category: &str) -> Result<Note> {
+    pub fn import_file(&mut self, path: &Path, category: &str) -> Result<Note> {
         self.ensure_writable()?;
-        let note = self.store.import_markdown_file(path, category)?;
+        let note = self.store.import_file(path, category)?;
         if !note.category.is_empty() {
             self.refresh_categories()?;
         }
@@ -967,6 +978,26 @@ impl NoteLibrary {
     /// answers with [`Self::reload`], which then sees the deletion as a change
     /// and can close the note's windows.
     fn modify(&mut self, id: NoteId, change: impl Fn(&mut Note) -> bool) -> Result<bool> {
+        self.modify_each(&[id], change)
+    }
+
+    /// [`Self::modify`] for several notes, one after the other. If one of them cannot be
+    /// changed, those before it are all the same.
+    fn modify_each(&mut self, ids: &[NoteId], change: impl Fn(&mut Note) -> bool) -> Result<bool> {
+        let mut has_changed = false;
+        let result = ids.iter().try_for_each(|id| {
+            has_changed |= self.modify_stored(*id, &change)?;
+            Ok(())
+        });
+        if has_changed {
+            self.refresh_digests();
+            self.refresh_links();
+        }
+        result.map(|()| has_changed)
+    }
+
+    /// The part of [`Self::modify_each`] that is done for every note.
+    fn modify_stored(&mut self, id: NoteId, change: impl Fn(&mut Note) -> bool) -> Result<bool> {
         let index = self
             .notes
             .iter()
@@ -980,12 +1011,22 @@ impl NoteLibrary {
         let (stored, written) = self
             .store
             .update_note(id, |stored| Ok::<_, CoreError>(change(stored)))?;
-        Ok(self.cache_stored(stored) || written)
+        Ok(self.replace_cached(stored) || written)
     }
 
     /// Replaces the cached copy of a note with `stored`, as just read from or
     /// written to disk, and reports whether they differed.
     fn cache_stored(&mut self, stored: Note) -> bool {
+        let changed = self.replace_cached(stored);
+        if changed {
+            self.refresh_digests();
+            self.refresh_links();
+        }
+        changed
+    }
+
+    /// [`Self::cache_stored`] without what is worked out from all notes.
+    fn replace_cached(&mut self, stored: Note) -> bool {
         let previous = self
             .notes
             .iter()
@@ -993,10 +1034,6 @@ impl NoteLibrary {
             .map(|index| self.notes.remove(index));
         let changed = previous.as_ref() != Some(&stored);
         self.insert_sorted(stored);
-        if changed {
-            self.refresh_digests();
-            self.refresh_links();
-        }
         changed
     }
 
@@ -1136,9 +1173,9 @@ mod tests {
         busy(library.create_note("x", "", NoteColor::Blue).map(drop));
         busy(library.update_body(note.id, "changed").map(drop));
         busy(library.update_title(note.id, Some("T")).map(drop));
-        busy(library.set_color(note.id, NoteColor::Pink).map(drop));
-        busy(library.set_category(note.id, "Home").map(drop));
-        busy(library.toggle_pinned(note.id).map(drop));
+        busy(library.color_notes(&[note.id], NoteColor::Pink).map(drop));
+        busy(library.file_notes(&[note.id], "Home").map(drop));
+        busy(library.pin_notes(&[note.id], true).map(drop));
         busy(library.open_tile(note.id).map(drop));
         busy(
             library
@@ -1157,7 +1194,7 @@ mod tests {
         busy(library.create_category("New").map(drop));
         busy(library.rename_category("Work", "Job").map(drop));
         busy(library.delete_category("Work").map(drop));
-        busy(library.import_markdown_file(&src, "").map(drop));
+        busy(library.import_file(&src, "").map(drop));
         busy(library.save_image_bytes(b"png", "png").map(drop));
         // No-op changes and reads keep working.
         assert!(!library.update_body(note.id, "- [ ] task").expect("no-op"));
@@ -1342,13 +1379,14 @@ mod tests {
             .expect("create");
         let stamp = library.note(a.id).expect("a").updated_at;
 
-        assert!(library.toggle_pinned(a.id).expect("pin"));
+        assert!(library.pin_notes(&[a.id], true).expect("pin"));
         assert_eq!(library.notes()[0].id, a.id, "pinned notes come first");
-        assert!(library.set_color(a.id, NoteColor::Green).expect("color"));
+        let green = library.color_notes(&[a.id], NoteColor::Green);
+        assert!(green.expect("color"));
         assert!(library.open_tile(a.id).expect("tile"));
         assert!(library.set_shaded(a.id, true).expect("shade"));
         assert_eq!(library.note(a.id).expect("a").updated_at, stamp);
-        assert!(library.toggle_pinned(a.id).expect("unpin"));
+        assert!(library.pin_notes(&[a.id], false).expect("unpin"));
         assert_eq!(library.notes()[0].id, b.id);
     }
 
@@ -1450,7 +1488,7 @@ mod tests {
             .expect("cli delete");
 
         assert_matches!(
-            library.set_color(note.id, NoteColor::Blue),
+            library.color_notes(&[note.id], NoteColor::Blue),
             Err(CoreError::NoteNotFound(id)) if id == note.id
         );
         assert!(
@@ -1744,7 +1782,7 @@ mod tests {
             .create_note("x", "", NoteColor::Yellow)
             .expect("create");
         assert_matches!(
-            library.set_category(note.id, "a/b"),
+            library.file_notes(&[note.id], "a/b"),
             Err(CoreError::InvalidCategory(_))
         );
         assert!(library.note(note.id).expect("note").is_uncategorized());
@@ -1828,7 +1866,7 @@ mod tests {
                 NoteColor::Gray,
             )
             .expect("create");
-        library.set_pinned(rust_open.id, true).expect("pin");
+        library.pin_notes(&[rust_open.id], true).expect("pin");
 
         assert_eq!(library.tags(), ["rust", "alpha", "work"]);
         let search = |query: &str| library.search(query, &CategoryFilter::All);
@@ -1860,7 +1898,7 @@ mod tests {
         let source = dir.path().join("Groceries.md");
         std::fs::write(&source, "- milk\n").expect("write");
 
-        let note = library.import_markdown_file(&source, "").expect("import");
+        let note = library.import_file(&source, "").expect("import");
         assert_eq!(library.notes()[0].id, note.id);
 
         let dest = dir.path().join("out").join("export.md");

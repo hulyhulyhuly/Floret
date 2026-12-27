@@ -77,7 +77,8 @@ impl MainWindow {
                 self.focus_text(window, cx);
             }
             InputEvent::Blur => self.commit_title(cx),
-            InputEvent::Focus => {}
+            // Somebody goes on with the open note.
+            InputEvent::Focus => self.forget_selection(cx),
         }
     }
 

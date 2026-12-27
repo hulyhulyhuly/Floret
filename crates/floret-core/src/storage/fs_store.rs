@@ -34,7 +34,7 @@ const META_SCHEMA_VERSION: u32 = 1;
 /// Temp files older than this are leftovers of a crashed write, never an
 /// in-flight one, and are removed when the store is opened.
 const STALE_TEMP_FILE_AGE: Duration = Duration::from_hours(1);
-/// File extensions accepted by [`FsNoteStore::import_markdown_file`].
+/// Extensions of the text files that [`FsNoteStore::import_file`] accepts.
 const IMPORT_EXTENSIONS: [&str; 3] = ["md", "markdown", "txt"];
 /// How long an operation waits for another process to release the data
 /// folder lock before failing with [`CoreError::DataDirLocked`]. Operations
@@ -787,21 +787,33 @@ impl FsNoteStore {
 
     // ----- Import / export ---------------------------------------------
 
-    /// Imports a `.md`, `.markdown` or `.txt` file as a new note in
-    /// `category` (`""` for uncategorized). The content is kept verbatim
+    /// Imports a file as a new note in `category` (`""` for uncategorized).
+    ///
+    /// The content of a `.md`, `.markdown` or `.txt` file is kept verbatim
     /// apart from a UTF-8 byte-order mark. If the content yields no title,
     /// the file name becomes the title override. Files over
     /// [`MAX_IMPORT_BYTES`] fail with [`CoreError::TooLarge`]. Images come along if they are
     /// where [`Self::export_notes`] puts them.
-    pub fn import_markdown_file(&self, path: &Path, category: &str) -> Result<Note> {
+    ///
+    /// An image becomes a note that shows it, named after the file.
+    pub fn import_file(&self, path: &Path, category: &str) -> Result<Note> {
         let category = normalize_category(category)?;
-        let mut note = note_from_file(path)?;
+        let extension = path.extension().and_then(OsStr::to_str);
+        let image = extension.and_then(|ext| normalize_image_extension(ext).ok());
+        let mut note = if let Some(ext) = image {
+            let bytes = read_bounded(path, "image", MAX_IMAGE_BYTES)?;
+            let image = self.save_image_bytes(&bytes, ext)?;
+            named_after(path, Note::new(format!("![]({image})")))
+        } else {
+            let note = note_from_file(path)?;
+            if let Some(folder) = path.parent() {
+                self.take_images(&note.body, folder);
+            }
+            note
+        };
         note.category = category
             .as_ref()
             .map_or_default(|name| name.as_str().to_owned());
-        if let Some(folder) = path.parent() {
-            self.take_images(&note.body, folder);
-        }
 
         let _guard = self.write_guard()?;
         self.write_note_unlocked(&note, category.as_ref())?;
@@ -1690,7 +1702,7 @@ fn check_size(what: &'static str, size: u64, limit: u64) -> Result<()> {
 }
 
 /// The note that a `.md`, `.markdown` or `.txt` file becomes; see
-/// [`FsNoteStore::import_markdown_file`].
+/// [`FsNoteStore::import_file`].
 pub(super) fn note_from_file(path: &Path) -> Result<Note> {
     let supported = path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
         IMPORT_EXTENSIONS
@@ -1701,14 +1713,18 @@ pub(super) fn note_from_file(path: &Path) -> Result<Note> {
         return Err(CoreError::UnsupportedImportFile(path.to_owned()));
     }
     let bytes = read_bounded(path, "imported file", MAX_IMPORT_BYTES)?;
-    let mut note = Note::new(decode_body(path, bytes)?);
+    Ok(named_after(path, Note::new(decode_body(path, bytes)?)))
+}
+
+/// Gives a note that has no title by itself the name of the file it was made of.
+fn named_after(path: &Path, mut note: Note) -> Note {
     if note.title().is_none() {
         note.title_override = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().trim().to_owned())
             .filter(|stem| !stem.is_empty());
     }
-    Ok(note)
+    note
 }
 
 /// Reads at most `limit` bytes of `path`, failing with
@@ -2662,7 +2678,7 @@ mod tests {
         let (dir, store) = store();
         let src = dir.path().join("Shopping List.MD");
         std::fs::write(&src, "\u{feff}# Groceries\r\n\r\n- [ ] eggs\r\n").expect("write");
-        let note = store.import_markdown_file(&src, " Home ").expect("import");
+        let note = store.import_file(&src, " Home ").expect("import");
         assert_eq!(note.body, "# Groceries\r\n\r\n- [ ] eggs\r\n");
         assert_eq!(note.category, "Home");
         assert_eq!(note.title_override, None, "body already has a title");
@@ -2675,43 +2691,56 @@ mod tests {
         let (dir, store) = store();
         let src = dir.path().join("empty idea.txt");
         std::fs::write(&src, "").expect("write");
-        let note = store.import_markdown_file(&src, "").expect("import");
+        let note = store.import_file(&src, "").expect("import");
         assert_eq!(note.display_title("Untitled"), "empty idea");
         assert_eq!(note.category, "");
     }
 
     #[test]
+    fn an_imported_image_becomes_a_note_that_shows_it() {
+        let (dir, store) = store();
+        let photo = dir.path().join("Summer.JPG");
+        std::fs::write(&photo, b"jpg").expect("write");
+        let note = store.import_file(&photo, "Home").expect("import");
+        assert_eq!(note.display_title(""), "Summer");
+        assert_eq!(note.category, "Home");
+        let images = crate::markdown::extract_local_images(&note.body);
+        let [image] = &images[..] else {
+            panic!("one image: {:?}", note.body);
+        };
+        let stored = store.resolve_image_path(image).expect("in the store");
+        assert_eq!(std::fs::read(stored).expect("read"), b"jpg");
+    }
+
+    #[test]
     fn import_rejects_unsupported_or_undecodable_files() {
         let (dir, store) = store();
-        let png = dir.path().join("x.png");
-        std::fs::write(&png, "x").expect("write");
+        let archive = dir.path().join("x.zip");
+        std::fs::write(&archive, "x").expect("write");
         assert_matches!(
-            store.import_markdown_file(&png, ""),
-            Err(CoreError::UnsupportedImportFile(p)) if p == png
+            store.import_file(&archive, ""),
+            Err(CoreError::UnsupportedImportFile(p)) if p == archive
         );
         let no_ext = dir.path().join("README");
         assert_matches!(
-            store.import_markdown_file(&no_ext, ""),
+            store.import_file(&no_ext, ""),
             Err(CoreError::UnsupportedImportFile(_))
         );
 
         let binary = dir.path().join("bad.md");
         std::fs::write(&binary, [0xff, 0xfe, 0xfd]).expect("write");
-        assert_matches!(
-            store.import_markdown_file(&binary, ""),
-            Err(CoreError::Io { .. })
-        );
+        assert_matches!(store.import_file(&binary, ""), Err(CoreError::Io { .. }));
         let missing = dir.path().join("missing.md");
         assert!(
             store
-                .import_markdown_file(&missing, "")
+                .import_file(&missing, "")
                 .expect_err("missing")
                 .is_not_found()
         );
         let src = dir.path().join("ok.md");
         std::fs::write(&src, "ok").expect("write");
         assert_matches!(
-            store.import_markdown_file(&src, "a\\b"),
+            store.import_file(&src, "a\\b"),
             Err(CoreError::InvalidCategory(_))
         );
         assert!(
@@ -2728,7 +2757,7 @@ mod tests {
             .and_then(|file| file.set_len(MAX_IMPORT_BYTES + 1))
             .expect("sparse file");
         assert_matches!(
-            store.import_markdown_file(&huge, ""),
+            store.import_file(&huge, ""),
             Err(CoreError::TooLarge { size, limit, .. })
                 if size == MAX_IMPORT_BYTES + 1 && limit == MAX_IMPORT_BYTES
         );
@@ -2792,7 +2821,7 @@ mod tests {
         let original = "# Title\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
         let src = dir.path().join("in.md");
         std::fs::write(&src, original).expect("write");
-        let note = store.import_markdown_file(&src, "").expect("import");
+        let note = store.import_file(&src, "").expect("import");
         let dest = dir.path().join("out.md");
         store.export_markdown_file(note.id, &dest).expect("export");
         assert_eq!(std::fs::read_to_string(dest).expect("read"), original);

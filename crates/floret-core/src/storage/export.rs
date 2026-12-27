@@ -153,7 +153,7 @@ mod tests {
 
         let other = FsNoteStore::open(dir.path().join("other")).expect("open");
         let path = folder.join("Plans/Trip.md");
-        let imported = other.import_markdown_file(&path, "").expect("import");
+        let imported = other.import_file(&path, "").expect("import");
         assert_eq!(imported.body, picture.body);
         let shown = other.resolve_image_path(&image).expect("a path");
         assert_eq!(std::fs::read(shown).expect("the image"), b"png");

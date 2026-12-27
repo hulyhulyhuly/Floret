@@ -37,9 +37,14 @@ impl AppState {
         }
     }
 
-    pub fn show_sidebar(&mut self, is_shown: bool, cx: &mut Context<Self>) {
-        self.remember(|session| session.is_sidebar_hidden = !is_shown, cx);
+    /// [`Self::remember`] for something that the main window shows at once.
+    pub fn rearrange(&mut self, change: impl FnOnce(&mut Session), cx: &mut Context<Self>) {
+        self.remember(change, cx);
         cx.notify();
+    }
+
+    pub fn show_sidebar(&mut self, is_shown: bool, cx: &mut Context<Self>) {
+        self.rearrange(|session| session.is_sidebar_hidden = !is_shown, cx);
     }
 
     pub(super) fn remember_what_is_shown(&mut self, cx: &mut Context<Self>) {

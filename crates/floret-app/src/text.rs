@@ -61,6 +61,20 @@ app_text_catalog! {
     // The entry in the "Move to Category" menus.
     NewCategoryMenu => "New Category…", "新增分類…", "新建分类…";
 
+    // The menu of the title bar, and those of notes. Placeholders: `{count}`, `{title}`.
+    MoreActions => "More", "更多", "更多";
+    ExportAllNotes => "Export All Notes…", "匯出所有筆記…", "导出全部笔记…";
+    Help => "Help", "使用說明", "使用说明";
+    Duplicate => "Duplicate", "建立副本", "创建副本";
+    CopyOfNote => "{title} (copy)", "{title}（副本）", "{title}（副本）";
+    DeleteNotes => "Delete {count} Notes", "刪除 {count} 則筆記", "删除 {count} 条笔记";
+
+    // The list of notes. Placeholders: `{count}`.
+    NotesSelected => "{count} notes", "{count} 則筆記", "{count} 条笔记";
+    DropFiles => "Drop files to import them, or images to put them into the note", "放開以匯入檔案，或將圖片放進筆記", "松开以导入文件，或将图片放进笔记";
+    ShowSection => "Show", "展開", "展开";
+    HideSection => "Hide", "收合", "折叠";
+
     // Sidebar tags. Placeholders: `{tag}`.
     Tags => "Tags", "標籤", "标签";
     TagsHint => "Write #tag in a note to list it here.", "在筆記中輸入 #標籤，就會列在這裡。", "在笔记中输入 #标签，就会列在这里。";
@@ -75,8 +89,11 @@ app_text_catalog! {
 
     // Toasts. Placeholders as named.
     ImportedNote => "Imported “{title}”", "已匯入「{title}」", "已导入“{title}”";
+    ImportedNotes => "Imported {count} notes", "已匯入 {count} 則筆記", "已导入 {count} 条笔记";
+    ImportedInPart => "Imported {count} notes, but not {failed} of the files: {error}", "已匯入 {count} 則筆記，另有 {failed} 個檔案無法匯入：{error}", "已导入 {count} 条笔记，另有 {failed} 个文件无法导入：{error}";
     ImportFailed => "Couldn't import: {error}", "無法匯入：{error}", "无法导入：{error}";
     ExportedNote => "Exported to {path}", "已匯出至 {path}", "已导出到 {path}";
+    ExportedNotes => "Exported {count} notes to {path}", "已將 {count} 則筆記匯出至 {path}", "已将 {count} 条笔记导出到 {path}";
     ExportFailed => "Couldn't export: {error}", "無法匯出：{error}", "无法导出：{error}";
     // `{trash}` is what `trash_name` returns.
     NoteMovedToTrash => "“{title}” is in the {trash}", "「{title}」已移至{trash}", "“{title}”已移至{trash}";
@@ -127,7 +144,8 @@ app_text_catalog! {
     DeletedNotesHint => "They go to the {trash}, and can be restored from there.", "它們會移至{trash}，可以從那裡還原。", "它们会移至{trash}，可以从那里还原。";
 
     // Tiles and quick notes.
-    PinToDesktop => "Pin to Desktop", "釘選到桌面", "固定到桌面";
+    // The counterpart of `TextKey::AlwaysOnTop`.
+    AlwaysAtBottom => "Always at the Bottom", "保持在最下層", "窗口置底";
     OpenInMainWindow => "Open in Main Window", "在主視窗中開啟", "在主窗口中打开";
     EditInPlace => "Edit Here", "在此編輯", "在此编辑";
     DoneEditing => "Finish Editing", "完成編輯", "完成编辑";
@@ -255,6 +273,10 @@ app_text_catalog! {
     CommandPalettePlaceholder => "Search notes or type > for commands…", "搜尋筆記，或輸入 > 執行命令…", "搜索笔记，或输入 > 执行命令…";
     CommandPaletteNoResults => "No matching notes or commands", "找不到符合的筆記或命令", "没有匹配的笔记或命令";
     PaletteNewQuickNote => "New Quick Note", "新增快速筆記", "新建快速笔记";
+    // Placeholder: `{color}`.
+    PaletteNoteColor => "Note Color: {color}", "筆記顏色：{color}", "笔记颜色：{color}";
+    // Placeholder: `{category}`.
+    PaletteMoveTo => "Move to Category: {category}", "移至分類：{category}", "移动到分类：{category}";
     PaletteModeEdit => "View: Edit", "檢視：編輯", "视图：编辑";
     PaletteModeSplit => "View: Split", "檢視：分割", "视图：分栏";
     PaletteModePreview => "View: Preview", "檢視：預覽", "视图：预览";

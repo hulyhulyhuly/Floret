@@ -31,12 +31,12 @@
 //! at the bottom hold the default keys to them on every desktop OS.
 
 use floret_core::boards::CardSide;
-use floret_core::i18n::TextKey;
+use floret_core::i18n::{Locale, TextKey};
 use floret_core::markdown::FormatAction;
 use floret_core::model::NoteColor;
 use gpui_kit::{Action, App};
 
-use crate::text::{AppText, tr, tr_app};
+use crate::text::{AppText, active_locale, tr, tr_app};
 
 gpui_kit::actions!(
     floret,
@@ -89,7 +89,7 @@ gpui_kit::actions!(
         /// Roll a desktop tile up to its header bar, or expand it again.
         ToggleTileShade,
         ToggleAlwaysOnTop,
-        TogglePinToDesktop,
+        ToggleAlwaysAtBottom,
         IncreaseTileOpacity,
         DecreaseTileOpacity,
         /// Switch tiles between rendered Markdown and source text.
@@ -285,11 +285,15 @@ pub enum ShortcutLabel {
 }
 
 impl ShortcutLabel {
-    pub fn text(self, cx: &App) -> &'static str {
+    pub fn get(self, locale: Locale) -> &'static str {
         match self {
-            Self::Core(key) => tr(cx, key),
-            Self::Local(key) => tr_app(cx, key),
+            Self::Core(key) => locale.tr(key),
+            Self::Local(key) => key.get(locale),
         }
+    }
+
+    pub fn text(self, cx: &App) -> &'static str {
+        self.get(active_locale(cx))
     }
 }
 
@@ -484,7 +488,7 @@ shortcut_table! {
     TileOpenMain => Shortcut::new(Scope::Tile, Local(AppText::OpenInMainWindow), &["secondary-enter"], unit::<OpenInMainWindow>),
     TileShade => Shortcut::new(Scope::Tile, Local(AppText::ToggleTileShade), &["secondary-shift-s"], unit::<ToggleTileShade>),
     TileOnTop => Shortcut::new(Scope::Tile, Core(TextKey::AlwaysOnTop), &["secondary-shift-p"], unit::<ToggleAlwaysOnTop>),
-    TileDesktop => Shortcut::new(Scope::Tile, Local(AppText::PinToDesktop), &["secondary-shift-d"], unit::<TogglePinToDesktop>),
+    TileDesktop => Shortcut::new(Scope::Tile, Local(AppText::AlwaysAtBottom), &["secondary-shift-d"], unit::<ToggleAlwaysAtBottom>),
     TileMoreOpaque => Shortcut::new(Scope::Tile, Local(AppText::IncreaseOpacity), &["secondary-alt-="], unit::<IncreaseTileOpacity>),
     TileLessOpaque => Shortcut::new(Scope::Tile, Local(AppText::DecreaseOpacity), &["secondary-alt--"], unit::<DecreaseTileOpacity>),
     TileMarkdown => Shortcut::new(Scope::Tile, Core(TextKey::TileRenderMarkdown), &["secondary-shift-m"], unit::<ToggleTileMarkdown>),

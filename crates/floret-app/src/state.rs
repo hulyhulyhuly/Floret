@@ -8,6 +8,7 @@
 
 mod deleting;
 mod session;
+mod several;
 mod toasts;
 
 use std::collections::{HashMap, HashSet};
@@ -22,6 +23,7 @@ use floret_core::groups::{GroupId, GroupLayout, Side, TileGroup};
 use floret_core::i18n::{Locale, TextKey};
 use floret_core::links::{FoundNote, LinkDirection, LinkTarget, LinkedNote, LinkedPair};
 use floret_core::model::{CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, ViewMode};
+use floret_core::search::NoteDigest;
 use floret_core::session::Session;
 use floret_core::storage::{
     AppDirs, CopiedAppDirs, DeleteMode, DeletedNote, FsNoteStore, WriterHold, clear_left_app_dirs,
@@ -682,6 +684,17 @@ impl AppState {
         &self.found.ids
     }
 
+    /// The notes in all categories that `query` finds, which does not have to be that of the
+    /// sidebar.
+    pub fn find_notes(&self, query: &str) -> Vec<NoteId> {
+        self.library.search(query, &CategoryFilter::All).ids
+    }
+
+    /// What was read out of a note.
+    pub fn digest(&self, id: NoteId) -> Option<&NoteDigest> {
+        self.library.digest(id)
+    }
+
     /// How many notes there would be with another category filter, and the same search.
     pub fn count_in(&self, filter: &CategoryFilter) -> usize {
         self.found.count_in(filter)
@@ -859,33 +872,6 @@ impl AppState {
 
     pub fn update_note_title(&mut self, id: NoteId, title: Option<&str>, cx: &mut Context<Self>) {
         let result = self.library.update_title(id, title);
-        self.apply(result, cx);
-    }
-
-    pub fn set_note_color(&mut self, id: NoteId, color: NoteColor, cx: &mut Context<Self>) {
-        let result = self.library.set_color(id, color);
-        self.apply(result, cx);
-    }
-
-    /// Files a note under `category` (`""` for none), which need not exist yet.
-    /// Returns whether the note is filed there now. Failures are toasted, except
-    /// for a note that no longer exists.
-    pub fn set_note_category(
-        &mut self,
-        id: NoteId,
-        category: &str,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let result = self.library.set_category(id, category);
-        let changed = self.report(result, cx);
-        if changed == Some(true) {
-            self.notes_changed(cx);
-        }
-        changed.is_some()
-    }
-
-    pub fn toggle_note_pinned(&mut self, id: NoteId, cx: &mut Context<Self>) {
-        let result = self.library.toggle_pinned(id);
         self.apply(result, cx);
     }
 
@@ -1200,12 +1186,11 @@ impl AppState {
         cx.notify();
     }
 
-    /// Makes a board and opens it. Returns whether that worked.
-    pub fn create_board(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+    /// Makes a board and opens it.
+    pub fn create_board(&mut self, name: &str, cx: &mut Context<Self>) -> Result<()> {
         let result = self.library.create_board(name);
-        let is_created = self.report(result, cx).is_some();
         cx.notify();
-        is_created
+        result
     }
 
     /// Lets `change` edit the open board. Returns what `change` returned, or `None` if
@@ -1220,6 +1205,17 @@ impl AppState {
         cx.notify();
         let (result, _) = self.report(result, cx)?;
         Some(result)
+    }
+
+    /// [`Self::change_board`] for a dialog, which says itself what is wrong with a name.
+    pub fn name_on_board(
+        &mut self,
+        change: impl FnOnce(&mut Board) -> Result<()>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let result = self.library.change_board(change);
+        cx.notify();
+        self.answer(result.map(drop), cx)
     }
 
     /// Takes the last change to the layout of the open board back, or makes it again.
@@ -1293,9 +1289,13 @@ impl AppState {
         self.library.links_between(notes)
     }
 
-    /// Gives a link a label, or takes it away if that is blank. Returns whether that
-    /// worked.
-    pub fn label_link(&mut self, link: &LinkedPair, label: &str, cx: &mut Context<Self>) -> bool {
+    /// Gives a link a label, or takes it away if that is blank.
+    pub fn label_link(
+        &mut self,
+        link: &LinkedPair,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         let mut result = self.library.label_link(link.from, link.to, label);
         // There can be one for each direction, but only one is shown.
         let goes_back = self
@@ -1307,32 +1307,27 @@ impl AppState {
                 Ok(changed || back)
             });
         }
-        let changed = self.report(result, cx);
-        if changed == Some(true) {
+        if matches!(result, Ok(true)) {
             self.notes_changed(cx);
         }
-        changed.is_some()
+        self.answer(result.map(drop), cx)
     }
 
     // ----- Categories ----------------------------------------------------
 
-    pub fn create_category(&mut self, name: &str, cx: &mut Context<Self>) -> Option<CategoryName> {
-        let result = self.library.create_category(name);
-        let name = self.report(result, cx)?;
+    pub fn create_category(&mut self, name: &str, cx: &mut Context<Self>) -> Result<CategoryName> {
+        let name = self.library.create_category(name)?;
         self.notes_changed(cx);
-        Some(name)
+        Ok(name)
     }
 
-    pub fn rename_category(&mut self, old: &str, new: &str, cx: &mut Context<Self>) -> bool {
-        let result = self.library.rename_category(old, new);
-        if self.report(result, cx).is_none() {
-            return false;
-        }
+    pub fn rename_category(&mut self, old: &str, new: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.library.rename_category(old, new)?;
         if self.category_filter == CategoryFilter::Named(old.trim().to_owned()) {
             self.category_filter = CategoryFilter::Named(new.trim().to_owned());
         }
         self.notes_changed(cx);
-        true
+        Ok(())
     }
 
     pub fn delete_category(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
@@ -1348,25 +1343,6 @@ impl AppState {
     }
 
     // ----- Files ---------------------------------------------------------
-
-    /// Imports a Markdown/text file into the current category and selects it.
-    pub fn import_markdown_file(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<NoteId> {
-        let category = self.category_filter.category_for_new_note().to_owned();
-        let note = match self.library.import_markdown_file(path, &category) {
-            Ok(note) => note,
-            Err(error) => {
-                self.toast_error(AppText::ImportFailed, &error, cx);
-                return None;
-            }
-        };
-        self.notes_changed(cx);
-        self.set_search_query("", cx);
-        self.set_active_note(Some(note.id), cx);
-        let title = note.display_title(self.locale.tr(TextKey::Untitled));
-        let message = self.text_fmt(AppText::ImportedNote, &[("title", &title)]);
-        self.toast(message, false, cx);
-        Some(note.id)
-    }
 
     pub fn export_markdown_file(
         &mut self,
@@ -1956,43 +1932,49 @@ impl AppState {
         }
     }
 
-    /// `Some(value)` on success; refreshes from disk if a note disappeared
-    /// elsewhere, and toasts other errors.
+    /// `Some(value)` on success; refreshes from disk if a note or the board
+    /// disappeared elsewhere, and toasts other errors.
     fn report<T>(&mut self, result: Result<T>, cx: &mut Context<Self>) -> Option<T> {
         match result {
             Ok(value) => Some(value),
-            Err(CoreError::NoteNotFound(id)) => {
-                tracing::info!(%id, "note disappeared on disk; reloading library");
-                self.reload_from_disk(cx);
-                None
-            }
-            // The user typed these names; tell what is wrong with them.
-            Err(CoreError::InvalidCategory(_)) => {
-                self.toast(self.locale.tr(TextKey::CategoryNameInvalid), true, cx);
-                None
-            }
-            Err(CoreError::CategoryExists(_)) => {
-                self.toast(self.locale.tr(TextKey::CategoryAlreadyExists), true, cx);
-                None
-            }
-            // Nothing else is asked for that a group cannot do.
-            Err(CoreError::InvalidGroup(_)) => {
-                let message = self.text_fmt(
-                    AppText::WindowIsFull,
-                    &[("count", &floret_core::groups::MAX_GROUP_MEMBERS)],
-                );
-                self.toast(message, true, cx);
-                None
-            }
-            Err(CoreError::BoardNotFound(id)) => {
-                tracing::info!(%id, "board disappeared on disk; reloading library");
+            Err(error @ (CoreError::NoteNotFound(_) | CoreError::BoardNotFound(_))) => {
+                tracing::info!(%error, "gone from the disk; reloading library");
                 self.reload_from_disk(cx);
                 None
             }
             Err(error) => {
-                self.toast_error(AppText::ActionFailed, &error, cx);
+                self.toast(self.explain(&error), true, cx);
                 None
             }
+        }
+    }
+
+    /// [`Self::report`] for a dialog that is about something: hands an error back for it to
+    /// show, unless that thing is gone, with which the dialog can only close.
+    fn answer(&mut self, result: Result<()>, cx: &mut Context<Self>) -> Result<()> {
+        if let Err(CoreError::NoteNotFound(_) | CoreError::BoardNotFound(_)) = result {
+            self.report(result, cx);
+            return Ok(());
+        }
+        result
+    }
+
+    /// Tells what has gone wrong.
+    pub fn explain(&self, error: &CoreError) -> String {
+        match error {
+            // The user typed these names; tell what is wrong with them.
+            CoreError::InvalidCategory(_) => {
+                self.locale.tr(TextKey::CategoryNameInvalid).to_owned()
+            }
+            CoreError::CategoryExists(_) => {
+                self.locale.tr(TextKey::CategoryAlreadyExists).to_owned()
+            }
+            // Nothing else is asked for that a group cannot do.
+            CoreError::InvalidGroup(_) => self.text_fmt(
+                AppText::WindowIsFull,
+                &[("count", &floret_core::groups::MAX_GROUP_MEMBERS)],
+            ),
+            error => self.text_fmt(AppText::ActionFailed, &[("error", error)]),
         }
     }
 
@@ -2174,16 +2156,16 @@ mod tests {
         let app = TestApp::start(&["first", "second"], cx);
         app.state.update(cx, |state, cx| {
             let category = |state: &AppState, id| state.note(id).expect("note").category.clone();
-            assert!(state.set_note_category(app.notes[0], " Work ", cx));
-            assert!(state.set_note_category(app.notes[1], "Work", cx));
+            assert!(state.file_notes(&[app.notes[0]], " Work ", cx));
+            assert!(state.file_notes(&[app.notes[1]], "Work", cx));
             assert!(
-                state.set_note_category(app.notes[1], "Work", cx),
+                state.file_notes(&[app.notes[1]], "Work", cx),
                 "already filed there"
             );
             assert_eq!(category(state, app.notes[0]), "Work");
             assert_eq!(category(state, app.notes[1]), "Work");
 
-            assert!(!state.set_note_category(app.notes[1], "a/b", cx));
+            assert!(!state.file_notes(&[app.notes[1]], "a/b", cx));
             assert_eq!(category(state, app.notes[1]), "Work");
             assert_eq!(state.categories().len(), 1);
         });
@@ -2201,15 +2183,24 @@ mod tests {
                 }
             })
         });
+        let text = |key: TextKey| Locale::English.tr(key).to_owned();
         app.state.update(cx, |state, cx| {
-            assert!(!state.set_note_category(app.notes[0], "a/b", cx));
-            assert!(state.create_category("Work", cx).is_some());
-            assert!(state.create_category("Work", cx).is_none());
+            assert!(!state.file_notes(&[app.notes[0]], "a/b", cx));
+            // A dialog shows it itself.
+            let invalid = state.file_notes_under(&[app.notes[0]], "a/b", cx);
+            state.create_category("Work", cx).expect("a category");
+            let taken = state.create_category("Work", cx);
+            let explained = [invalid.expect_err("no name"), taken.expect_err("taken")];
+            assert_eq!(
+                explained.map(|error| state.explain(&error)),
+                [
+                    text(TextKey::CategoryNameInvalid),
+                    text(TextKey::CategoryAlreadyExists)
+                ]
+            );
         });
         cx.run_until_parked();
-        let explained = [TextKey::CategoryNameInvalid, TextKey::CategoryAlreadyExists]
-            .map(|text| Locale::English.tr(text));
-        assert_eq!(*toasts.borrow(), explained);
+        assert_eq!(*toasts.borrow(), [text(TextKey::CategoryNameInvalid)]);
     }
 
     #[test]

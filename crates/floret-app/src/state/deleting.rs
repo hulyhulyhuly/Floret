@@ -128,7 +128,7 @@ impl AppState {
     }
 
     /// What `id` is called in a message.
-    fn shown_title(&self, id: Option<NoteId>) -> String {
+    pub(super) fn shown_title(&self, id: Option<NoteId>) -> String {
         let untitled = self.locale.tr(floret_core::i18n::TextKey::Untitled);
         let note = id.and_then(|id| self.note(id));
         note.map_or_default(|note| note.display_title(untitled))
@@ -150,9 +150,9 @@ mod tests {
             unreachable!()
         };
         app.state.update(cx, |state, cx| {
-            state.set_note_category(two, "Work", cx);
+            state.file_notes(&[two], "Work", cx);
             state.set_note_color(two, NoteColor::Pink, cx);
-            state.toggle_note_pinned(two, cx);
+            state.toggle_notes_pinned(&[two], cx);
         });
         let notes =
             |cx: &TestAppContext| app.state.read_with(cx, |state, _| state.notes().to_vec());
@@ -229,7 +229,7 @@ mod tests {
         };
         let leave = |cx: &mut TestAppContext| {
             app.state.update(cx, |state, cx| {
-                state.set_active_note(Some(app.notes[0]), cx)
+                state.set_active_note(Some(app.notes[0]), cx);
             });
             cx.run_until_parked();
         };
@@ -253,7 +253,7 @@ mod tests {
 
         let pinned = new_note(cx);
         app.state
-            .update(cx, |state, cx| state.toggle_note_pinned(pinned, cx));
+            .update(cx, |state, cx| state.toggle_notes_pinned(&[pinned], cx));
         leave(cx);
         assert!(exists(pinned, cx));
 

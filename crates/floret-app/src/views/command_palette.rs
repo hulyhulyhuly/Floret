@@ -1,8 +1,7 @@
 //! Floating command palette and quick switcher (`Ctrl/Cmd+J`).
 //!
-//! Typing searches both notes (title, category and excerpt) and built-in
-//! commands, ranked with [`floret_core::fuzzy::fuzzy_score`]. A leading `>`
-//! narrows the list to commands only.
+//! Typing searches both notes, by their names and by what they say, and built-in commands;
+//! see [`matching`]. A leading `>` narrows the list to commands only ([`commands`]).
 //!
 //! With [`PaletteContent::LinksOf`], it is the way to link a note with any other one
 //! instead: it offers nothing but notes, and checks those that are linked already. With
@@ -13,34 +12,38 @@
 //! ([`PaletteOverlay`]) and reports choices back via [`CommandPaletteEvent`] so it
 //! never depends on other windows or pane internals.
 
-use std::cmp::Ordering;
-use std::collections::HashSet;
+mod commands;
+mod matching;
 
-use floret_core::config::{ColorTheme, ThemePreference, ZoomStep};
-use floret_core::fuzzy::fuzzy_score;
-use floret_core::i18n::{Locale, TextKey};
-use floret_core::model::{NoteColor, NoteId, ViewMode};
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use floret_core::i18n::TextKey;
+use floret_core::model::NoteId;
+use floret_core::search::SearchQuery;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Render, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, hsla, size, transparent_black,
+    AnyElement, App, AppContext as _, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ListSizingBehavior, MouseButton,
+    ParentElement as _, Pixels, Render, ScrollStrategy, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
+    div, hsla, size, transparent_black, uniform_list,
 };
 
-use crate::actions::ShortcutId;
+pub use self::commands::PaletteCommand;
+use self::commands::{CommandEntry, all_commands};
+use self::matching::{MatchRef, NoteEntry, filter_entries, item_id, note_query, reselect};
 use crate::assets::Lucide;
 use crate::keymap::keys_of;
 use crate::state::{AppEvent, AppState, FloretAppGlobal};
 use crate::text::{AppText, tr, tr_app};
 use crate::theme::{note_palette_for, ui_rems};
-use crate::views::widgets::{color_dot, key_cap, keystroke_caps, row_excerpt};
-
-/// Maximum characters pulled from a note's body for search and subtitle display.
-const PALETTE_EXCERPT_CHARS: usize = 90;
+use crate::views::row_text::RowText;
+use crate::views::step_around;
+use crate::views::widgets::{color_dot, key_cap, keystroke_caps};
 
 /// A window smaller than this at 100 % UI scale, such as most tiles, gets the palette
 /// without its margins and hints.
@@ -48,6 +51,10 @@ const ROOMY: Size<f32> = Size {
     width: 440.,
     height: 420.,
 };
+/// How high a row is at 100 % UI scale, with the space below it, and how high all of them
+/// get before they scroll.
+const ROW_HEIGHT: f32 = 48.;
+const MAX_LIST_HEIGHT: f32 = 336.;
 
 /// What a palette offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,35 +94,59 @@ impl PaletteContent {
     fn has_commands(self) -> bool {
         self == Self::NotesAndCommands
     }
-}
 
-/// Built-in commands offered by the command palette.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaletteCommand {
-    NewNote,
-    QuickNote,
-    ToggleTile,
-    TogglePin,
-    CopyMarkdown,
-    LinkToNote,
-    CopyLink,
-    ImportMarkdown,
-    ExportMarkdown,
-    VersionHistory,
-    SetViewMode(ViewMode),
-    ShowBoard,
-    ToggleSidebar,
-    OpenSettings,
-    OpenShortcuts,
-    CheckForUpdates,
-    OpenAbout,
-    Zoom(ZoomStep),
-    SetColorTheme(ColorTheme),
-    SetTheme(ThemePreference),
+    fn commands(self, state: &AppState) -> Vec<CommandEntry> {
+        if self.has_commands() {
+            all_commands(state)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The notes that are offered, in the order of the sidebar but for those that come first.
+    fn notes(self, state: &AppState) -> Vec<NoteEntry> {
+        let untitled = state.locale().tr(TextKey::Untitled);
+        let is_offered = |id: NoteId| match self {
+            Self::NotesAndCommands | Self::BoardNotes => true,
+            Self::LinksOf(source) => id != source,
+            Self::JoinTile(host) => !state.tile_members(host).contains(&id),
+        };
+        let on_board: HashSet<NoteId> = state
+            .board()
+            .filter(|_| self == Self::BoardNotes)
+            .map_or_default(|board| board.cards().iter().map(|card| card.note).collect());
+        let is_checked = |id: NoteId| match self {
+            Self::LinksOf(source) => state.links_to(source, id),
+            Self::BoardNotes => on_board.contains(&id),
+            Self::NotesAndCommands | Self::JoinTile(_) => false,
+        };
+        let comes_first = |entry: &NoteEntry| match self {
+            Self::JoinTile(_) => state.windows.tile_windows.contains_key(&entry.id),
+            Self::NotesAndCommands | Self::LinksOf(_) => entry.is_checked,
+            Self::BoardNotes => !entry.is_checked,
+        };
+        let notes = state.notes().iter().filter(|note| is_offered(note.id));
+        let mut entries: Vec<_> = notes
+            .map(|note| {
+                // Reading it out of thousands of notes would take a while.
+                let title = state.digest(note.id).map(|digest| digest.title.clone());
+                NoteEntry {
+                    id: note.id,
+                    is_checked: is_checked(note.id),
+                    title: title
+                        .filter(|title| !title.is_empty())
+                        .map_or_else(|| untitled.into(), SharedString::from),
+                    category: note.category.clone().into(),
+                }
+            })
+            .collect();
+        entries.sort_by_key(|entry| !comes_first(entry));
+        entries
+    }
 }
 
 /// Events emitted by [`CommandPalette`] for its host window to handle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandPaletteEvent {
     /// Do with this note what the [`PaletteContent`] is for, and close the palette.
     SelectNote(NoteId),
@@ -123,476 +154,6 @@ pub enum CommandPaletteEvent {
     RunCommand(PaletteCommand),
     /// Dismiss the palette without running an action.
     Dismiss,
-}
-
-/// Cached note metadata so filtering on every keystroke never re-parses Markdown.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct NoteEntry {
-    id: NoteId,
-    color: NoteColor,
-    pinned: bool,
-    /// See [`PaletteContent::LinksOf`] and [`PaletteContent::BoardNotes`].
-    is_checked: bool,
-    title: SharedString,
-    category: SharedString,
-    excerpt: SharedString,
-}
-
-/// One built-in command row in the palette.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CommandEntry {
-    command: PaletteCommand,
-    icon: Lucide,
-    title: SharedString,
-    /// English fallback so English queries still match commands in CJK locales.
-    english_title: &'static str,
-    shortcut: Option<ShortcutId>,
-    active: bool,
-}
-
-/// Index into either `CommandPalette::notes` or `CommandPalette::commands`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MatchRef {
-    Note(usize),
-    Command(usize),
-}
-
-/// What a row stands for, independent of where the row currently is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ItemId {
-    Note(NoteId),
-    Command(PaletteCommand),
-}
-
-fn item_id(entry: MatchRef, notes: &[NoteEntry], commands: &[CommandEntry]) -> ItemId {
-    match entry {
-        MatchRef::Note(ix) => ItemId::Note(notes[ix].id),
-        MatchRef::Command(ix) => ItemId::Command(commands[ix].command),
-    }
-}
-
-/// The row to select after the list was rebuilt: the row now showing
-/// `selected`, so Enter still acts on what was highlighted, or else the old
-/// `index` clamped to the list.
-fn reselect(
-    matches: &[MatchRef],
-    notes: &[NoteEntry],
-    commands: &[CommandEntry],
-    selected: Option<ItemId>,
-    index: usize,
-) -> usize {
-    selected
-        .and_then(|id| {
-            matches
-                .iter()
-                .position(|&entry| item_id(entry, notes, commands) == id)
-        })
-        .unwrap_or_else(|| index.min(matches.len().saturating_sub(1)))
-}
-
-/// Splits `raw` into `(commands_only, search_text)`.
-/// A leading `>` switches to commands-only mode.
-fn parse_query(raw: &str) -> (bool, &str) {
-    let trimmed = raw.trim_start();
-    if let Some(rest) = trimmed.strip_prefix('>') {
-        (true, rest.trim())
-    } else {
-        (false, raw.trim())
-    }
-}
-
-/// Scores a note across its title, category, excerpt and title+category pair.
-fn score_note(query: &str, note: &NoteEntry) -> Option<i32> {
-    let title = fuzzy_score(query, &note.title).map(|s| s.saturating_add(120));
-    let category = (!note.category.is_empty())
-        .then(|| fuzzy_score(query, &note.category).map(|s| s.saturating_add(40)))
-        .flatten();
-    let excerpt = (!note.excerpt.is_empty())
-        .then(|| fuzzy_score(query, &note.excerpt))
-        .flatten();
-    let combined = (!note.category.is_empty())
-        .then(|| {
-            let text = format!("{} {}", note.title, note.category);
-            fuzzy_score(query, &text).map(|s| s.saturating_add(20))
-        })
-        .flatten();
-    [title, category, excerpt, combined]
-        .into_iter()
-        .flatten()
-        .max()
-}
-
-/// Scores a command against its localized title, with an English fallback.
-fn score_command(query: &str, command: &CommandEntry) -> Option<i32> {
-    let localized = fuzzy_score(query, &command.title).map(|s| s.saturating_add(120));
-    let english = (command.title.as_ref() != command.english_title)
-        .then(|| fuzzy_score(query, command.english_title).map(|s| s.saturating_add(100)))
-        .flatten();
-    localized.into_iter().chain(english).max()
-}
-
-/// Filters and ranks notes and commands for `raw_query`.
-fn filter_entries(
-    raw_query: &str,
-    notes: &[NoteEntry],
-    commands: &[CommandEntry],
-) -> Vec<MatchRef> {
-    let (commands_only, query) = if commands.is_empty() {
-        (false, raw_query.trim())
-    } else {
-        parse_query(raw_query)
-    };
-
-    if query.is_empty() {
-        let capacity = commands.len() + if commands_only { 0 } else { notes.len() };
-        let mut results = Vec::with_capacity(capacity);
-        if !commands_only {
-            results.extend((0..notes.len()).map(MatchRef::Note));
-        }
-        results.extend((0..commands.len()).map(MatchRef::Command));
-        return results;
-    }
-
-    let mut scored: Vec<(i32, MatchRef)> = Vec::new();
-    if !commands_only {
-        for (ix, note) in notes.iter().enumerate() {
-            if let Some(score) = score_note(query, note) {
-                scored.push((score, MatchRef::Note(ix)));
-            }
-        }
-    }
-    for (ix, command) in commands.iter().enumerate() {
-        if let Some(score) = score_command(query, command) {
-            scored.push((score, MatchRef::Command(ix)));
-        }
-    }
-    // Stable sort preserves note recency / command declaration order on ties.
-    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
-    scored.into_iter().map(|(_, entry)| entry).collect()
-}
-
-/// Advances the selected row by `delta` (`-1` or `1`), wrapping at both ends.
-fn step_selection(current: usize, len: usize, delta: isize) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    let current = current.min(len - 1);
-    match delta.cmp(&0) {
-        Ordering::Less => {
-            if current == 0 {
-                len - 1
-            } else {
-                current - 1
-            }
-        }
-        Ordering::Greater => {
-            if current + 1 >= len {
-                0
-            } else {
-                current + 1
-            }
-        }
-        Ordering::Equal => current,
-    }
-}
-
-fn note_secondary_hint(note: &NoteEntry, uncategorized: &'static str) -> SharedString {
-    match (note.category.is_empty(), note.excerpt.is_empty()) {
-        (false, false) => format!("{} · {}", note.category, note.excerpt).into(),
-        (false, true) => note.category.clone(),
-        (true, false) => note.excerpt.clone(),
-        (true, true) => uncategorized.into(),
-    }
-}
-
-fn snapshot_notes(content: PaletteContent, state: &AppState) -> Vec<NoteEntry> {
-    let untitled = state.locale().tr(TextKey::Untitled);
-    let is_offered = |id: NoteId| match content {
-        PaletteContent::NotesAndCommands | PaletteContent::BoardNotes => true,
-        PaletteContent::LinksOf(source) => id != source,
-        PaletteContent::JoinTile(host) => !state.tile_members(host).contains(&id),
-    };
-    let on_board: HashSet<NoteId> = state
-        .board()
-        .filter(|_| content == PaletteContent::BoardNotes)
-        .map_or_default(|board| board.cards().iter().map(|card| card.note).collect());
-    let is_checked = |id: NoteId| match content {
-        PaletteContent::LinksOf(source) => state.links_to(source, id),
-        PaletteContent::BoardNotes => on_board.contains(&id),
-        PaletteContent::NotesAndCommands | PaletteContent::JoinTile(_) => false,
-    };
-    let comes_first = |entry: &NoteEntry| match content {
-        PaletteContent::JoinTile(_) => state.windows.tile_windows.contains_key(&entry.id),
-        PaletteContent::NotesAndCommands | PaletteContent::LinksOf(_) => entry.is_checked,
-        PaletteContent::BoardNotes => !entry.is_checked,
-    };
-    let mut entries: Vec<NoteEntry> = state
-        .notes()
-        .iter()
-        .filter(|note| is_offered(note.id))
-        .map(|note| {
-            let title = note.display_title(untitled);
-            let raw_excerpt = note.excerpt(PALETTE_EXCERPT_CHARS + title.chars().count());
-            let excerpt = row_excerpt(&raw_excerpt, &title);
-            NoteEntry {
-                id: note.id,
-                color: note.color,
-                pinned: note.pinned,
-                is_checked: is_checked(note.id),
-                title: title.into(),
-                category: note.category.clone().into(),
-                excerpt: excerpt.into(),
-            }
-        })
-        .collect();
-    // The order of the sidebar otherwise.
-    entries.sort_by_key(|entry| !comes_first(entry));
-    entries
-}
-
-fn build_commands(content: PaletteContent, state: &AppState) -> Vec<CommandEntry> {
-    if !content.has_commands() {
-        return Vec::new();
-    }
-    let locale = state.locale();
-    let active_note = state.active_note();
-    let tile_open =
-        active_note.is_some_and(|note| state.windows.tile_windows.contains_key(&note.id));
-    let view_mode = state.view_mode();
-    let theme = state.config().theme;
-
-    let core_cmd = |command: PaletteCommand,
-                    icon: Lucide,
-                    key: TextKey,
-                    shortcut: Option<ShortcutId>,
-                    active: bool| CommandEntry {
-        command,
-        icon,
-        title: locale.tr(key).into(),
-        english_title: Locale::English.tr(key),
-        shortcut,
-        active,
-    };
-    let app_cmd = |command: PaletteCommand,
-                   icon: Lucide,
-                   key: AppText,
-                   shortcut: Option<ShortcutId>,
-                   active: bool| CommandEntry {
-        command,
-        icon,
-        title: key.get(locale).into(),
-        english_title: key.get(Locale::English),
-        shortcut,
-        active,
-    };
-
-    let mut commands = Vec::with_capacity(20);
-    commands.push(core_cmd(
-        PaletteCommand::NewNote,
-        Lucide::SquarePen,
-        TextKey::NewNote,
-        Some(ShortcutId::NewNote),
-        false,
-    ));
-    commands.push(app_cmd(
-        PaletteCommand::QuickNote,
-        Lucide::NotebookPen,
-        AppText::PaletteNewQuickNote,
-        Some(ShortcutId::QuickNote),
-        false,
-    ));
-    if let Some(note) = active_note {
-        commands.push(core_cmd(
-            PaletteCommand::ToggleTile,
-            Lucide::StickyNote,
-            if tile_open {
-                TextKey::CloseTile
-            } else {
-                TextKey::PinAsTile
-            },
-            Some(ShortcutId::MainTile),
-            tile_open,
-        ));
-        commands.push(core_cmd(
-            PaletteCommand::TogglePin,
-            if note.pinned {
-                Lucide::PinOff
-            } else {
-                Lucide::Pin
-            },
-            if note.pinned {
-                TextKey::Unpin
-            } else {
-                TextKey::Pin
-            },
-            Some(ShortcutId::MainPin),
-            note.pinned,
-        ));
-        commands.push(core_cmd(
-            PaletteCommand::CopyMarkdown,
-            Lucide::Clipboard,
-            TextKey::CopyMarkdown,
-            Some(ShortcutId::MainCopy),
-            false,
-        ));
-        commands.push(app_cmd(
-            PaletteCommand::LinkToNote,
-            Lucide::Link,
-            AppText::LinkToNote,
-            Some(ShortcutId::MainLink),
-            false,
-        ));
-        commands.push(app_cmd(
-            PaletteCommand::CopyLink,
-            Lucide::Clipboard,
-            AppText::CopyLink,
-            None,
-            false,
-        ));
-    }
-    commands.push(core_cmd(
-        PaletteCommand::ImportMarkdown,
-        Lucide::Download,
-        TextKey::ImportMarkdown,
-        Some(ShortcutId::MainImport),
-        false,
-    ));
-    if active_note.is_some() {
-        commands.push(core_cmd(
-            PaletteCommand::ExportMarkdown,
-            Lucide::Upload,
-            TextKey::ExportMarkdown,
-            Some(ShortcutId::MainExport),
-            false,
-        ));
-        commands.push(app_cmd(
-            PaletteCommand::VersionHistory,
-            Lucide::RotateCcwClock,
-            AppText::VersionHistory,
-            None,
-            false,
-        ));
-    }
-    commands.push(app_cmd(
-        PaletteCommand::SetViewMode(ViewMode::Edit),
-        Lucide::PencilLine,
-        AppText::PaletteModeEdit,
-        Some(ShortcutId::MainEditMode),
-        view_mode == ViewMode::Edit,
-    ));
-    commands.push(app_cmd(
-        PaletteCommand::SetViewMode(ViewMode::Split),
-        Lucide::Columns2,
-        AppText::PaletteModeSplit,
-        Some(ShortcutId::MainSplitMode),
-        view_mode == ViewMode::Split,
-    ));
-    commands.push(app_cmd(
-        PaletteCommand::SetViewMode(ViewMode::Preview),
-        Lucide::BookOpenText,
-        AppText::PaletteModePreview,
-        Some(ShortcutId::MainPreviewMode),
-        view_mode == ViewMode::Preview,
-    ));
-    if state.config().board_view {
-        commands.push(app_cmd(
-            PaletteCommand::ShowBoard,
-            Lucide::Workflow,
-            AppText::PaletteModeBoard,
-            Some(ShortcutId::MainBoard),
-            state.board().is_some(),
-        ));
-    }
-    commands.push(app_cmd(
-        PaletteCommand::ToggleSidebar,
-        Lucide::PanelLeft,
-        AppText::ToggleSidebar,
-        Some(ShortcutId::MainSidebar),
-        false,
-    ));
-    commands.push(core_cmd(
-        PaletteCommand::OpenSettings,
-        Lucide::Settings,
-        TextKey::Settings,
-        Some(ShortcutId::Settings),
-        false,
-    ));
-    commands.push(app_cmd(
-        PaletteCommand::OpenShortcuts,
-        Lucide::Keyboard,
-        AppText::KeyboardShortcuts,
-        Some(ShortcutId::ShortcutsReference),
-        false,
-    ));
-    commands.push(app_cmd(
-        PaletteCommand::CheckForUpdates,
-        Lucide::Download,
-        AppText::CheckForUpdates,
-        None,
-        false,
-    ));
-    commands.push(core_cmd(
-        PaletteCommand::OpenAbout,
-        Lucide::Info,
-        TextKey::SettingsAbout,
-        Some(ShortcutId::About),
-        false,
-    ));
-    commands.push(app_cmd(
-        PaletteCommand::Zoom(ZoomStep::In),
-        Lucide::ZoomIn,
-        AppText::ZoomIn,
-        Some(ShortcutId::ZoomIn),
-        false,
-    ));
-    commands.push(app_cmd(
-        PaletteCommand::Zoom(ZoomStep::Out),
-        Lucide::ZoomOut,
-        AppText::ZoomOut,
-        Some(ShortcutId::ZoomOut),
-        false,
-    ));
-    commands.push(app_cmd(
-        PaletteCommand::Zoom(ZoomStep::Reset),
-        Lucide::RotateCcw,
-        AppText::ZoomReset,
-        Some(ShortcutId::ZoomReset),
-        false,
-    ));
-    for color_theme in ColorTheme::ALL {
-        commands.push(app_cmd(
-            PaletteCommand::SetColorTheme(color_theme),
-            Lucide::Palette,
-            match color_theme {
-                ColorTheme::Floret => AppText::PaletteThemeFloret,
-                ColorTheme::KohakuGems => AppText::PaletteThemeKohakuGems,
-            },
-            None,
-            color_theme == state.config().color_theme,
-        ));
-    }
-    commands.push(app_cmd(
-        PaletteCommand::SetTheme(ThemePreference::System),
-        Lucide::Monitor,
-        AppText::PaletteColorModeSystem,
-        None,
-        theme == ThemePreference::System,
-    ));
-    commands.push(app_cmd(
-        PaletteCommand::SetTheme(ThemePreference::Light),
-        Lucide::Sun,
-        AppText::PaletteColorModeLight,
-        None,
-        theme == ThemePreference::Light,
-    ));
-    commands.push(app_cmd(
-        PaletteCommand::SetTheme(ThemePreference::Dark),
-        Lucide::Moon,
-        AppText::PaletteColorModeDark,
-        None,
-        theme == ThemePreference::Dark,
-    ));
-    commands
 }
 
 /// A palette over a window. The view of the window keeps it as long as it is open.
@@ -642,13 +203,18 @@ impl PaletteOverlay {
 
 /// Modal command palette / quick switcher overlay.
 pub struct CommandPalette {
+    app: Entity<AppState>,
     content: PaletteContent,
     input: Entity<InputState>,
-    scroll_handle: ScrollHandle,
+    scroll: UniformListScrollHandle,
     notes: Vec<NoteEntry>,
     commands: Vec<CommandEntry>,
     matches: Vec<MatchRef>,
     selected: usize,
+    /// What the notes are searched for.
+    words: Vec<String>,
+    /// What the rows of notes say, of those that have been in sight.
+    texts: HashMap<NoteId, RowText>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -667,66 +233,75 @@ impl CommandPalette {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         input.update(cx, |input, cx| input.focus(window, cx));
 
-        let (notes, commands) = {
-            let state = app.read(cx);
-            (
-                snapshot_notes(content, state),
-                build_commands(content, state),
-            )
-        };
-        let matches = filter_entries("", &notes, &commands);
-
         let subscriptions = vec![
-            cx.subscribe_in(&input, window, |this, input, event, _, cx| {
+            cx.subscribe_in(&input, window, |this, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
-                    let query = input.read(cx).value();
-                    this.update_matches(&query, cx);
+                    // It starts at the best match.
+                    this.selected = 0;
+                    this.find(cx);
+                    this.scroll_to_selected();
+                    cx.notify();
                 }
             }),
             cx.subscribe_in(
                 &app,
                 window,
-                move |this, app, event, window, cx| match event {
+                move |this, _, event, window, cx| match event {
                     // The active note decides which commands exist and how they read.
                     AppEvent::NotesChanged
                     | AppEvent::LibraryReplaced
-                    | AppEvent::ActiveNoteChanged(_) => {
-                        this.refresh_catalog(app, cx);
-                    }
+                    | AppEvent::ActiveNoteChanged(_) => this.refresh_catalog(cx),
                     AppEvent::ConfigChanged => {
                         let placeholder = tr_app(cx, content.placeholder());
                         this.input.update(cx, |input, cx| {
                             input.set_placeholder(placeholder, window, cx);
                         });
-                        this.refresh_catalog(app, cx);
+                        this.refresh_catalog(cx);
                     }
                     _ => {}
                 },
             ),
         ];
 
-        Self {
+        let state = app.read(cx);
+        let mut palette = Self {
+            notes: content.notes(state),
+            commands: content.commands(state),
+            app,
             content,
             input,
-            scroll_handle: ScrollHandle::new(),
-            notes,
-            commands,
-            matches,
+            scroll: UniformListScrollHandle::new(),
+            matches: Vec::new(),
             selected: 0,
+            words: Vec::new(),
+            texts: HashMap::new(),
             _subscriptions: subscriptions,
-        }
+        };
+        palette.find(cx);
+        palette
     }
 
-    fn refresh_catalog(&mut self, app: &Entity<AppState>, cx: &mut Context<Self>) {
+    /// Works out what matches the text in the field.
+    fn find(&mut self, cx: &App) {
+        let state = self.app.read(cx);
+        let query = self.input.read(cx).value();
+        self.matches = filter_entries(&query, &self.notes, &self.commands, |query| {
+            state.find_notes(query)
+        });
+        self.words = SearchQuery::parse(note_query(&query, self.content.has_commands())).terms();
+        self.texts.clear();
+    }
+
+    /// Follows the notes, without letting go of what is selected.
+    fn refresh_catalog(&mut self, cx: &mut Context<Self>) {
         let selected = self
             .matches
             .get(self.selected)
             .map(|&entry| item_id(entry, &self.notes, &self.commands));
-        let state = app.read(cx);
-        self.notes = snapshot_notes(self.content, state);
-        self.commands = build_commands(self.content, state);
-        let query = self.input.read(cx).value();
-        self.matches = filter_entries(&query, &self.notes, &self.commands);
+        let state = self.app.read(cx);
+        self.notes = self.content.notes(state);
+        self.commands = self.content.commands(state);
+        self.find(cx);
         let index = reselect(
             &self.matches,
             &self.notes,
@@ -736,48 +311,36 @@ impl CommandPalette {
         );
         if index != self.selected {
             self.selected = index;
-            self.scroll_handle.scroll_to_item(index);
+            self.scroll_to_selected();
         }
         cx.notify();
     }
 
-    /// Filters for a newly typed query, starting at the best match.
-    fn update_matches(&mut self, query: &str, cx: &mut Context<Self>) {
-        self.matches = filter_entries(query, &self.notes, &self.commands);
-        self.selected = 0;
+    fn scroll_to_selected(&self) {
+        self.scroll
+            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+    }
+
+    /// The first row follows the last.
+    fn move_selection(&mut self, rows: isize, cx: &mut Context<Self>) {
         if !self.matches.is_empty() {
-            self.scroll_handle.scroll_to_item(0);
+            self.selected = step_around(self.selected, rows, self.matches.len());
+            self.scroll_to_selected();
+            cx.notify();
         }
-        cx.notify();
     }
 
-    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.matches.is_empty() {
-            return;
-        }
-        self.selected = step_selection(self.selected, self.matches.len(), delta);
-        self.scroll_handle.scroll_to_item(self.selected);
-        cx.notify();
-    }
-
-    fn execute_selected(&mut self, cx: &mut Context<Self>) {
-        self.execute_at(self.selected, cx);
-    }
-
-    fn execute_at(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(&entry) = self.matches.get(index) else {
-            return;
-        };
-        let event = match entry {
-            MatchRef::Note(note_ix) => CommandPaletteEvent::SelectNote(self.notes[note_ix].id),
-            MatchRef::Command(cmd_ix) => {
-                CommandPaletteEvent::RunCommand(self.commands[cmd_ix].command)
+    fn execute_at(&self, index: usize, cx: &mut Context<Self>) {
+        cx.emit(match self.matches.get(index) {
+            Some(MatchRef::Note(note)) => CommandPaletteEvent::SelectNote(self.notes[*note].id),
+            Some(MatchRef::Command(command)) => {
+                CommandPaletteEvent::RunCommand(self.commands[*command].command.clone())
             }
-        };
-        cx.emit(event);
+            None => return,
+        });
     }
 
-    fn dismiss(&mut self, cx: &mut Context<Self>) {
+    fn dismiss(cx: &mut Context<Self>) {
         cx.emit(CommandPaletteEvent::Dismiss);
     }
 
@@ -787,180 +350,155 @@ impl CommandPalette {
             return;
         }
         match keystroke.key.as_str() {
-            "escape" => {
-                cx.stop_propagation();
-                self.dismiss(cx);
-            }
-            "up" => {
-                cx.stop_propagation();
-                self.move_selection(-1, cx);
-            }
-            "down" => {
-                cx.stop_propagation();
-                self.move_selection(1, cx);
-            }
-            "enter" => {
-                cx.stop_propagation();
-                self.execute_selected(cx);
-            }
-            _ => {}
+            "escape" => Self::dismiss(cx),
+            "up" => self.move_selection(-1, cx),
+            "down" => self.move_selection(1, cx),
+            "enter" => self.execute_at(self.selected, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    // ----- Rendering -----------------------------------------------------------
+
+    fn render_row(&mut self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let row = match *self.matches.get(index)? {
+            MatchRef::Note(note) => self.note_row(note, cx)?,
+            MatchRef::Command(command) => self.command_row(command, index == self.selected, cx),
+        };
+        Some(self.render_frame(index, row, cx))
+    }
+
+    /// `None` for a note that has just gone.
+    fn note_row(&mut self, index: usize, cx: &App) -> Option<Row> {
+        let entry = &self.notes[index];
+        let note = self.app.read(cx).note(entry.id)?;
+        let text = self.texts.entry(entry.id).or_default();
+        text.read(note, tr(cx, TextKey::Untitled), &self.words);
+        let excerpt = text.marked_excerpt(cx);
+        let category = match (entry.category.is_empty(), &excerpt) {
+            (false, _) => Some(entry.category.clone()),
+            (true, None) => Some(tr(cx, TextKey::Uncategorized).into()),
+            (true, Some(_)) => None,
+        };
+        let is_both = category.is_some() && excerpt.is_some();
+        let details = h_flex()
+            .gap_1()
+            .children(category.map(|category| {
+                // The text is what tells notes of one category apart.
+                div()
+                    .min_w_0()
+                    .when(is_both, |this| this.max_w(ui_rems(160.)).flex_none())
+                    .truncate()
+                    .child(category)
+            }))
+            .when(is_both, |this| this.child("·"))
+            .children(excerpt.map(|excerpt| div().flex_1().min_w_0().truncate().child(excerpt)));
+        let theme = cx.theme();
+        Some(Row {
+            accent: note_palette_for(note.color, cx).dot,
+            symbol: color_dot(note.color, ui_rems(9.), cx).into_any_element(),
+            title: text.marked_title(cx).into_any_element(),
+            details: details.into_any_element(),
+            badges: h_flex()
+                .gap_2()
+                .when(note.pinned, |this| {
+                    let icon = Icon::new(Lucide::Pin).xsmall();
+                    this.child(icon.text_color(theme.muted_foreground))
+                })
+                .when(entry.is_checked, |this| {
+                    this.child(Icon::new(Lucide::Check).xsmall().text_color(theme.link))
+                })
+                .into_any_element(),
+        })
+    }
+
+    fn command_row(&self, index: usize, is_selected: bool, cx: &App) -> Row {
+        let entry = &self.commands[index];
+        let theme = cx.theme();
+        let color = if is_selected {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
+        let key = entry
+            .shortcut
+            .and_then(|shortcut| keys_of(shortcut, cx).first());
+        Row {
+            // Not `primary`, which is there to be written on.
+            accent: theme.link,
+            symbol: Icon::new(entry.icon)
+                .small()
+                .text_color(color)
+                .into_any_element(),
+            title: entry.title.clone().into_any_element(),
+            details: tr_app(cx, AppText::PaletteKindCommand).into_any_element(),
+            badges: h_flex()
+                .gap_2()
+                .when(entry.is_active, |this| {
+                    this.child(Icon::new(Lucide::Check).xsmall().text_color(theme.link))
+                })
+                .children(key.map(|key| keystroke_caps(&key.keystroke, cx)))
+                .into_any_element(),
         }
     }
 
-    fn render_row(&self, ix: usize, entry: MatchRef, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let is_selected = ix == self.selected;
-
-        match entry {
-            MatchRef::Note(note_ix) => {
-                let note = &self.notes[note_ix];
-                let palette = note_palette_for(note.color, cx);
-                let secondary = note_secondary_hint(note, tr(cx, TextKey::Uncategorized));
+    fn render_frame(&self, index: usize, row: Row, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let is_selected = index == self.selected;
+        let frame = h_flex()
+            .id(("palette-row", index))
+            .debug_selector(move || format!("palette-row-{index}"))
+            .size_full()
+            .px_2()
+            .gap_2()
+            .items_center()
+            .rounded(theme.radius)
+            .cursor_pointer()
+            .border_l_2()
+            .border_color(if is_selected {
+                row.accent
+            } else {
+                transparent_black()
+            })
+            .when(is_selected, |this| this.bg(theme.list_active))
+            .hover(|this| this.bg(theme.list_hover))
+            .child(
                 h_flex()
-                    .id(("palette-row", ix))
-                    .mx_1()
-                    .px_2()
-                    .py_1p5()
-                    .gap_2()
+                    .flex_none()
+                    .w(ui_rems(18.))
                     .items_center()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .border_l_2()
-                    .border_color(if is_selected {
-                        palette.dot
-                    } else {
-                        transparent_black()
-                    })
-                    .when(is_selected, |this| this.bg(theme.list_active))
-                    .hover(|this| this.bg(theme.list_hover))
+                    .justify_center()
+                    .child(row.symbol),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().text_sm().font_medium().child(row.title))
                     .child(
                         div()
-                            .flex_none()
-                            .w(ui_rems(18.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(color_dot(note.color, ui_rems(9.), cx)),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_medium()
-                                    .child(note.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(secondary),
-                            ),
-                    )
-                    .when(note.pinned, |this| {
-                        this.child(
-                            Icon::new(Lucide::Pin)
-                                .xsmall()
-                                .text_color(theme.muted_foreground),
-                        )
-                    })
-                    .when(note.is_checked, |this| {
-                        this.child(Icon::new(Lucide::Check).xsmall().text_color(theme.link))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.execute_at(ix, cx);
-                    }))
-                    .into_any_element()
-            }
-            MatchRef::Command(cmd_ix) => {
-                let cmd = &self.commands[cmd_ix];
-                let kind_label = tr_app(cx, AppText::PaletteKindCommand);
-                h_flex()
-                    .id(("palette-row", ix))
-                    .mx_1()
-                    .px_2()
-                    .py_1p5()
-                    .gap_2()
-                    .items_center()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .border_l_2()
-                    // Not `primary`, which is there to be written on.
-                    .border_color(if is_selected {
-                        theme.link
-                    } else {
-                        transparent_black()
-                    })
-                    .when(is_selected, |this| this.bg(theme.list_active))
-                    .hover(|this| this.bg(theme.list_hover))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(ui_rems(18.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(cmd.icon).small().text_color(if is_selected {
-                                theme.foreground
-                            } else {
-                                theme.muted_foreground
-                            })),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_medium()
-                                    .child(cmd.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(kind_label),
-                            ),
-                    )
-                    .when(cmd.active, |this| {
-                        this.child(Icon::new(Lucide::Check).xsmall().text_color(theme.link))
-                    })
-                    .children(cmd.shortcut.and_then(|shortcut| {
-                        let key = keys_of(shortcut, cx).first()?;
-                        Some(keystroke_caps(&key.keystroke, cx))
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.execute_at(ix, cx);
-                    }))
-                    .into_any_element()
-            }
-        }
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(row.details),
+                    ),
+            )
+            .child(div().flex_none().child(row.badges))
+            .on_click(cx.listener(move |this, _, _, cx| this.execute_at(index, cx)));
+        div()
+            .w_full()
+            .h(ui_rems(ROW_HEIGHT))
+            .px_1()
+            .pb_0p5()
+            .child(frame)
+            .into_any_element()
     }
-}
 
-impl Render for CommandPalette {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let is_roomy = has_room(window.viewport_size(), window.rem_size());
-        let has_commands = self.content.has_commands();
-        let choose_hint = tr_app(cx, self.content.choose_hint());
-        let backdrop = hsla(0., 0., 0., if theme.is_dark() { 0.45 } else { 0.22 });
-        let rows: Vec<AnyElement> = self
-            .matches
-            .iter()
-            .enumerate()
-            .map(|(ix, &entry)| self.render_row(ix, entry, cx))
-            .collect();
-
-        let results = if rows.is_empty() {
-            div()
+    /// The matches. Only those in sight are built, however many there are.
+    fn render_matches(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.matches.is_empty() {
+            return div()
                 .flex_none()
                 .py_8()
                 .px_4()
@@ -968,37 +506,53 @@ impl Render for CommandPalette {
                 .items_center()
                 .justify_center()
                 .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(if has_commands {
+                .text_color(cx.theme().muted_foreground)
+                .child(if self.content.has_commands() {
                     tr_app(cx, AppText::CommandPaletteNoResults)
                 } else {
                     tr(cx, TextKey::NoSearchResults)
                 })
-                .into_any_element()
-        } else {
-            v_flex()
-                .relative()
-                .flex_initial()
-                .min_h_0()
-                .w_full()
-                .child(
-                    v_flex()
-                        .id("command-palette-list")
-                        .flex_initial()
-                        .min_h_0()
-                        .w_full()
-                        .max_h(ui_rems(336.))
-                        .py_1()
-                        .gap_0p5()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll_handle)
-                        .children(rows),
-                )
-                .vertical_scrollbar(&self.scroll_handle)
-                .into_any_element()
-        };
+                .into_any_element();
+        }
+        let rows = uniform_list(
+            "command-palette-list",
+            self.matches.len(),
+            cx.processor(|this, rows: Range<usize>, _, cx| {
+                let row = |index| {
+                    let row = this.render_row(index, cx);
+                    row.unwrap_or_else(|| Empty.into_any_element())
+                };
+                rows.map(row).collect()
+            }),
+        );
+        v_flex()
+            .relative()
+            .flex_initial()
+            .min_h_0()
+            .w_full()
+            .max_h(ui_rems(MAX_LIST_HEIGHT))
+            .py_1()
+            .child(
+                rows.with_sizing_behavior(ListSizingBehavior::Infer)
+                    .track_scroll(&self.scroll)
+                    .flex_initial()
+                    .min_h_0()
+                    .w_full(),
+            )
+            .vertical_scrollbar(&self.scroll)
+            .into_any_element()
+    }
 
-        let footer = h_flex()
+    fn render_footer(&self, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let hint = |key: &'static str, text: &'static str| {
+            h_flex()
+                .gap_1()
+                .items_center()
+                .child(key_cap(key, cx))
+                .child(text)
+        };
+        h_flex()
             .flex_none()
             .px_3()
             .py_1p5()
@@ -1009,37 +563,33 @@ impl Render for CommandPalette {
             .bg(theme.secondary)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(key_cap("↑↓", cx))
-                    .child(tr_app(cx, AppText::PaletteHintNavigate)),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(key_cap("↵", cx))
-                    .child(choose_hint),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(key_cap("Esc", cx))
-                    .child(tr(cx, TextKey::Close)),
-            )
-            .when(has_commands, |this| {
-                this.child(div().flex_1()).child(
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .child(key_cap(">", cx))
-                        .child(tr_app(cx, AppText::PaletteHintCommands)),
-                )
-            });
+            .child(hint("↑↓", tr_app(cx, AppText::PaletteHintNavigate)))
+            .child(hint("↵", tr_app(cx, self.content.choose_hint())))
+            .child(hint("Esc", tr(cx, TextKey::Close)))
+            .when(self.content.has_commands(), |this| {
+                this.child(div().flex_1())
+                    .child(hint(">", tr_app(cx, AppText::PaletteHintCommands)))
+            })
+    }
+}
 
+/// What makes one row different from the others.
+struct Row {
+    /// At the edge of the row while it is selected.
+    accent: Hsla,
+    symbol: AnyElement,
+    title: AnyElement,
+    details: AnyElement,
+    badges: AnyElement,
+}
+
+impl Render for CommandPalette {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_roomy = has_room(window.viewport_size(), window.rem_size());
+        let matches = self.render_matches(cx);
+        let footer = is_roomy.then(|| self.render_footer(cx));
+        let theme = cx.theme();
+        let backdrop = hsla(0., 0., 0., if theme.is_dark() { 0.45 } else { 0.22 });
         v_flex()
             .id("command-palette-overlay")
             .relative()
@@ -1060,12 +610,13 @@ impl Render for CommandPalette {
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.dismiss(cx)),
+                        cx.listener(|_, _, _, cx| Self::dismiss(cx)),
                     ),
             )
             .child(
                 v_flex()
                     .id("command-palette-card")
+                    .debug_selector(|| "palette".into())
                     .relative()
                     .flex_initial()
                     .w(ui_rems(520.))
@@ -1099,8 +650,8 @@ impl Render for CommandPalette {
                                     ),
                             ),
                     )
-                    .child(results)
-                    .when(is_roomy, |this| this.child(footer)),
+                    .child(matches)
+                    .children(footer),
             )
     }
 }
@@ -1114,168 +665,79 @@ fn has_room(window: Size<Pixels>, rem: Pixels) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use floret_core::model::NoteColor;
+    use gpui_kit::{AnyWindowHandle, TestAppContext, px};
 
-    fn sample_note(title: &str, category: &str, excerpt: &str) -> NoteEntry {
-        NoteEntry {
-            id: NoteId::new(),
-            color: NoteColor::Yellow,
-            pinned: false,
-            is_checked: false,
-            title: title.to_owned().into(),
-            category: category.to_owned().into(),
-            excerpt: excerpt.to_owned().into(),
+    use crate::actions::OpenCommandPalette;
+    use crate::test_app::{TestApp, act_and_type, bounds, click, press};
+
+    fn keys(window: AnyWindowHandle, keys: &[&str], cx: &mut TestAppContext) {
+        for key in keys {
+            press(window, key, cx);
+            cx.run_until_parked();
         }
     }
 
-    fn sample_cmd(
-        command: PaletteCommand,
-        title: &str,
-        english_title: &'static str,
-    ) -> CommandEntry {
-        CommandEntry {
-            command,
-            icon: Lucide::Command,
-            title: title.to_owned().into(),
-            english_title,
-            shortcut: None,
-            active: false,
+    #[gpui_kit::test]
+    fn it_finds_what_a_note_says_far_below_its_title(cx: &mut TestAppContext) {
+        let far = format!("# Shopping\n\n{}\n\nneedle", "hay ".repeat(400));
+        let app = TestApp::start(&["# Other", &far, "# Last"], cx);
+        let window = app.open_main(cx);
+        act_and_type(window, OpenCommandPalette, "needle", cx);
+        keys(window, &["enter"], cx);
+        assert_eq!(app.active(cx), app.notes[1]);
+        assert!(bounds(window, "palette", cx).is_none());
+        // What is typed goes on in its text.
+        act_and_type(window, OpenCommandPalette, "is:pinned", cx);
+        assert!(bounds(window, "palette-row-0", cx).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn only_the_rows_in_sight_are_built_and_the_keys_scroll(cx: &mut TestAppContext) {
+        let bodies: Vec<_> = (0..200).map(|n| format!("note {n}")).collect();
+        let bodies: Vec<_> = bodies.iter().map(String::as_str).collect();
+        let app = TestApp::start(&bodies, cx);
+        let window = app.open_main(cx);
+        cx.dispatch_action(window, OpenCommandPalette);
+        cx.run_until_parked();
+        assert!(bounds(window, "palette-row-0", cx).is_some());
+        assert!(bounds(window, "palette-row-20", cx).is_none());
+        for _ in 0..20 {
+            keys(window, &["down"], cx);
         }
+        let row = bounds(window, "palette-row-20", cx).expect("in sight");
+        let palette = bounds(window, "palette", cx).expect("drawn");
+        assert!(row.bottom() <= palette.bottom());
+        assert!(bounds(window, "palette-row-0", cx).is_none());
+        // Few rows take little room.
+        cx.simulate_input(window, "199");
+        cx.run_until_parked();
+        let row = bounds(window, "palette-row-0", cx).expect("drawn");
+        let palette_now = bounds(window, "palette", cx).expect("drawn");
+        assert!(palette_now.size.height < palette.size.height - row.size.height * 3.);
+        assert!(row.size.height > px(30.));
+        click(window, row.center(), cx);
+        cx.run_until_parked();
+        assert_eq!(app.active(cx), app.notes[199]);
     }
 
-    #[test]
-    fn parse_query_detects_commands_only_prefix() {
-        assert_eq!(parse_query(""), (false, ""));
-        assert_eq!(parse_query("  notes  "), (false, "notes"));
-        assert_eq!(parse_query(">"), (true, ""));
-        assert_eq!(parse_query("  >  dark  "), (true, "dark"));
-        assert_eq!(parse_query(">theme"), (true, "theme"));
-    }
+    #[gpui_kit::test]
+    fn a_note_can_be_colored_filed_and_deleted(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["one", "two"], cx);
+        app.state.update(cx, |state, cx| {
+            state.create_category("Work", cx).expect("a new category");
+        });
+        let window = app.open_main(cx);
+        act_and_type(window, OpenCommandPalette, ">note color: pink", cx);
+        keys(window, &["enter"], cx);
+        act_and_type(window, OpenCommandPalette, ">move to work", cx);
+        keys(window, &["enter"], cx);
+        let note = app.on_disk(app.notes[1]);
+        assert_eq!((note.color, &*note.category), (NoteColor::Pink, "Work"));
 
-    #[test]
-    fn empty_query_lists_notes_then_commands_unless_prefixed() {
-        let notes = [sample_note("First", "", ""), sample_note("Second", "", "")];
-        let commands = [
-            sample_cmd(PaletteCommand::NewNote, "New Note", "New Note"),
-            sample_cmd(PaletteCommand::OpenSettings, "Settings", "Settings"),
-        ];
-
-        assert_eq!(
-            filter_entries("", &notes, &commands),
-            [
-                MatchRef::Note(0),
-                MatchRef::Note(1),
-                MatchRef::Command(0),
-                MatchRef::Command(1),
-            ]
-        );
-        assert_eq!(
-            filter_entries(">", &notes, &commands),
-            [MatchRef::Command(0), MatchRef::Command(1)]
-        );
-    }
-
-    #[test]
-    fn fuzzy_ranking_prefers_title_matches_and_supports_cjk_and_english_fallback() {
-        let notes = [
-            sample_note("Shopping List", "Home", "Buy dark chocolate"),
-            sample_note("專案規劃", "工作", "第三季里程碑"),
-        ];
-        let commands = [
-            sample_cmd(
-                PaletteCommand::SetTheme(ThemePreference::Dark),
-                "深淺模式：深色",
-                "Color Mode: Dark",
-            ),
-            sample_cmd(PaletteCommand::OpenSettings, "設定", "Settings"),
-        ];
-
-        // "dark" matches the command's English fallback above an excerpt-only note match.
-        let results = filter_entries("dark", &notes, &commands);
-        assert_eq!(results, [MatchRef::Command(0), MatchRef::Note(0)]);
-
-        // Commands-only mode excludes notes even when they match.
-        assert_eq!(
-            filter_entries("> dark", &notes, &commands),
-            [MatchRef::Command(0)]
-        );
-
-        // Localized CJK search works for both notes and commands.
-        assert_eq!(
-            filter_entries("專案", &notes, &commands),
-            [MatchRef::Note(1)]
-        );
-        assert_eq!(
-            filter_entries("設定", &notes, &commands),
-            [MatchRef::Command(1)]
-        );
-        // Category search finds notes in that category.
-        assert_eq!(
-            filter_entries("工作", &notes, &commands),
-            [MatchRef::Note(1)]
-        );
-    }
-
-    #[test]
-    fn selection_follows_the_item_across_a_catalog_refresh() {
-        let notes = [sample_note("First", "", ""), sample_note("Second", "", "")];
-        let commands = [sample_cmd(PaletteCommand::TogglePin, "Pin", "Pin")];
-        let selected = item_id(MatchRef::Note(1), &notes, &commands);
-
-        // The note moved to the top, e.g. because it was just saved.
-        let reordered = [notes[1].clone(), notes[0].clone()];
-        let matches = filter_entries("", &reordered, &commands);
-        assert_eq!(
-            reselect(&matches, &reordered, &commands, Some(selected), 1),
-            0
-        );
-
-        // A command keeps its identity when its title changes.
-        let selected = item_id(MatchRef::Command(0), &notes, &commands);
-        let renamed = [
-            sample_cmd(PaletteCommand::NewNote, "New Note", "New Note"),
-            sample_cmd(PaletteCommand::TogglePin, "Unpin", "Unpin"),
-        ];
-        let matches = filter_entries("", &notes, &renamed);
-        assert_eq!(reselect(&matches, &notes, &renamed, Some(selected), 2), 3);
-
-        // A vanished item leaves the old row, clamped to the list.
-        let gone = Some(ItemId::Note(NoteId::new()));
-        let matches = filter_entries("", &notes, &commands);
-        assert_eq!(reselect(&matches, &notes, &commands, gone, 1), 1);
-        assert_eq!(reselect(&matches, &notes, &commands, gone, 9), 2);
-        assert_eq!(reselect(&[], &notes, &commands, gone, 9), 0);
-    }
-
-    #[test]
-    fn step_selection_wraps_around_both_ends() {
-        assert_eq!(step_selection(0, 0, 1), 0);
-        assert_eq!(step_selection(0, 0, -1), 0);
-        assert_eq!(step_selection(0, 1, 1), 0);
-        assert_eq!(step_selection(0, 1, -1), 0);
-        assert_eq!(step_selection(0, 3, 1), 1);
-        assert_eq!(step_selection(2, 3, 1), 0);
-        assert_eq!(step_selection(0, 3, -1), 2);
-        assert_eq!(step_selection(2, 3, -1), 1);
-    }
-
-    #[test]
-    fn note_secondary_hint_formats_category_and_excerpt() {
-        assert_eq!(
-            note_secondary_hint(&sample_note("T", "Work", "Body"), "Uncategorized"),
-            "Work · Body"
-        );
-        assert_eq!(
-            note_secondary_hint(&sample_note("T", "Work", ""), "Uncategorized"),
-            "Work"
-        );
-        assert_eq!(
-            note_secondary_hint(&sample_note("T", "", "Body"), "Uncategorized"),
-            "Body"
-        );
-        assert_eq!(
-            note_secondary_hint(&sample_note("T", "", ""), "Uncategorized"),
-            "Uncategorized"
-        );
+        act_and_type(window, OpenCommandPalette, ">delete note", cx);
+        keys(window, &["enter", "enter"], cx);
+        assert_eq!(app.active(cx), app.notes[0]);
+        assert_eq!(app.state.read_with(cx, |state, _| state.notes().len()), 1);
     }
 }

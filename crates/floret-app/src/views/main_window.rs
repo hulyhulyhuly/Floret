@@ -8,6 +8,7 @@ mod board_pane;
 mod layout;
 mod note_header;
 mod note_list;
+mod selection;
 mod sidebar;
 mod split;
 mod status_bar;
@@ -22,18 +23,18 @@ use floret_core::search::SearchQuery;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{
-    ActiveTheme as _, ResizablePanelEvent, ResizableState, WindowExt as _, h_resizable,
+    ActiveTheme as _, Icon, ResizablePanelEvent, ResizableState, WindowExt as _, h_resizable,
     resizable_panel, v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     Styled as _, Subscription, Task, Window, div,
 };
 
 use self::board_pane::BoardPane;
 use self::layout::{sidebar_range, window_options};
-use self::note_list::NoteList;
+use self::note_list::{NoteList, Step};
 use self::split::{Pane, SplitScroll};
 use self::title::TitleField;
 use crate::actions::{
@@ -45,6 +46,9 @@ use crate::actions::{
 use crate::assets::Lucide;
 use crate::state::{AppEvent, AppState, FloretAppGlobal, Toast, WindowSlot};
 use crate::text::{AppText, tr, tr_app, tr_app_fmt};
+use crate::theme::ui_rems;
+use crate::views::color_editor::open_color_editor;
+use crate::views::color_palette::ColorTarget;
 use crate::views::command_palette::{
     CommandPaletteEvent, PaletteCommand, PaletteContent, PaletteOverlay,
 };
@@ -53,6 +57,7 @@ use crate::views::history::open_version_history;
 use crate::views::note_links::toggle_link;
 use crate::views::preview::{MarkdownPreviewPane, PreviewEvent};
 use crate::views::question::Question;
+use crate::views::roving::RovingFocus;
 use crate::views::{LONG_TEXT, TYPING_PAUSE, note_actions, open_in_slot};
 
 /// Opens the main window, or focuses it if it is already open.
@@ -85,28 +90,6 @@ fn ask_to_keep_running(window: &mut Window, cx: &mut App) {
     question.ask_which(quit, window, cx, answer(true), answer(false));
 }
 
-/// A move through the sidebar's note list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
-    Previous,
-    Next,
-}
-
-/// The index one `step` away from `current` in `items`, stopping at either
-/// end. Without a current item, or with one the list does not show (e.g.
-/// filtered out by a search), the move enters the list from the near end.
-/// `None` for an empty list.
-fn adjacent_index<T: PartialEq>(items: &[T], current: Option<&T>, step: Step) -> Option<usize> {
-    let last = items.len().checked_sub(1)?;
-    let position = current.and_then(|current| items.iter().position(|item| item == current));
-    Some(match (position, step) {
-        (None, Step::Next) => 0,
-        (None, Step::Previous) => last,
-        (Some(ix), Step::Next) => (ix + 1).min(last),
-        (Some(ix), Step::Previous) => ix.saturating_sub(1),
-    })
-}
-
 /// How many words the text in the editor has.
 #[derive(Default)]
 struct WordCount {
@@ -127,6 +110,8 @@ pub struct MainWindow {
     /// Nobody sees the preview, which does not have the text of the editor for that.
     is_preview_behind: bool,
     words: WordCount,
+    category_keys: RovingFocus,
+    tag_keys: RovingFocus,
     note_list: NoteList,
     toast: Option<Toast>,
     toast_task: Option<Task<()>>,
@@ -205,13 +190,23 @@ impl MainWindow {
                 crate::theme::sync_theme(&config, Some(window.appearance()), cx);
             }),
             cx.subscribe_in(&app, window, Self::on_app_event),
-            cx.subscribe_in(&search, window, |this, input, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let query = input.read(cx).value();
-                    this.search_synced = query.to_string();
-                    this.app
-                        .update(cx, |state, cx| state.set_search_query(&query, cx));
-                }
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, input, event, window, cx| match event {
+                    InputEvent::Change => {
+                        let query = input.read(cx).value();
+                        this.search_synced = query.to_string();
+                        this.app
+                            .update(cx, |state, cx| state.set_search_query(&query, cx));
+                    }
+                    InputEvent::PressEnter { .. } => this.on_search_entered(window, cx),
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            ),
+            // Somebody goes on with the open note.
+            cx.on_focus_in(&editor.read(cx).frame().clone(), window, |this, _, cx| {
+                this.forget_selection(cx);
             }),
             cx.subscribe_in(&title_input, window, Self::on_title_event),
             cx.observe_window_bounds(window, Self::remember_place),
@@ -269,7 +264,9 @@ impl MainWindow {
             title: TitleField::new(title_input),
             is_preview_behind: false,
             words: WordCount::default(),
-            note_list: NoteList::new(),
+            category_keys: RovingFocus::default(),
+            tag_keys: RovingFocus::default(),
+            note_list: NoteList::new(cx),
             toast: None,
             toast_task: None,
             layout,
@@ -332,12 +329,7 @@ impl MainWindow {
                 self.sync_text(cx);
                 self.split.start_over();
                 // Whoever is searching wants to see why the note was found.
-                if self
-                    .editor
-                    .update(cx, |editor, cx| editor.go_to_first_mark(cx))
-                {
-                    self.split.follow_cursor();
-                }
+                self.show_first_mark(cx);
             }
             AppEvent::NotesChanged => {
                 self.sync_title(window, cx);
@@ -404,11 +396,23 @@ impl MainWindow {
             .update(cx, |preview, cx| preview.set_source(note_id, &text, cx));
     }
 
-    /// Marks in the editor what the notes are searched for. The preview does it by itself.
-    fn sync_marks(&self, cx: &mut Context<Self>) {
+    /// Marks in the list and in the editor what the notes are searched for. The preview does
+    /// it by itself.
+    fn sync_marks(&mut self, cx: &mut Context<Self>) {
         let words = SearchQuery::parse(self.app.read(cx).search_query()).terms();
+        self.note_list.look_for(words.clone());
         self.editor
             .update(cx, |editor, cx| editor.mark_words(words, cx));
+    }
+
+    /// Goes to the first of the words that the notes are searched for, if there is any.
+    fn show_first_mark(&mut self, cx: &mut Context<Self>) {
+        let is_there = self
+            .editor
+            .update(cx, |editor, cx| editor.go_to_first_mark(cx));
+        if is_there {
+            self.split.follow_cursor();
+        }
     }
 
     #[cfg(test)]
@@ -467,11 +471,10 @@ impl MainWindow {
         self.editor.update(cx, |editor, cx| editor.flush(cx));
     }
 
-    fn on_toggle_pin(&mut self, _: &TogglePinNote, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.active_id(cx) {
-            self.app
-                .update(cx, |state, cx| state.toggle_note_pinned(id, cx));
-        }
+    fn on_toggle_pin(&mut self, _: &TogglePinNote, window: &mut Window, cx: &mut Context<Self>) {
+        let notes = self.commanded(window, cx);
+        self.app
+            .update(cx, |state, cx| state.toggle_notes_pinned(&notes, cx));
     }
 
     fn on_open_as_tile(&mut self, _: &OpenAsTile, _: &mut Window, cx: &mut Context<Self>) {
@@ -482,8 +485,9 @@ impl MainWindow {
     }
 
     fn on_delete(&mut self, _: &DeleteActiveNote, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.active_id(cx) {
-            note_actions::confirm_delete_notes(vec![id], window, cx);
+        let notes = self.commanded(window, cx);
+        if !notes.is_empty() {
+            note_actions::confirm_delete_notes(notes, window, cx);
         }
     }
 
@@ -492,10 +496,28 @@ impl MainWindow {
     }
 
     fn on_export(&mut self, _: &ExportMarkdown, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.active_id(cx) {
-            // `export_note` saves every editor first.
-            note_actions::export_note(id, window, cx);
+        note_actions::export_notes(self.commanded(window, cx), window, cx);
+    }
+
+    /// Files are dropped anywhere but on the text. Images go into the note that is shown.
+    fn on_files_dropped(
+        &mut self,
+        files: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.board.as_ref().is_none_or(BoardPane::shows_note) {
+            crate::commands::open_files(files.paths().to_vec(), cx);
+            return;
         }
+        let is_cursor_shown =
+            self.board.is_some() || self.app.read(cx).view_mode() != ViewMode::Preview;
+        self.editor.update(cx, |editor, cx| {
+            if !is_cursor_shown {
+                editor.go_to_end(cx);
+            }
+            editor.take_files(files.paths(), window, cx);
+        });
     }
 
     /// Finds something in the note that somebody is reading, and if they are doing that
@@ -556,35 +578,17 @@ impl MainWindow {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_adjacent(Step::Previous, cx);
+        self.go(Step::By(-1), cx);
     }
 
     fn on_select_next(&mut self, _: &SelectNextNote, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_adjacent(Step::Next, cx);
+        self.go(Step::By(1), cx);
     }
 
-    fn select_adjacent(&mut self, step: Step, cx: &mut Context<Self>) {
-        let state = self.app.read(cx);
-        let ids = state.visible_note_ids().to_vec();
-        let current = state.active_note_id();
-        let Some(ix) = adjacent_index(&ids, current.as_ref(), step) else {
-            return;
-        };
-        self.note_list.scroll_to(ix);
-        if current != Some(ids[ix]) {
-            let id = ids[ix];
-            self.app
-                .update(cx, |state, cx| state.set_active_note(Some(id), cx));
-            self.show_active_note(cx);
-        }
-        cx.notify();
-    }
-
-    fn on_set_color(&mut self, action: &SetNoteColor, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.active_id(cx) {
-            self.app
-                .update(cx, |state, cx| state.set_note_color(id, action.0, cx));
-        }
+    fn on_set_color(&mut self, action: &SetNoteColor, window: &mut Window, cx: &mut Context<Self>) {
+        let notes = self.commanded(window, cx);
+        self.app
+            .update(cx, |state, cx| state.color_notes(&notes, action.0, cx));
     }
 
     fn on_open_palette(
@@ -642,11 +646,11 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         let content = self.palette.as_ref().map(|palette| palette.content(cx));
-        match *event {
+        match event {
             CommandPaletteEvent::Dismiss => {
                 self.close_palette(true, window, cx);
             }
-            CommandPaletteEvent::SelectNote(id) => {
+            &CommandPaletteEvent::SelectNote(id) => {
                 if let Some(PaletteContent::LinksOf(source)) = content {
                     self.close_palette(true, window, cx);
                     toggle_link(source, id, true, cx);
@@ -654,7 +658,7 @@ impl MainWindow {
                 }
                 if content == Some(PaletteContent::BoardNotes) {
                     self.close_palette(true, window, cx);
-                    self.add_to_board(id, cx);
+                    self.add_to_board(&[id], cx);
                     return;
                 }
                 self.close_palette(false, window, cx);
@@ -680,11 +684,11 @@ impl MainWindow {
 
     fn run_palette_command(
         &mut self,
-        command: PaletteCommand,
+        command: &PaletteCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match command {
+        match *command {
             PaletteCommand::NewNote => self.on_new_note(&NewNote, window, cx),
             PaletteCommand::QuickNote => {
                 self.request(AppEvent::RequestOpenQuickNote, cx);
@@ -697,6 +701,31 @@ impl MainWindow {
             }
             PaletteCommand::CopyMarkdown => {
                 self.on_copy(&CopyMarkdown, window, cx);
+            }
+            PaletteCommand::DuplicateNote => {
+                if let Some(id) = self.active_id(cx) {
+                    note_actions::duplicate_note(id, cx);
+                }
+            }
+            PaletteCommand::DeleteNote => {
+                self.on_delete(&DeleteActiveNote, window, cx);
+            }
+            PaletteCommand::SetNoteColor(color) => {
+                self.on_set_color(&SetNoteColor(color), window, cx);
+            }
+            PaletteCommand::MakeNoteColor => {
+                if let Some(id) = self.active_id(cx) {
+                    open_color_editor(ColorTarget::Note(id), window, cx);
+                }
+            }
+            PaletteCommand::MoveTo(ref category) => {
+                let notes = self.commanded(window, cx);
+                self.app
+                    .update(cx, |state, cx| state.file_notes(&notes, category, cx));
+            }
+            PaletteCommand::NewCategory => {
+                let notes = self.commanded(window, cx);
+                note_actions::prompt_category_for_notes(notes.into(), window, cx);
             }
             PaletteCommand::LinkToNote => {
                 self.on_link_to_note(&LinkToNote, window, cx);
@@ -711,6 +740,9 @@ impl MainWindow {
             }
             PaletteCommand::ExportMarkdown => {
                 self.on_export(&ExportMarkdown, window, cx);
+            }
+            PaletteCommand::ExportAllNotes => {
+                note_actions::export_all_notes(window, cx);
             }
             PaletteCommand::VersionHistory => {
                 if let Some(id) = self.active_id(cx) {
@@ -806,6 +838,7 @@ impl MainWindow {
         let editor = self.render_pane(Pane::Editor, editor, cx);
         let preview = self.preview.clone().into_any_element();
         let preview = self.render_pane(Pane::Preview, preview, cx);
+        let width = self.workspace_width(window, cx);
         let content = match mode {
             ViewMode::Edit => editor,
             ViewMode::Preview => preview,
@@ -825,7 +858,7 @@ impl MainWindow {
         v_flex()
             .size_full()
             .min_w_0()
-            .child(self.render_note_header(&note, window, cx))
+            .child(self.render_note_header(&note, width, window, cx))
             .child(div().flex_1().min_h_0().child(content))
             .into_any_element()
     }
@@ -836,7 +869,7 @@ impl Render for MainWindow {
         let theme = cx.theme().clone();
         let rem = theme.font_size;
         self.fit_sidebar(rem, window, cx);
-        let title_bar = self.render_title_bar(cx);
+        let title_bar = self.render_title_bar(window, cx);
         let sidebar = self.render_sidebar(cx);
         let workspace = self.render_workspace(window, cx);
         let status_bar = self.render_status_bar(cx);
@@ -846,6 +879,7 @@ impl Render for MainWindow {
             .relative()
             .key_context(MAIN_CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_drop(cx.listener(Self::on_files_dropped))
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -901,8 +935,35 @@ impl Render for MainWindow {
                 ),
             )
             .child(status_bar)
+            .child(render_drop_hint(cx))
             .children(self.palette.as_ref().map(PaletteOverlay::element))
     }
+}
+
+/// Says what becomes of files, over the whole window while some are dragged across it.
+fn render_drop_hint(cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    div()
+        .absolute()
+        .inset_0()
+        .p_4()
+        .invisible()
+        .drag_over::<ExternalPaths>(|style, _, _, _| style.visible())
+        .child(
+            v_flex()
+                .debug_selector(|| "drop-hint".into())
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .rounded(theme.radius_lg)
+                .border_2()
+                .border_dashed()
+                .border_color(theme.primary)
+                .bg(theme.background.opacity(0.85))
+                .child(Icon::new(Lucide::Download).size(ui_rems(32.)))
+                .child(tr_app(cx, AppText::DropFiles)),
+        )
 }
 
 #[cfg(test)]
@@ -910,7 +971,9 @@ mod tests {
     use gpui_kit::{AnyWindowHandle, TestAppContext};
 
     use super::*;
-    use crate::test_app::{TestApp, act_and_type, bounds, click, close, view};
+    use crate::test_app::{
+        TestApp, act_and_type, bounds, click, close, drag_files, drop_files, view,
+    };
 
     fn focus_editor(window: AnyWindowHandle, cx: &mut TestAppContext) -> Entity<NoteEditorPane> {
         let editor = view::<MainWindow>(window, cx).read_with(cx, |main, _| main.editor.clone());
@@ -1108,6 +1171,63 @@ mod tests {
         }
     }
 
+    /// A text and an image to be dropped.
+    fn files(folder: &tempfile::TempDir) -> [std::path::PathBuf; 2] {
+        let files = [folder.path().join("milk.md"), folder.path().join("cat.png")];
+        for file in &files {
+            std::fs::write(file, "# Milk").expect("write");
+        }
+        files
+    }
+
+    #[gpui_kit::test]
+    fn images_go_to_where_they_are_dropped_in_the_text(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["one\n\ntwo"], cx);
+        let folder = tempfile::tempdir().expect("temp dir");
+        let files = files(&folder);
+        let window = app.open_main(cx);
+        cx.dispatch_action(window, SetEditMode);
+        let place = bounds(window, "note-text", cx).expect("drawn");
+        drag_files(window, &files, place.origin, cx);
+        assert!(bounds(window, "drop-hint", cx).is_some());
+        // Below the last line, it is the end of the text.
+        drop_files(window, &files, place.center(), cx);
+        assert!(bounds(window, "drop-hint", cx).is_none());
+
+        let imported = app.active(cx);
+        assert_ne!(imported, app.notes[0]);
+        assert_eq!(app.body_on_disk(imported), "# Milk");
+        // The note was left for that one, which saves it.
+        let body = app.body_on_disk(app.notes[0]);
+        let reference = body.strip_prefix("one\n\ntwo![](images/");
+        assert!(
+            reference.is_some_and(|image| image.ends_with(".png)")),
+            "{body:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn images_can_be_dropped_next_to_the_text(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["one"], cx);
+        let folder = tempfile::tempdir().expect("temp dir");
+        let image = &files(&folder)[1..];
+        let window = app.open_main(cx);
+        cx.dispatch_action(window, SetPreviewMode);
+        let sidebar = bounds(window, "sidebar", cx).expect("drawn").center();
+        drop_files(window, image, sidebar, cx);
+        cx.dispatch_action(window, SaveNote);
+        cx.run_until_parked();
+        let body = app.body_on_disk(app.notes[0]);
+        assert!(body.starts_with("one![](images/"), "{body:?}");
+
+        // Without a note that is shown, they become one.
+        app.delete_elsewhere(app.notes[0], cx);
+        drop_files(window, image, sidebar, cx);
+        let note = app.on_disk(app.active(cx));
+        assert_eq!(note.display_title(""), "cat");
+        assert!(note.body.starts_with("![](images/"));
+    }
+
     #[gpui_kit::test]
     fn a_new_note_with_nothing_in_it_goes_with_the_window(cx: &mut TestAppContext) {
         let app = TestApp::start(&["old"], cx);
@@ -1125,28 +1245,5 @@ mod tests {
         close(window, cx);
         assert_eq!(left(cx), 2);
         assert_eq!(app.body_on_disk(app.active(cx)), "typed");
-    }
-
-    #[test]
-    fn adjacent_index_moves_one_row_and_stops_at_the_ends() {
-        let rows = [10, 20, 30];
-        assert_eq!(adjacent_index(&rows, Some(&20), Step::Next), Some(2));
-        assert_eq!(adjacent_index(&rows, Some(&20), Step::Previous), Some(0));
-        // No wrap-around.
-        assert_eq!(adjacent_index(&rows, Some(&30), Step::Next), Some(2));
-        assert_eq!(adjacent_index(&rows, Some(&10), Step::Previous), Some(0));
-    }
-
-    #[test]
-    fn adjacent_index_enters_the_list_from_the_near_end() {
-        let rows = [10, 20, 30];
-        assert_eq!(adjacent_index(&rows, None, Step::Next), Some(0));
-        assert_eq!(adjacent_index(&rows, None, Step::Previous), Some(2));
-        // The active note is hidden by a search or category filter.
-        assert_eq!(adjacent_index(&rows, Some(&99), Step::Next), Some(0));
-        assert_eq!(adjacent_index(&rows, Some(&99), Step::Previous), Some(2));
-        assert_eq!(adjacent_index(&[7], Some(&7), Step::Next), Some(0));
-        assert_eq!(adjacent_index::<i32>(&[], None, Step::Next), None);
-        assert_eq!(adjacent_index(&[], Some(&1), Step::Previous), None);
     }
 }

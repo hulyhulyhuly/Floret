@@ -288,7 +288,7 @@ impl Render for QuickNoteView {
                     .pr_1p5()
                     .gap_2()
                     .child(
-                        Icon::new(Lucide::NotebookPen)
+                        Icon::new(Lucide::Zap)
                             .flex_none()
                             .small()
                             .text_color(palette.accent),
@@ -431,7 +431,7 @@ mod tests {
         let app = TestApp::start(&["existing"], cx);
         let (window, note) = open(&app, cx);
         app.state.update(cx, |state, cx| {
-            state.set_note_category(note, &"long category ".repeat(4), cx);
+            state.file_notes(&[note], &"long category ".repeat(4), cx);
         });
         for width in [px(MIN_SIZE.width), px(360.), px(440.)] {
             resize(window, size(width, px(MIN_SIZE.height)), cx);
@@ -464,7 +464,8 @@ mod tests {
         let app = TestApp::start(&["existing"], cx);
         app.state.update(cx, |state, cx| {
             for i in 0..14 {
-                state.create_category(&format!("Category {i}"), cx);
+                let name = format!("Category {i}");
+                state.create_category(&name, cx).expect("a category");
             }
         });
         let (window, _) = open(&app, cx);
@@ -517,7 +518,7 @@ mod tests {
         assert_eq!(category(cx), "Recipes");
         // It outlives its last note, like one created in the sidebar.
         app.state.update(cx, |state, cx| {
-            state.set_note_category(note, "", cx);
+            state.file_notes(&[note], "", cx);
             assert_eq!(state.categories()[0].as_str(), "Recipes");
         });
 

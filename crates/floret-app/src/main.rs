@@ -260,7 +260,7 @@ fn start(start_as: GuiStart, inbox: platform_runtime::Inbox, cx: &mut App) -> an
 
     let restored_tiles = commands::restore_tiles(cx);
     match open_file {
-        Some(ref path) => commands::open_file(path, cx),
+        Some(ref path) => commands::open_files(vec![path.clone()], cx),
         None if commands::should_open_main_window(
             hidden,
             platform_runtime::tray_active(cx),

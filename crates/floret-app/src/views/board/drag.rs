@@ -17,7 +17,8 @@ use gpui_kit::{
 
 use super::scene::{Moves, Selection, Target};
 use super::viewport::Viewport;
-use super::{BoardView, DraggedNote, on_grid, snapped};
+use super::{BoardView, on_grid, snapped};
+use crate::views::dragged_notes::DraggedNotes;
 use crate::views::pointer_drag::{DRAG_DISTANCE, on_escape};
 
 /// By how much one notch of the wheel zooms, and how many lines Windows makes of it unless
@@ -402,15 +403,18 @@ impl BoardView {
         }
     }
 
-    fn on_note_dropped(
+    fn on_notes_dropped(
         &mut self,
-        dragged: &DraggedNote,
+        dragged: &DraggedNotes,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let place = self.viewport(cx).to_board(window.mouse_position());
         window.focus(&self.focus_handle, cx);
-        self.put_note(dragged.id, card_around(place), cx);
+        match dragged.ids[..] {
+            [note] => self.put_note(note, card_around(place), cx),
+            _ => self.add_notes_near(&dragged.ids, place, cx),
+        }
     }
 
     fn cursor(&self) -> CursorStyle {
@@ -456,8 +460,8 @@ impl BoardView {
             }))
             .on_scroll(cx.listener(Self::on_scrolled))
             .on_pinch(cx.listener(Self::on_pinched))
-            .drag_over::<DraggedNote>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-            .on_drop(cx.listener(Self::on_note_dropped))
+            .drag_over::<DraggedNotes>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+            .on_drop(cx.listener(Self::on_notes_dropped))
             .context_menu(move |menu, window, cx| match view.upgrade() {
                 Some(view) => super::menus::board_menu(menu, &view, window, cx),
                 None => menu,

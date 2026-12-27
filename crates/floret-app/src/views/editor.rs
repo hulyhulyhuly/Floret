@@ -46,6 +46,7 @@ use crate::state::{AppEvent, AppState, FloretAppGlobal, SAVE_RETRY_DELAY};
 use crate::text::{AppText, tr_app, tr_app_fmt};
 use crate::theme::note_text_size;
 use crate::views::LONG_TEXT;
+use crate::views::roving::RovingFocus;
 
 /// Whether the pane's text is on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +78,7 @@ pub struct NoteEditorPane {
     /// one.
     pending_save: Option<Task<()>>,
     show_toolbar: bool,
+    toolbar_keys: RovingFocus,
     tab_size: u8,
     /// The locale the placeholder was written in.
     locale: Locale,
@@ -129,6 +131,7 @@ impl NoteEditorPane {
             status: SaveStatus::Saved,
             pending_save: None,
             show_toolbar: true,
+            toolbar_keys: RovingFocus::default(),
             tab_size,
             locale,
             link_offers: None,
@@ -187,6 +190,11 @@ impl NoteEditorPane {
     pub fn set_show_toolbar(&mut self, show: bool, cx: &mut Context<Self>) {
         self.show_toolbar = show;
         cx.notify();
+    }
+
+    /// What has the focus in it while anything of this has it, whichever note is shown.
+    pub const fn frame(&self) -> &FocusHandle {
+        &self.frame
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -553,18 +561,23 @@ impl Render for NoteEditorPane {
                 this.child(self.render_toolbar(cx))
             })
             .child(
-                div().flex_1().min_h_0().child(
-                    Editor::new(&self.editor.state)
-                        .appearance(false)
-                        .bordered(false)
-                        .h_full()
-                        .text_size(font_size)
-                        .disabled(!has_note)
-                        .on_paste(move |item, window, cx| {
-                            pane.update(cx, |pane, cx| pane.handle_paste(item, window, cx))
-                                .unwrap_or(false)
-                        }),
-                ),
+                div()
+                    .debug_selector(|| "note-text".into())
+                    .flex_1()
+                    .min_h_0()
+                    .on_drop(cx.listener(Self::on_files_dropped))
+                    .child(
+                        Editor::new(&self.editor.state)
+                            .appearance(false)
+                            .bordered(false)
+                            .h_full()
+                            .text_size(font_size)
+                            .disabled(!has_note)
+                            .on_paste(move |item, window, cx| {
+                                pane.update(cx, |pane, cx| pane.handle_paste(item, window, cx))
+                                    .unwrap_or(false)
+                            }),
+                    ),
             )
     }
 }

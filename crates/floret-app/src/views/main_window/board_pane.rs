@@ -37,6 +37,11 @@ pub(super) struct BoardPane {
 }
 
 impl BoardPane {
+    /// Whether the active note is shown next to the board.
+    pub const fn shows_note(&self) -> bool {
+        self.shows_note
+    }
+
     pub fn add_new_note(&self, cx: &mut Context<MainWindow>) {
         self.view
             .update(cx, |board, cx| board.new_note_in_sight(cx));
@@ -131,7 +136,12 @@ impl MainWindow {
         }
     }
 
-    fn edit_beside_board(&mut self, note: NoteId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_beside_board(
+        &mut self,
+        note: NoteId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(pane) = &mut self.board {
             pane.shows_note = true;
             self.app
@@ -163,11 +173,14 @@ impl MainWindow {
         }
     }
 
-    pub(super) fn add_to_board(&mut self, note: NoteId, cx: &mut Context<Self>) {
+    pub(super) fn add_to_board(&mut self, notes: &[NoteId], cx: &mut Context<Self>) {
         if let Some(pane) = &self.board {
             pane.view.update(cx, |board, cx| {
-                board.add_notes(&[note], cx);
-                board.show_note(note, cx);
+                board.add_notes(notes, cx);
+                if let [note] = notes {
+                    // It may have been there already.
+                    board.show_note(*note, cx);
+                }
             });
         }
     }
@@ -211,14 +224,22 @@ impl MainWindow {
         let Some(note) = note.filter(|_| pane.shows_note) else {
             return Some(view.into_any_element());
         };
+        let rem = cx.theme().font_size;
+        let width = |at_100: f32| ui_rems(at_100).to_pixels(rem);
+        let room = self.workspace_width(window, cx);
+        let has_room = room >= width(MIN_BOARD_WIDTH + MIN_NOTE_WIDTH);
+        let room = if has_room {
+            let sizes = split.read(cx).sizes();
+            sizes.get(1).copied().unwrap_or_else(|| width(NOTE_WIDTH))
+        } else {
+            room
+        };
         let note = v_flex()
             .size_full()
             .min_w_0()
-            .child(self.render_note_header(&note, window, cx))
+            .child(self.render_note_header(&note, room, window, cx))
             .child(div().flex_1().min_h_0().child(self.editor.clone()));
-        let rem = cx.theme().font_size;
-        let width = |at_100: f32| ui_rems(at_100).to_pixels(rem);
-        if self.workspace_width(window, cx) < width(MIN_BOARD_WIDTH + MIN_NOTE_WIDTH) {
+        if !has_room {
             return Some(note.into_any_element());
         }
         let line = cx.theme().border;
@@ -286,7 +307,7 @@ mod tests {
     /// Whether the board is drawn, and whether a note is.
     fn drawn(shown: &Shown, cx: &mut TestAppContext) -> (bool, bool) {
         let mut is_drawn = |selector| bounds(shown.window, selector, cx).is_some();
-        (is_drawn("board"), is_drawn("note-delete"))
+        (is_drawn("board"), is_drawn("note-more"))
     }
 
     fn click_row(shown: &Shown, index: usize, cx: &mut TestAppContext) {
@@ -323,7 +344,7 @@ mod tests {
         for (width, has_room) in [(960., true), (760., false), (640., false)] {
             resize(shown.window, size(px(width), px(600.)), cx);
             assert_eq!(drawn(&shown, cx), (has_room, true), "{width}");
-            let last = bounds(shown.window, "note-delete", cx).expect("drawn");
+            let last = bounds(shown.window, "note-more", cx).expect("drawn");
             assert!(last.right() <= px(width), "{last:?} in {width}");
         }
         cx.simulate_input(shown.window, "Type ");

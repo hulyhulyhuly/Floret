@@ -95,7 +95,7 @@ pub const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "s
 /// screenshot or photo, low enough that a stray paste or a hostile
 /// reference cannot exhaust memory.
 pub const MAX_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
-/// Largest Markdown/text file [`FsNoteStore::import_markdown_file`] reads.
+/// Largest Markdown/text file [`FsNoteStore::import_file`] reads.
 pub const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Prefix and suffix of the temp files [`write_atomic`] creates; anything

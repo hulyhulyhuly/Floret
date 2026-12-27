@@ -63,7 +63,7 @@ use self::tab_drag::TileDrag;
 use crate::actions::{
     CloseWindow, CopyMarkdown, DecreaseTileOpacity, DeleteActiveNote, EditInPlace,
     IncreaseTileOpacity, LinkToNote, OpenInMainWindow, SetNoteColor, ShortcutId, StopEditing,
-    TILE_CONTEXT, TILE_VIEW_CONTEXT, ToggleAlwaysOnTop, ToggleEditInPlace, TogglePinToDesktop,
+    TILE_CONTEXT, TILE_VIEW_CONTEXT, ToggleAlwaysAtBottom, ToggleAlwaysOnTop, ToggleEditInPlace,
     ToggleTileMarkdown, ToggleTileShade,
 };
 use crate::assets::Lucide;
@@ -1137,7 +1137,7 @@ impl TileView {
 
     fn on_toggle_desktop(
         &mut self,
-        _: &TogglePinToDesktop,
+        _: &ToggleAlwaysAtBottom,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1213,7 +1213,7 @@ impl TileView {
             );
         }
         if self.capabilities.desktop_layer {
-            let hint = ShortcutId::TileDesktop.hint(tr_app(cx, AppText::PinToDesktop), cx);
+            let hint = ShortcutId::TileDesktop.hint(tr_app(cx, AppText::AlwaysAtBottom), cx);
             tools.push(
                 tool("tile-desktop", Lucide::SendToBack, hint)
                     .selected(layer == TileLayer::Desktop)

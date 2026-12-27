@@ -3,9 +3,11 @@
 use floret_core::markdown::TaskProgress;
 use floret_core::model::NoteColor;
 use floret_core::storage::IMAGE_EXTENSIONS;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, TitleBar, WindowExt as _, h_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, Div, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Rems,
@@ -89,6 +91,16 @@ pub(crate) fn title_bar_controls() -> Div {
         .items_center()
         .occlude()
         .debug_selector(|| "title-bar-controls".into())
+}
+
+/// The look of a button for something that is on or off. A selected ghost button can hardly
+/// be told from the others.
+pub(crate) fn toggle_look(button: Button, is_on: bool) -> Button {
+    if is_on {
+        button.primary().selected(true)
+    } else {
+        button.ghost()
+    }
 }
 
 /// A thin line between groups of [`title_bar_controls`] on note paper.
@@ -283,6 +295,11 @@ pub(crate) fn markdown_save_dialog(
         .set_file_name(file_name)
         .add_filter(tr_app(cx, AppText::MarkdownFiles), &MARKDOWN_EXTENSIONS)
         .add_filter(tr_app(cx, AppText::TextFiles), &TEXT_EXTENSIONS)
+}
+
+/// A dialog to choose a folder in, to write something there.
+pub(crate) fn folder_dialog(window: &Window) -> rfd::AsyncFileDialog {
+    rfd::AsyncFileDialog::new().set_parent(window)
 }
 
 /// An "open image" dialog limited to the formats the store accepts.

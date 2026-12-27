@@ -35,6 +35,17 @@ impl BoardView {
             .update(cx, |state, cx| state.change_board(change, cx))
     }
 
+    /// [`Self::change`] for a name from a dialog, which tells what is wrong with it.
+    pub(super) fn change_name(
+        &mut self,
+        change: impl FnOnce(&mut Board) -> Result<()>,
+        cx: &mut App,
+    ) -> Result<()> {
+        self.store_moves(cx);
+        self.app
+            .update(cx, |state, cx| state.name_on_board(change, cx))
+    }
+
     /// Stores where things have been moved to. Cards come to the front with that.
     pub(super) fn store_moves(&mut self, cx: &mut App) {
         self.moves_save = None;
@@ -67,7 +78,12 @@ impl BoardView {
         self.add_notes_near(notes, near, cx);
     }
 
-    fn add_notes_near(&mut self, notes: &[NoteId], near: (f32, f32), cx: &mut Context<Self>) {
+    pub(super) fn add_notes_near(
+        &mut self,
+        notes: &[NoteId],
+        near: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
         let (width, height) = CARD_SIZE;
         let new: Vec<Card> = notes
             .iter()

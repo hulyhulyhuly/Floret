@@ -124,6 +124,42 @@ fn match_at(text: &str, needle: &[char]) -> Option<usize> {
     None
 }
 
+/// Where any of `words` is in `text`, from its start to its end. Places that touch are one.
+pub fn places_of(words: &[String], text: &str) -> Vec<Range<usize>> {
+    let found = words.iter().flat_map(|word| occurrences(text, word));
+    let mut places: Vec<_> = found.collect();
+    places.sort_unstable_by_key(|place| place.start);
+    places.dedup_by(|next, last| {
+        let touches = next.start <= last.end;
+        if touches {
+            last.end = last.end.max(next.end);
+        }
+        touches
+    });
+    places
+}
+
+/// How many characters [`excerpt_around`] leaves before a match at most.
+const LEAD: usize = 8;
+
+/// The part of `text` that shows why it was found in a line that ends soon: it begins a
+/// little before the first of `words`. All of `text` if they are at its start, or nowhere.
+pub fn excerpt_around(text: &str, words: &[String]) -> String {
+    let first = places_of(words, text).first().map(|place| place.start);
+    let Some(before) = first.map(|first| &text[..first]) else {
+        return text.to_owned();
+    };
+    let lead = before.char_indices().rev().take(LEAD).last();
+    let Some((start @ 1.., _)) = lead else {
+        return text.to_owned();
+    };
+    // Not from the middle of a word, unless there is nothing else.
+    let is_cut = !before[..start].ends_with(char::is_whitespace);
+    let rest = is_cut.then(|| before[start..].find(char::is_whitespace));
+    let start = start + rest.flatten().unwrap_or_default();
+    format!("…{}", text[start..].trim_start())
+}
+
 /// A parsed structured search query.
 ///
 /// Clauses are combined with logical AND; individual clauses may be negated
@@ -1159,6 +1195,40 @@ fn unquote_inline(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn words(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn places_that_touch_are_one() {
+        let text = "Milk, milkshake and more";
+        assert_eq!(places_of(&words(&["milk"]), text), [0..4, 6..10]);
+        let several = words(&["shake", "milk", "kshake"]);
+        assert_eq!(places_of(&several, text), [0..4, 6..15]);
+        assert!(places_of(&[], text).is_empty());
+        assert!(places_of(&words(&["tea"]), text).is_empty());
+    }
+
+    #[test]
+    fn an_excerpt_begins_a_little_before_what_was_found() {
+        let excerpt = |text: &str, word: &str| excerpt_around(text, &words(&[word]));
+        let text = "We should buy bread, and some milk for the weekend";
+        assert_eq!(excerpt(text, "milk"), "…some milk for the weekend");
+        assert_eq!(excerpt(text, "WE"), text);
+        assert_eq!(excerpt(text, "should"), text);
+        assert_eq!(excerpt(text, "tea"), text);
+        assert_eq!(excerpt_around(text, &words(&["milk", "bread"])), {
+            "…buy bread, and some milk for the weekend"
+        });
+        // Without any spaces, it begins where it has to.
+        assert_eq!(
+            excerpt("週末之前要記得先去買麵包和牛奶回家", "牛奶"),
+            "…記得先去買麵包和牛奶回家"
+        );
+        assert_eq!(excerpt("this is not a day off", "day"), "…not a day off");
+        assert_eq!(excerpt("Donaudampfschiff", "schiff"), "…naudampfschiff");
+    }
 
     /// Whether `query` finds a `note` that is linked with no other one.
     fn matches(query: &str, note: &Note) -> bool {

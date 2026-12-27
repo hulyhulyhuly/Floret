@@ -29,8 +29,10 @@ const FIRST_SIZE: Size<f32> = Size {
 const SIDEBAR_WIDTH: f32 = 280.;
 const SIDEBAR_MIN_WIDTH: f32 = 200.;
 const SIDEBAR_MAX_WIDTH: f32 = 440.;
-/// How much of a narrow window the sidebar takes at most.
+/// How much of a narrow window the sidebar takes at most, if that is enough for it, and
+/// however large the text is.
 const SIDEBAR_MAX_SHARE: f32 = 0.4;
+const SIDEBAR_LAST_SHARE: f32 = 0.5;
 
 /// How to open the main window: where the last one was, or in the middle of the primary
 /// display if there was none, or if its place is on no display any more.
@@ -65,10 +67,11 @@ pub(super) fn window_options(cx: &App) -> WindowOptions {
 
 /// How wide the sidebar can be, for a text size of `rem`.
 pub(super) fn sidebar_range(window: &Window, rem: Pixels) -> Range<Pixels> {
+    let width = window.viewport_size().width;
     let min = ui_rems(SIDEBAR_MIN_WIDTH).to_pixels(rem);
+    let min = min.min(width * SIDEBAR_LAST_SHARE);
     let max = ui_rems(SIDEBAR_MAX_WIDTH).to_pixels(rem);
-    let share = window.viewport_size().width * SIDEBAR_MAX_SHARE;
-    min..max.min(share).max(min)
+    min..max.min(width * SIDEBAR_MAX_SHARE).max(min)
 }
 
 impl MainWindow {

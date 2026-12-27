@@ -13,7 +13,8 @@ use super::scene::Target;
 use super::{BoardEvent, BoardView};
 use crate::assets::Lucide;
 use crate::text::{AppText, tr_app};
-use crate::views::note_actions::{TextPrompt, note_menu, prompt_for_text};
+use crate::views::note_actions::note_menu;
+use crate::views::text_prompt::TextPrompt;
 
 /// A handler of a menu item that does something with the board.
 pub(super) fn act(
@@ -225,19 +226,19 @@ impl BoardView {
             return;
         };
         let prompt = TextPrompt {
-            title: tr_app(cx, AppText::FrameTitle),
+            title: tr_app(cx, AppText::FrameTitle).into(),
             placeholder: "",
             ok: tr_app(cx, AppText::Save),
             initial,
             may_be_blank: true,
         };
         let view = cx.entity().downgrade();
-        prompt_for_text(prompt, window, cx, move |title, cx| {
-            let change = |this: &mut Self, cx: &mut Context<Self>| {
-                this.change(|board| board.rename_frame(frame, title), cx)
+        prompt.ask(window, cx, move |title, cx| {
+            let rename = |this: &mut Self, cx: &mut Context<Self>| {
+                this.change_name(|board| board.rename_frame(frame, title), cx)
             };
             // With the view gone, there is no frame to rename any more.
-            view.update(cx, change).map_or(true, |done| done.is_some())
+            view.update(cx, rename).unwrap_or(Ok(()))
         });
     }
 
@@ -251,14 +252,16 @@ impl BoardView {
             return;
         };
         let prompt = TextPrompt {
-            title: tr_app(cx, AppText::EditLinkLabel).trim_end_matches('…'),
+            title: tr_app(cx, AppText::EditLinkLabel)
+                .trim_end_matches('…')
+                .into(),
             placeholder: tr_app(cx, AppText::LinkLabel),
             ok: tr_app(cx, AppText::Save),
             initial: link.label.clone().unwrap_or_default(),
             may_be_blank: true,
         };
         let app = self.app.clone();
-        prompt_for_text(prompt, window, cx, move |label, cx| {
+        prompt.ask(window, cx, move |label, cx| {
             app.update(cx, |state, cx| state.label_link(&link, label, cx))
         });
     }

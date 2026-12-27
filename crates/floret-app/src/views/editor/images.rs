@@ -1,10 +1,10 @@
-//! Images in a note: they are pasted, or picked as files, and end up in the store.
+//! Images in a note: they are pasted, picked as files or dropped, and end up in the store.
 
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use floret_core::storage::{IMAGE_EXTENSIONS, MAX_IMAGE_BYTES};
-use gpui_kit::{ClipboardEntry, ClipboardItem, Context, ImageFormat, Window};
+use gpui_kit::{ClipboardEntry, ClipboardItem, Context, ExternalPaths, ImageFormat, Window};
 
 use super::NoteEditorPane;
 use crate::actions::{InsertImage, PasteImage};
@@ -34,12 +34,17 @@ impl NoteEditorPane {
         if self.note_id.is_none() {
             return;
         }
-        let saved = self
-            .app
-            .update(cx, |state, cx| state.save_pasted_image(bytes, ext, cx));
-        if let Some(path) = saved {
-            self.insert_text(&format!("![]({path})"), window, cx);
+        if let Some(reference) = self.store_image(bytes, ext, cx) {
+            self.insert_text(&reference, window, cx);
         }
+    }
+
+    /// Stores image bytes and returns a Markdown reference to them.
+    fn store_image(&self, bytes: &[u8], ext: &str, cx: &mut Context<Self>) -> Option<String> {
+        let path = self
+            .app
+            .update(cx, |state, cx| state.save_pasted_image(bytes, ext, cx))?;
+        Some(format!("![]({path})"))
     }
 
     /// The editor's paste hook: images (or copied image files) become note
@@ -115,9 +120,7 @@ impl NoteEditorPane {
                     if images.is_empty() {
                         continue;
                     }
-                    for path in images {
-                        self.insert_image_file(&path, window, cx);
-                    }
+                    self.insert_image_files(&images, window, cx);
                     return true;
                 }
                 ClipboardEntry::String(_) => {}
@@ -149,30 +152,83 @@ impl NoteEditorPane {
         }
     }
 
-    fn insert_image_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ext) = image_extension(path) else {
-            return;
-        };
+    /// Inserts images, each of them in a line of its own.
+    fn insert_image_files(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let references: Vec<_> = paths
+            .iter()
+            .filter_map(|path| self.store_image_file(path, cx))
+            .collect();
+        if !references.is_empty() {
+            self.insert_text(&references.join("\n"), window, cx);
+        }
+    }
+
+    fn store_image_file(&self, path: &Path, cx: &mut Context<Self>) -> Option<String> {
+        let ext = image_extension(path)?;
         // The store refuses larger images anyway; refuse before loading one.
         match floret_core::storage::read_bounded(path, "image", MAX_IMAGE_BYTES) {
-            Ok(bytes) => self.insert_image(&bytes, &ext, window, cx),
-            Err(error) => self.toast_image_error(&error, cx),
+            Ok(bytes) => self.store_image(&bytes, &ext, cx),
+            Err(error) => {
+                self.toast_image_error(&error, cx);
+                None
+            }
         }
     }
 
     pub(super) fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = image_open_dialog(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Some(file) = dialog.pick_file().await else {
+            let Some(files) = dialog.pick_files().await else {
                 return;
             };
-            let path = file.path().to_path_buf();
+            let paths: Vec<_> = files.iter().map(|file| file.path().to_path_buf()).collect();
             this.update_in(cx, |this, window, cx| {
-                this.insert_image_file(&path, window, cx);
+                this.insert_image_files(&paths, window, cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Files are dropped on the text: images go to that place in it.
+    pub(super) fn on_files_dropped(
+        &mut self,
+        files: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = window.mouse_position();
+        self.editor.state.update(cx, |editor, cx| {
+            let (at, _) = editor.index_for_mouse_position(position);
+            editor.set_selected_range(at..at, cx);
+        });
+        self.take_files(files.paths(), window, cx);
+    }
+
+    /// Inserts the images among `files`, and has every other one become a note of its own.
+    pub fn take_files(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let has_note = self.note_id.is_some();
+        let (images, others): (Vec<_>, Vec<_>) = files
+            .iter()
+            .cloned()
+            .partition(|path| has_note && image_extension(path).is_some());
+        self.insert_image_files(&images, window, cx);
+        if !others.is_empty() {
+            crate::commands::open_files(others, cx);
+        }
+    }
+
+    /// Goes to the end of the text, for what is added while nobody sees where the cursor is.
+    pub fn go_to_end(&self, cx: &mut Context<Self>) {
+        self.editor.state.update(cx, |editor, cx| {
+            let end = editor.value().len();
+            editor.set_selected_range(end..end, cx);
+        });
     }
 
     fn toast_image_error(&self, error: &dyn std::fmt::Display, cx: &mut Context<Self>) {
