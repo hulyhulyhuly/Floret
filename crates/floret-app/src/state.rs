@@ -30,6 +30,7 @@ use floret_core::storage::{
     delete_app_dirs, is_same_folder,
 };
 use floret_core::{CoreError, Result};
+use floret_platform::watcher::Changes;
 use floret_platform::window_ext::{WindowCapabilities, WindowLayer};
 use gpui_kit::{
     AnyWindowHandle, App, Context, Entity, EventEmitter, Global, SharedString, Task, WindowId,
@@ -1846,6 +1847,17 @@ impl AppState {
             }
         }
         true
+    }
+
+    /// [`Self::reload_from_disk`] after the watcher has seen `changes`.
+    pub fn follow_changes(&mut self, changes: &Changes, cx: &mut Context<Self>) {
+        let store = self.library.store();
+        if changes.is_incomplete {
+            store.reread_all();
+        } else {
+            store.reread(&changes.files);
+        }
+        self.reload_from_disk(cx);
     }
 
     /// Makes every save fail, as while the data folder is being moved.

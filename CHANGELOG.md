@@ -145,8 +145,8 @@ The section of a version is also the text of its release on GitHub.
 - If an update fails, Floret says in plain words why, and what to do now.
 - The first note that a new user finds names the keys for a quick note.
 - The menu of a note shows each color next to its name.
-- The main window stays quick with hundreds of notes. Typing no longer takes longer with
-  every note in the list.
+- Floret stays quick with thousands of notes. Typing and searching no longer take longer
+  with each of them, and it starts sooner.
 - Building Floret from source needs [rustup](https://rustup.rs), which downloads the
   nightly version of Rust that Floret is now written for.
 
@@ -159,7 +159,6 @@ The section of a version is also the text of its release on GitHub.
   bar said *Saved* before it was.
 - Every note keeps its cursor, its place and its steps for *Undo* while another one is
   open.
-- The search stays quick with thousands of notes.
 - The numbers next to the tags follow the search, and a tag is shown the way it was
   written.
 - With an interface scale of 150 % and more, all buttons stay in the window, and the list

@@ -216,6 +216,15 @@ Around that primitive, `FsNoteStore` adds:
   program wrote it, and the note loads with a later `updated_at` (the file's
   modification time, but always past the stored one). Sidecars written before
   `body_hash` existed gain this with their next save.
+- **Only what has changed is read again.** The GUI lists all notes after every
+  change in the folder, its own saves included. The store remembers the notes it
+  has read, with the time and the size of their files, and opens only those that
+  differ (`storage::seen`). It does not rely on a file that was written less than
+  two seconds before, because file systems round their times. Whoever watches the
+  folder passes on which files have changed (`FsNoteStore::reread`), and those are
+  read whatever they look like. Everything about a single note, above all what
+  changes it, always reads its files. Many notes are read by several threads,
+  since a virus scanner may want to see each file first.
 - **Unreadable is not deleted.** `list_all` reports notes that exist but cannot
   be read (another encoding, a file lock) apart from the readable ones. The GUI
   keeps showing them as last seen, and the CLI and MCP server fail with the
@@ -353,7 +362,8 @@ one data folder at the same time. There is no server: each process opens its own
   external editors, Git, Syncthing, or `floret-cli --no-notify` appear
   automatically without disrupting dirty editors (`NoteLibrary::reload` skips
   UI notifications when the disk state matches the cache, suppressing churn
-  from Floret's own writes). On filesystems or environments where OS file
+  from Floret's own writes). Its `Changes` name the files, or say that there may
+  be more of them than the system has told. On filesystems or environments where OS file
   watching is unavailable (such as some network mounts), IPC notifications and
   restarts still serve as fallback.
 - **Advisory locking only.** Other tools ignore `.floret.lock`. Where it

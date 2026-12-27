@@ -142,7 +142,7 @@ impl FsNoteStore {
         let entries = std::fs::read_dir(folder).map_err(|e| CoreError::io(folder, e))?;
         let ids: Vec<NoteId> = entries
             .flatten()
-            .filter_map(|entry| note_id_from_file_name(&entry.file_name()))
+            .filter_map(|entry| note_id_from_file_name(&entry.file_name(), ".md"))
             .collect();
         for id in ids {
             let new_id = if self.note_path(id).exists() {

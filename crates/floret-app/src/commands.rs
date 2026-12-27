@@ -247,7 +247,12 @@ fn handle_platform_event_with_reload(event: PlatformEvent, reloaded: &mut bool, 
             handle_hotkey(action, cx);
         }
         PlatformEvent::Instance(message) => handle_instance_message(message, reloaded, cx),
-        PlatformEvent::DataDirChanged => ensure_reloaded(reloaded, cx),
+        PlatformEvent::DataDirChanged(changes) => {
+            // Also if a message has just had everything reloaded: it did not say what to read.
+            let state = FloretAppGlobal::state(cx);
+            state.update(cx, |state, cx| state.follow_changes(&changes, cx));
+            *reloaded = true;
+        }
     }
 }
 
@@ -563,6 +568,12 @@ fn set_notes_hidden(hidden: bool, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::fs::File;
+    use std::path::Path;
+    use std::time::SystemTime;
+
+    use floret_platform::watcher::Changes;
     use gpui_kit::{OwnedMenuItem, TestAppContext};
 
     use super::*;
@@ -612,6 +623,53 @@ mod tests {
             assert!(state.save_config(&config, cx));
         });
         assert_eq!(quit_label(cx), expected(Locale::TraditionalChinese));
+    }
+
+    #[gpui_kit::test]
+    fn what_the_watcher_names_is_read_whatever_it_looks_like(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["one"], cx);
+        let note = app.notes[0];
+        let [text, sidecar] = app.state.read_with(cx, |state, _| {
+            let store = state.store();
+            let sidecar = store.meta_dir().join(format!("{note}.json"));
+            [store.note_path(note), sidecar]
+        });
+        let set_time_back = |file: &Path| {
+            let file = File::options().write(true).open(file).expect("open");
+            file.set_modified(SystemTime::UNIX_EPOCH).expect("time");
+        };
+        let write = |body: &str| {
+            std::fs::write(&text, body).expect("write");
+            set_time_back(&text);
+        };
+        let shown_after = |events: Vec<PlatformEvent>, cx: &mut TestAppContext| {
+            cx.update(|cx| handle_platform_events(events, cx));
+            let state = app
+                .state
+                .read_with(cx, |state, _| state.note(note).cloned());
+            state.expect("the note is there").body
+        };
+        let reload = || PlatformEvent::Instance(InstanceMessage::Reload);
+        set_time_back(&sidecar);
+        set_time_back(&text);
+        assert_eq!(shown_after(vec![reload()], cx), "one");
+
+        write("two");
+        assert_eq!(shown_after(vec![reload()], cx), "one", "it looks the same");
+        let named = Changes {
+            files: HashSet::from([text.clone()]),
+            is_incomplete: false,
+        };
+        let events = vec![reload(), PlatformEvent::DataDirChanged(named)];
+        assert_eq!(shown_after(events, cx), "two");
+
+        write("six");
+        let anything = Changes {
+            files: HashSet::new(),
+            is_incomplete: true,
+        };
+        let events = vec![PlatformEvent::DataDirChanged(anything)];
+        assert_eq!(shown_after(events, cx), "six");
     }
 
     #[gpui_kit::test]

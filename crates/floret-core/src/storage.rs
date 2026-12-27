@@ -31,6 +31,7 @@ mod fs_store;
 mod history;
 mod migrate;
 mod relocate;
+mod seen;
 mod tile_groups;
 
 use std::collections::BTreeMap;

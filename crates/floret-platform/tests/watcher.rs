@@ -5,13 +5,15 @@
 
 #![expect(clippy::expect_used, reason = "a failed test panics")]
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{assert_matches, fs, thread};
 
 use floret_platform::PlatformError;
-use floret_platform::watcher::{DataDirWatcher, WatchEvent};
+use floret_platform::watcher::{Changes, DataDirWatcher, WatchEvent};
 
 const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(15);
@@ -27,15 +29,21 @@ fn wait_for_event(watcher: &DataDirWatcher, timeout: Duration) -> Option<WatchEv
     watcher.try_recv()
 }
 
-fn wait_until_drained(watcher: &DataDirWatcher, timeout: Duration) -> bool {
+fn wait_until_drained(watcher: &DataDirWatcher, timeout: Duration) -> Option<Changes> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if watcher.drain() {
-            return true;
+        if let Some(changes) = watcher.drain() {
+            return Some(changes);
         }
         thread::sleep(POLL_INTERVAL);
     }
     watcher.drain()
+}
+
+/// The names of the files that `changes` are about.
+fn names(changes: &Changes) -> HashSet<&str> {
+    let names = changes.files.iter().filter_map(|path| path.file_name());
+    names.filter_map(OsStr::to_str).collect()
 }
 
 #[test]
@@ -86,21 +94,19 @@ fn meta_and_categories_writes_trigger_data_changed() {
     let watcher = DataDirWatcher::new(dir.path(), Duration::from_millis(50)).expect("start watch");
 
     fs::write(meta_dir.join("abc.json"), r#"{"pinned":true}"#).expect("write meta");
-    assert!(
-        wait_until_drained(&watcher, EVENT_TIMEOUT),
-        "writing meta/abc.json should trigger DataChanged"
-    );
-    assert!(!watcher.drain(), "drain should clear pending state");
+    let changes = wait_until_drained(&watcher, EVENT_TIMEOUT)
+        .expect("writing meta/abc.json should trigger DataChanged");
+    assert_eq!(names(&changes), HashSet::from(["abc.json"]));
+    assert_eq!(watcher.drain(), None, "drain should clear pending state");
 
     thread::sleep(Duration::from_millis(100));
     let _ = watcher.drain();
 
     fs::write(dir.path().join("categories.json"), r#"["Work"]"#).expect("write categories");
-    assert!(
-        wait_until_drained(&watcher, EVENT_TIMEOUT),
-        "writing categories.json should trigger DataChanged"
-    );
-    assert!(!watcher.drain());
+    let changes = wait_until_drained(&watcher, EVENT_TIMEOUT)
+        .expect("writing categories.json should trigger DataChanged");
+    assert_eq!(names(&changes), HashSet::from(["categories.json"]));
+    assert_eq!(watcher.drain(), None);
 }
 
 #[test]
@@ -210,8 +216,9 @@ fn ignored_files_produce_zero_events() {
 
     thread::sleep(Duration::from_millis(400));
 
-    assert!(
-        !watcher.drain(),
+    assert_eq!(
+        watcher.drain(),
+        None,
         "ignored files must not trigger DataChanged"
     );
     assert_eq!(watcher.try_recv(), None);
