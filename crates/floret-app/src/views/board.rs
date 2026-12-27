@@ -36,7 +36,7 @@ use floret_core::model::NoteId;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
     App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, Render, Styled as _, Subscription, Task,
+    IntoElement, ParentElement as _, Pixels, Point, Render, Size, Styled as _, Subscription, Task,
     Window, div,
 };
 
@@ -76,11 +76,22 @@ pub(crate) enum BoardEvent {
     ChooseNotes,
 }
 
+/// Where the user has looked last.
+#[derive(Debug, Clone, Copy, Default)]
+struct Look {
+    camera: Camera,
+    /// How large the board was in the window when it was last seen like this.
+    room: Size<Pixels>,
+}
+
 pub(crate) struct BoardView {
     app: Entity<AppState>,
     /// The board that all of this belongs to.
     board: Option<BoardId>,
+    /// What is in sight. That is somewhere else than `look` while there is too little room
+    /// for the selected card there.
     camera: Camera,
+    look: Look,
     /// The zoom that the user has asked for. That of the camera is the closest one there
     /// is, so many small steps would get nowhere with it.
     zoom: f32,
@@ -129,6 +140,7 @@ impl BoardView {
             app,
             board: None,
             camera: Camera::default(),
+            look: Look::default(),
             zoom: 1.,
             bounds: Bounds::default(),
             is_unseen: false,
@@ -172,6 +184,10 @@ impl BoardView {
             let camera = open.and_then(|(_, camera)| camera);
             self.is_unseen = camera.is_none();
             self.camera = camera.unwrap_or_default();
+            self.look = Look {
+                camera: self.camera,
+                room: self.bounds.size,
+            };
             self.zoom = self.camera.zoom;
             self.selection = Selection::default();
             self.hover = Target::Board;
@@ -223,14 +239,27 @@ impl BoardView {
     }
 
     /// The board has got more room in the window, or less. The card that is selected stays
-    /// in sight, for example when its note is opened next to the board.
+    /// in sight, for example when its note is opened next to the board. When that is closed,
+    /// everything is where it was.
     fn set_bounds(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         let selected = self.single_card().and_then(|note| self.scene.card(note));
         let sight = self.viewport(cx).in_sight();
         self.bounds = bounds;
         self.see_if_unseen(cx);
-        if let Some(area) = selected.filter(|area| area.overlaps(sight)) {
-            self.bring_into_sight(area, cx);
+        let Look { camera, room } = self.look;
+        let has_room = bounds.size.width >= room.width && bounds.size.height >= room.height;
+        self.camera = match selected.filter(|area| area.overlaps(sight)) {
+            Some(area) if !has_room => {
+                let looking = Viewport {
+                    camera,
+                    ..self.viewport(cx)
+                };
+                looking.with_in_sight(area)
+            }
+            _ => camera,
+        };
+        if self.camera == camera {
+            self.look.room = bounds.size;
         }
         cx.notify();
     }
@@ -248,6 +277,10 @@ impl BoardView {
             return;
         }
         self.camera = camera;
+        self.look = Look {
+            camera,
+            room: self.bounds.size,
+        };
         self.camera_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
             this.update(cx, |this, cx| this.save_camera(cx)).ok();
@@ -260,7 +293,7 @@ impl BoardView {
         // Else all of it would come into sight the next time, and not what is now.
         let is_first_look = !self.is_unseen && board.is_some_and(|board| board.camera.is_none());
         if self.camera_save.take().is_some() || is_first_look {
-            let camera = self.camera;
+            let camera = self.look.camera;
             self.app.update(cx, |state, _| state.save_camera(camera));
         }
     }

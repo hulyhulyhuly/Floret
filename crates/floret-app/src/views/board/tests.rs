@@ -12,6 +12,7 @@ use gpui_kit::{
 use super::GRID;
 use super::scene::Selection;
 use super::testing::{Shown, card_at};
+use crate::actions::CloseNoteBesideBoard;
 use crate::test_app::{bounds, close, press};
 
 const NONE: Modifiers = Modifiers {
@@ -361,6 +362,30 @@ fn a_link_gets_a_label(cx: &mut TestAppContext) {
 }
 
 // ----- What is in sight ------------------------------------------------------
+
+#[gpui_kit::test]
+fn the_board_is_back_when_the_note_beside_it_is_closed(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &[(0., 0.), (560., 0.)], cx);
+    let camera = |cx: &mut TestAppContext| shown.view(cx).read_with(cx, |view, _| view.camera);
+    let before = camera(cx);
+    // Where this card is, there will be its note.
+    shown.double_click((570., 10.), cx);
+    assert_ne!(camera(cx), before);
+    assert!(shown.sight(cx).contains(shown.area(1, cx).center()));
+    // Nor does it matter what is selected by then.
+    shown.click((570., 20.), NONE, cx);
+    shown.keys("escape", cx);
+    shown.keys("escape", cx);
+    assert_eq!(camera(cx), before);
+
+    // Who has looked somewhere else in the meantime stays there.
+    shown.double_click((570., 10.), cx);
+    shown.scroll((570., 10.), point(0., -3.), NONE, cx);
+    let looked = camera(cx);
+    assert_ne!(looked, before);
+    shown.act(CloseNoteBesideBoard, cx);
+    assert_eq!(camera(cx), looked);
+}
 
 #[gpui_kit::test]
 fn the_wheel_moves_the_board_and_zooms(cx: &mut TestAppContext) {
