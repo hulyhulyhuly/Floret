@@ -86,6 +86,9 @@ rfd = "0.18.0"
 # The items of the editor's completion menu are of its types. The version is the one that
 # gpui-component has.
 lsp-types = "0.97.0"
+# What is different between two versions of a note. The version is the one that
+# gpui-component has.
+similar = { version = "2.7.0", features = ["inline", "unicode"] }
 # Matches gpui-component's notify 9.0.0 so the crate is compiled only once.
 # Pure Rust on all targets; `macos_fsevent` selects FSEvents via objc2 on macOS
 # and has no effect on Windows or Linux.

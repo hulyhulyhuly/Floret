@@ -29,6 +29,7 @@ rfd.workspace = true
 arboard.workspace = true
 image.workspace = true
 lsp-types.workspace = true
+similar.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -126,6 +126,13 @@ app_text_catalog! {
     NoEarlierVersions => "No earlier versions yet. Floret keeps one when this note's text changes.", "還沒有先前的版本。這則筆記的文字變更時，Floret 會自動保留。", "还没有先前的版本。这条笔记的文字更改时，Floret 会自动保留。";
     VersionsUnreadable => "Couldn't read the earlier versions: {error}", "無法讀取先前的版本：{error}", "无法读取先前的版本：{error}";
     RestoreVersion => "Restore This Version", "還原此版本", "恢复此版本";
+    VersionChanges => "Changes", "差異", "差异";
+    VersionText => "Full Text", "全文", "全文";
+    // Placeholders: `{back}`, `{gone}`.
+    RestoreWouldChange => "If restored, lines back: {back}, removed: {gone}", "還原後會找回 {back} 行、移除 {gone} 行", "恢复后会找回 {back} 行、移除 {gone} 行";
+    VersionIsCurrent => "The note has the same text now.", "和筆記現在的內容相同。", "与笔记现在的内容相同。";
+    // Placeholder: `{count}`.
+    SameLines => "Unchanged lines: {count}", "{count} 行相同", "{count} 行相同";
 
     // When the first tile is opened.
     OfferAutostart => "Tiles come back after a restart if Floret starts with the computer.", "讓 Floret 隨電腦啟動，磁貼在重新開機後就會自動回來。", "让 Floret 随电脑启动，磁贴在重新开机后就会自动回来。";

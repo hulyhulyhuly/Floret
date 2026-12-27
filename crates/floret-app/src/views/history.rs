@@ -1,27 +1,34 @@
 //! The version history dialog: the earlier texts of one note, any of which
-//! can be read and brought back.
+//! can be compared with the one of now ([`changes`]), read and brought back.
+
+mod changes;
+
+use std::rc::Rc;
 
 use floret_core::model::{Note, NoteId};
 use floret_core::storage::NoteVersion;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogButtonProps, DialogFooter};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement as _, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, list, px,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+use self::changes::Changes;
 use crate::state::{AppState, FloretAppGlobal};
 use crate::text::{AppText, tr, tr_app, tr_app_fmt};
 use crate::theme::{note_text_size, ui_rems};
 use crate::views::note_links::LinkPlace;
 use crate::views::note_text::NoteText;
-use crate::views::widgets::{empty_state, row_excerpt};
+use crate::views::widgets::{empty_state, row_excerpt, toggle_look};
 
 /// The dialog's size at 100 % UI scale; a small window shrinks it.
 const DIALOG_WIDTH: f32 = 760.;
@@ -94,12 +101,25 @@ enum Versions {
     },
 }
 
+/// What is shown of the selected version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// What is different in the note now.
+    Changes,
+    /// All of its text, as a preview.
+    Text,
+}
+
 pub struct HistoryView {
     app: Entity<AppState>,
     note_id: NoteId,
     versions: Versions,
     selected: usize,
-    /// The selected version's text.
+    shown: Shown,
+    /// Of the selected version, if that is what is shown.
+    changes: Rc<Changes>,
+    changes_list: ListState,
+    /// The selected version's text, if that is what is shown.
     preview: NoteText,
     focus: FocusHandle,
     list_scroll: ScrollHandle,
@@ -133,6 +153,9 @@ impl HistoryView {
             note_id,
             versions: Versions::Loading,
             selected: 0,
+            shown: Shown::Changes,
+            changes: Rc::default(),
+            changes_list: ListState::new(0, ListAlignment::Top, px(200.)),
             focus: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
         }
@@ -146,7 +169,7 @@ impl HistoryView {
         }
     }
 
-    /// The version the preview shows, if there is any.
+    /// The version that is shown, if there is any.
     fn selected_version(&self) -> Option<Timestamp> {
         match &self.versions {
             Versions::Loaded { rows, .. } => rows.get(self.selected).map(|row| row.saved_at),
@@ -156,12 +179,30 @@ impl HistoryView {
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Versions::Loaded { texts, .. } = &self.versions
-            && let Some(text) = texts.get(index)
+            && index < texts.len()
         {
             self.selected = index;
-            self.preview
-                .set(Some(self.note_id), text, self.app.read(cx));
             self.list_scroll.scroll_to_item(index);
+        }
+        self.show(self.shown, cx);
+    }
+
+    fn show(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        self.shown = shown;
+        if let Versions::Loaded { texts, .. } = &self.versions
+            && let Some(text) = texts.get(self.selected)
+        {
+            let state = self.app.read(cx);
+            match shown {
+                Shown::Changes => {
+                    let now = state.note(self.note_id).map_or("", |note| &note.body);
+                    self.changes = Rc::new(Changes::between(now, text));
+                    self.changes_list.reset(self.changes.row_count());
+                }
+                Shown::Text => {
+                    self.preview.set(Some(self.note_id), text, state);
+                }
+            }
         }
         cx.notify();
     }
@@ -170,6 +211,8 @@ impl HistoryView {
         match event.keystroke.key.as_str() {
             "up" => self.select(self.selected.saturating_sub(1), cx),
             "down" => self.select(self.selected + 1, cx),
+            "left" => self.show(Shown::Changes, cx),
+            "right" => self.show(Shown::Text, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -220,6 +263,102 @@ impl HistoryView {
                     .child(row.excerpt.clone()),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
+            .into_any_element()
+    }
+
+    /// The selected version, and above it the choice of how to look at it.
+    fn render_selected(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let choice = |id: &'static str, label: AppText, shown: Shown, cx: &mut Context<Self>| {
+            let button = Button::new(id).label(tr_app(cx, label)).small();
+            toggle_look(button, self.shown == shown)
+                .on_click(cx.listener(move |this, _, _, cx| this.show(shown, cx)))
+        };
+        let text_size = note_text_size(self.app.read(cx).config());
+        let content = match self.shown {
+            Shown::Changes if self.changes.is_empty() => {
+                empty_state(tr_app(cx, AppText::VersionIsCurrent), cx).into_any_element()
+            }
+            Shown::Changes => {
+                let changes = Rc::clone(&self.changes);
+                let rows = list(self.changes_list.clone(), move |index, _, cx| {
+                    changes.render_row(index, cx)
+                });
+                div()
+                    .relative()
+                    .size_full()
+                    .py_2()
+                    .text_size(text_size)
+                    .child(rows.size_full())
+                    .vertical_scrollbar(&self.changes_list)
+                    .into_any_element()
+            }
+            Shown::Text => self
+                .preview
+                .view(
+                    ("version-text", self.selected),
+                    LinkPlace::MainWindow,
+                    None,
+                    window,
+                    cx,
+                )
+                .scrollable(true)
+                .size_full()
+                .px_4()
+                .py_3()
+                .text_size(text_size)
+                .into_any_element(),
+        };
+        let summary = (self.shown == Shown::Changes && !self.changes.is_empty()).then(|| {
+            let Changes { back, gone, .. } = &*self.changes;
+            tr_app_fmt(
+                cx,
+                AppText::RestoreWouldChange,
+                &[("back", back), ("gone", gone)],
+            )
+        });
+        let theme = cx.theme();
+        let (muted, border, radius) = (theme.muted_foreground, theme.border, theme.radius);
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(choice(
+                        "version-changes",
+                        AppText::VersionChanges,
+                        Shown::Changes,
+                        cx,
+                    ))
+                    .child(choice(
+                        "version-text",
+                        AppText::VersionText,
+                        Shown::Text,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_right()
+                            .text_xs()
+                            .text_color(muted)
+                            .children(summary),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(border)
+                    .child(content),
+            )
             .into_any_element()
     }
 }
@@ -280,22 +419,7 @@ impl Render for HistoryView {
             .enumerate()
             .map(|(index, row)| self.render_row(index, row, cx))
             .collect();
-        let config = self.app.read(cx).config();
-        let theme = cx.theme();
-        let preview = self
-            .preview
-            .view(
-                ("version-text", self.selected),
-                LinkPlace::MainWindow,
-                None,
-                window,
-                cx,
-            )
-            .scrollable(true)
-            .size_full()
-            .px_4()
-            .py_3()
-            .text_size(note_text_size(config));
+        let selected = self.render_selected(window, cx);
         frame.child(
             h_flex()
                 .size_full()
@@ -318,16 +442,7 @@ impl Render for HistoryView {
                         )
                         .vertical_scrollbar(&self.list_scroll),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(preview),
-                ),
+                .child(selected),
         )
     }
 }
@@ -386,6 +501,32 @@ mod tests {
         cx.run_until_parked();
         assert!(!is_open(window, cx));
         assert_eq!(app.body_on_disk(note), "first");
+    }
+
+    #[gpui_kit::test]
+    fn a_version_is_compared_with_the_note_as_it_is_now(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["one\ntwo"], cx);
+        let note = app.notes[0];
+        let window = app.open_main(cx);
+        app.edit_elsewhere(note, "one\ntwo\nthree\nfour", cx);
+        app.edit_elsewhere(note, "one\nthree\nfour", cx);
+        let history = open(note, window, cx);
+        let shown = |cx: &TestAppContext| {
+            history.read_with(cx, |history, _| {
+                let changes = &history.changes;
+                (history.shown, changes.back, changes.gone)
+            })
+        };
+        // The version before this one, and the one before that.
+        assert_eq!(shown(cx), (Shown::Changes, 1, 0));
+        cx.simulate_keystrokes(window, "down");
+        assert_eq!(shown(cx), (Shown::Changes, 1, 2));
+        cx.simulate_keystrokes(window, "right");
+        assert_eq!(shown(cx).0, Shown::Text);
+        let text = history.read_with(cx, |history, _| history.preview.source().to_string());
+        assert_eq!(text, "one\ntwo");
+        cx.simulate_keystrokes(window, "up left");
+        assert_eq!(shown(cx), (Shown::Changes, 1, 0));
     }
 
     #[gpui_kit::test]
