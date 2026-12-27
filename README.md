@@ -171,8 +171,10 @@ under *Settings → Desktop Tiles*, boards under *Settings → General*.
 - **System tray** menu: *Open main window*, *New note*, *Show notes*,
   *Hide notes*, *Settings* and *Quit*. Closing the main window can hide Floret
   to the tray (on by default).
-- **Global shortcuts**, rebindable in *Settings → Shortcuts*. A new shortcut is
-  checked for conflicts and registered with the OS before it is saved.
+- **Keyboard shortcuts of your choice.** Every one can be changed in *Settings →
+  Shortcuts*: the global ones, which work in every program, and those inside
+  Floret. If something else has the keys, Floret says what, and asks before it
+  takes them.
 - **Launch at login**: the login entry starts Floret with `--hidden`, plus
   `--home` for a portable folder. An entry you switch off in Task Manager or
   your desktop's startup tool stays off until you turn the setting off and on
@@ -608,8 +610,11 @@ Agent Skill.
 
 ### Keyboard shortcuts
 
-`Ctrl` on Windows and Linux, `Cmd` on macOS. Press `Ctrl/Cmd+/` at any time to
-view the full in-app shortcut reference in *Settings → Shortcuts*.
+`Ctrl` on Windows and Linux, `Cmd` on macOS. Press `Ctrl/Cmd+/` at any time to see
+all of them in *Settings → Shortcuts*. That is also where to change them: click the
+keys of a command and press others, add a second combination with the plus, or take
+one away. The tooltips and the command palette show the keys that you chose. By
+default they are:
 
 | Shortcut | Action | Where |
 | --- | --- | --- |
@@ -670,8 +675,7 @@ view the full in-app shortcut reference in *Settings → Shortcuts*.
 | `Ctrl/Cmd+Shift+8` / `7` / `L` / `.` | Bullet / ordered / task list / blockquote | Editor |
 | `Ctrl/Cmd+Shift+I` / `Shift+V` | Insert image / paste image from clipboard | Editor |
 
-Global shortcuts work even when Floret is in the background. You can rebind
-or disable them in *Settings → Shortcuts*:
+Global shortcuts work even when Floret is in the background:
 
 | Default | Action |
 | --- | --- |

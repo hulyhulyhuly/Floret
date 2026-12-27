@@ -684,7 +684,8 @@ impl TileView {
                     .child(note.display_title(tr(cx, TextKey::Untitled))),
             );
         let target = ColorTarget::Note(id);
-        let color = color_orb(target, note.color, PaletteSide::Below, window, cx);
+        let keys = ShortcutId::TileColor;
+        let color = color_orb(target, note.color, keys, PaletteSide::Below, window, cx);
         // Those of the others would only be in the way of their titles.
         let tools = is_front.then(|| {
             let tools = h_flex()

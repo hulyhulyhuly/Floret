@@ -274,7 +274,8 @@ impl Render for QuickNoteView {
         let show_save_label =
             has_room_for_save_label(window.viewport_size().width, window.rem_size());
         let target = ColorTarget::Note(self.note_id);
-        let color = color_orb(target, note.color, PaletteSide::Below, window, cx);
+        let keys = ShortcutId::QuickNoteColor;
+        let color = color_orb(target, note.color, keys, PaletteSide::Below, window, cx);
 
         let header = title_bar()
             .window_controls(false)

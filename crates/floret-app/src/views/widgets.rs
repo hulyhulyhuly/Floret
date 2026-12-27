@@ -6,8 +6,8 @@ use floret_core::storage::IMAGE_EXTENSIONS;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex};
 use gpui_kit::{
-    App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Rems, SharedString,
-    Styled as _, Window, div, img, px,
+    App, Div, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Rems,
+    SharedString, Styled as _, Window, div, img, px,
 };
 use jiff::civil::Date;
 use jiff::{Timestamp, ZonedDateTime};
@@ -49,9 +49,8 @@ pub(crate) fn key_cap(label: impl Into<SharedString>, cx: &App) -> Div {
         .child(label.into())
 }
 
-/// The key caps of one GPUI keystroke (`secondary-shift-t`) in the host
-/// OS's notation, see [`crate::keycaps`].
-pub(crate) fn keystroke_caps(keystroke: &str, cx: &App) -> Div {
+/// The key caps of one keystroke in the host OS's notation, see [`crate::keycaps`].
+pub(crate) fn keystroke_caps(keystroke: &Keystroke, cx: &App) -> Div {
     let os = crate::keycaps::host_os(cx);
     h_flex().gap_0p5().children(
         crate::keycaps::key_caps(keystroke, os)

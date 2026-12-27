@@ -1293,11 +1293,13 @@ impl MainWindow {
         let target = ColorTarget::Note(id);
         let colors = if self.board.is_some() {
             // Next to a board, all of them would leave no room for the title.
-            color_orb(target, note.color, PaletteSide::Below, window, cx).into_any_element()
+            let keys = ShortcutId::MainColor;
+            color_orb(target, note.color, keys, PaletteSide::Below, window, cx).into_any_element()
         } else {
-            let swatches = Swatches::new(target, note.color, 10., move |choice, window, cx| {
+            let swatches = Swatches::new(note.color, 10., move |choice, window, cx| {
                 target.choose(choice, window, cx);
-            });
+            })
+            .with_keys(ShortcutId::MainColor);
             // Two rows of dots, no higher than the title beside them. The latest of the
             // user's own colors and the button for another one go at their end.
             h_flex()

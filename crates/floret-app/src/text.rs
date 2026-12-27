@@ -257,7 +257,7 @@ app_text_catalog! {
     ShortcutGroupTile => "Desktop Tile", "桌面磁貼", "桌面磁贴";
     ShortcutGroupEditor => "Markdown Editor", "Markdown 編輯器", "Markdown 编辑器";
     GlobalShortcuts => "System-wide Shortcuts", "全域快捷鍵", "全局快捷键";
-    InAppShortcutsHint => "In-app shortcuts work while a Floret window is active. A focused text field keeps its own editing keys.", "應用程式內快捷鍵在 Floret 視窗為作用中時可用；輸入框取得焦點時，其編輯按鍵優先。", "应用内快捷键在 Floret 窗口处于活动状态时可用；输入框获得焦点时，其编辑按键优先。";
+    InAppShortcutsHint => "Click a shortcut to change it. Those inside Floret work while one of its windows is active; text fields keep their own editing keys.", "點一下快捷鍵即可變更。應用程式內的快捷鍵在 Floret 視窗為作用中時可用；輸入框保留自己的編輯按鍵。", "点击快捷键即可更改。应用内的快捷键在 Floret 窗口处于活动状态时可用；输入框保留自己的编辑按键。";
 
     // Settings.
     LanguageHint => "“System Default” follows your OS language.", "「跟隨系統」會使用作業系統的語言。", "“跟随系统”会使用操作系统的语言。";
@@ -268,14 +268,24 @@ app_text_catalog! {
     TileLayersUnavailable => "This desktop can't keep tiles above or below other windows.", "此桌面環境無法讓磁貼保持在其他視窗上方或下方。", "此桌面环境无法让磁贴保持在其他窗口上方或下方。";
     ShortcutsHint => "System-wide shortcuts work even when Floret is in the background.", "全域快捷鍵在 Floret 位於背景時也能使用。", "全局快捷键在 Floret 位于后台时也能使用。";
     ShortcutsUnavailable => "Global shortcuts are unavailable on this system; changes are saved for later.", "此系統無法使用全域快捷鍵；變更會先保存起來。", "此系统无法使用全局快捷键；更改会先保存下来。";
-    ShortcutRecord => "Record", "錄製", "录制";
-    ShortcutClear => "Disable", "停用", "停用";
+    ShortcutChange => "Click, then press the new keys", "點一下，再按下新的快捷鍵", "点击后按下新的快捷键";
+    ShortcutAdd => "Add a shortcut", "新增快捷鍵", "添加快捷键";
+    ShortcutRemove => "Remove this shortcut", "移除這組快捷鍵", "移除这组快捷键";
     ShortcutSaved => "Shortcut saved", "快捷鍵已儲存", "快捷键已保存";
-    ShortcutNeedsModifier => "Add Ctrl, Alt, Shift or Cmd/Win to the key.", "請搭配 Ctrl、Alt、Shift 或 Cmd/Win 鍵。", "请搭配 Ctrl、Alt、Shift 或 Cmd/Win 键。";
+    ShortcutNeedsModifier => "Add Ctrl, Alt or Cmd/Win to the key, or use a function key.", "請搭配 Ctrl、Alt 或 Cmd/Win 鍵，或改用功能鍵。", "请搭配 Ctrl、Alt 或 Cmd/Win 键，或改用功能键。";
+    ShortcutUsedInTextFields => "Text fields need this key for editing.", "輸入框編輯文字時需要這個按鍵。", "输入框编辑文字时需要这个按键。";
+    ShortcutNotInSeries => "These shortcuts always use the keys {keys}. Hold the modifiers you want and press one of them.", "這組快捷鍵固定使用 {keys}。請按住想搭配的 Ctrl、Alt 等按鍵，再按其中一個。", "这组快捷键固定使用 {keys}。请按住想搭配的 Ctrl、Alt 等按键，再按其中一个。";
     ShortcutNotRegistered => "Not active: the system did not accept this shortcut. Record it again to retry.", "尚未生效：系統未接受此快捷鍵。重新錄製即可再試一次。", "尚未生效：系统未接受此快捷键。重新录制即可重试。";
     ImageFormatUnsupported => "unsupported image format", "不支援的圖片格式", "不支持的图片格式";
     ShortcutUnsupportedKey => "This key can't be used in a global shortcut.", "此按鍵無法用於全域快捷鍵。", "此按键无法用于全局快捷键。";
-    ShortcutInUse => "Already used by “{action}”.", "已被「{action}」使用。", "已被“{action}”使用。";
+    // `{commands}` is a list of what `ShortcutOwner` makes.
+    ShortcutInUse => "{keys} is already used by {commands}.", "{keys} 已被{commands}使用。", "{keys} 已被{commands}使用。";
+    ShortcutOwner => "“{action}” ({place})", "「{action}」（{place}）", "“{action}”（{place}）";
+    ListSeparator => ", ", "、", "、";
+    ShortcutTake => "Use it here instead", "改在這裡使用", "改在这里使用";
+    ResetShortcutsConfirm => "Reset all shortcuts?", "要還原所有快捷鍵嗎？", "要恢复所有快捷键吗？";
+    ResetShortcutsHint => "All shortcuts on this page get their default keys back.", "這個頁面上的快捷鍵都會恢復為預設按鍵。", "此页面上的快捷键都会恢复为默认按键。";
+    ResetShortcuts => "Reset", "還原", "恢复";
     ShortcutRejected => "Couldn't use this shortcut: {error}", "無法使用此快捷鍵：{error}", "无法使用此快捷键：{error}";
     DataDirectoryHint => "Notes are plain .md files; images and metadata sit beside them.", "筆記是純 .md 檔案，圖片與中繼資料存放在旁邊。", "笔记是纯 .md 文件，图片和元数据存放在旁边。";
     MigrateDataDirectory => "Move Data Folder", "移動資料目錄", "移动数据文件夹";

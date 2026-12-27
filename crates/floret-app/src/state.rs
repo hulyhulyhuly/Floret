@@ -1384,7 +1384,7 @@ impl AppState {
     }
 
     /// Persists `config` and applies every side effect of the change: UI
-    /// locale, theme, launch at login, global shortcuts and the data folder.
+    /// locale, theme, launch at login, shortcuts and the data folder.
     ///
     /// A new data folder is opened and loaded before anything is saved: if
     /// that fails, the previous settings and library stay in use untouched
@@ -1456,6 +1456,11 @@ impl AppState {
         // Only touches what differs.
         crate::theme::sync_theme(&self.config, Some(cx.window_appearance()), cx);
 
+        if old.hotkeys != self.config.hotkeys || old.shortcuts != self.config.shortcuts {
+            crate::keymap::apply(&self.config, cx);
+            // It shows the keys of its commands.
+            crate::commands::install_app_menu(self.locale, cx);
+        }
         if old.hotkeys != self.config.hotkeys {
             for failure in crate::platform_runtime::apply_hotkeys(&self.config.hotkeys, cx) {
                 let message = self.text_fmt(

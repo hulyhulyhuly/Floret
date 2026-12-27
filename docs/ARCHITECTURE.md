@@ -556,8 +556,10 @@ matrix.
 | `updates` | `Updates`: how far an update is (`UpdateStatus`), and the steps the user can take. Asks for a new version 30 seconds after the start and then every 24 hours, unless `check_for_updates` is off or the copy is `NotPackaged`. An hourly tick decides whether that is due, because timers stand still while a computer sleeps; it is also what tries again after a failure. |
 | `integrations` | `Integrations`: how the command line and each AI tool are set up, looked at whenever the settings page is shown and changed from there. |
 | `markdown_plugins` | `floret_markdown_extensions` (front matter, optional raw HTML and a GitHub Alerts `block_surface` for each of the five kinds), `PreparedMarkdown` (maps preview checkbox clicks back to task indices), and the local image resolver. |
-| `actions` | GPUI actions and `SHORTCUTS`, the single table of in-app key bindings: `register_keybindings`, the Settings cheat sheet and the toolbar tooltips all read it. Keys use the `secondary-` modifier (⌘ on macOS, Ctrl elsewhere) and are scoped by key context: `FloretMain`, `FloretTile` (plus `FloretTileView` while not editing inline), `FloretBoard`, `FloretQuickNote`, `FloretEditor`, or none for app-wide commands. Tests check every binding on Windows, macOS and Linux against each other and against gpui-component's text-input keys. |
-| `keycaps` | Pure, per-OS display of bindings: `⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere, used by tooltips (`Bold (Ctrl+B)`) and key caps. |
+| `actions` | GPUI actions and `SHORTCUTS`, the table of commands that a key can run in Floret's windows, with their default keys. Keys use the `secondary-` modifier (⌘ on macOS, Ctrl elsewhere) and are scoped by key context: `FloretMain`, `FloretTile` (plus `FloretTileView` while not editing inline), `FloretBoard`, `FloretQuickNote`, `FloretEditor`, or none for app-wide commands. `Scope::overlaps` says in which of them a key can only do one thing, and tests hold the defaults to that on Windows, macOS and Linux. |
+| `keymap` | The keys in use: the defaults, and what the user chose instead (`AppConfig::shortcuts`, which has only the differences, by the name of the command). `apply` works both into one GPUI keymap, above the keys of `gpui-component`, whenever the settings change. A default key gives way to a choice, and comes back by itself when that is gone. Tooltips, the command palette, the macOS menu and the settings read the keys from here, never from the table. |
+| `keycaps` | Pure, per-OS display of keystrokes: `⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere, used by tooltips (`Bold (Ctrl+B)`) and key caps. |
+| `accelerators` | Translates between the keystrokes of GPUI and the accelerator strings of global shortcuts, so that the two kinds can be shown alike and compared. |
 | `theme` | Applies the color theme, its light or dark side (which may follow the OS), the UI scale and the fonts. |
 | `theme::color_theme` | The windows in each `ColorTheme`: `gpui-component`'s own theme files for *Floret*, `assets/themes/kohaku-gems.json` for *Kohaku Gems*, and the embedded fonts. Tests check that the text of our theme file can be read and that it has no names `gpui-component` would skip. |
 | `theme::paper` | `NotePalette` per `NoteColor`, `ColorTheme` and light/dark. A module per theme has the ready-made papers; the paper of any other color is computed from it. Both follow the paper tint of the settings, and tests hold them to minimum contrasts. |
@@ -808,8 +810,8 @@ A sketch of the change:
 - `floret-mcp`: protocol, tools, resources and the service.
 - `floret-app`: CLI parsing, `NoteLibrary`, `WindowRegistry`, `TileLayer`,
   Markdown preview preparation and task mapping, the shortcut table (parsing
-  and conflicts on every desktop OS), key-cap formatting, sidebar keyboard
-  navigation, and the shortcut recorder. What happens *between* a view and the
+  and conflicts on every desktop OS) and the keys that users choose, key-cap
+  formatting, and sidebar keyboard navigation. What happens *between* a view and the
   state (does typed text survive closing the window, a failed save, a folder
   move?), under the pointer and in the layout (do all buttons of a header fit
   into the narrowest window?) is tested in real windows on GPUI's headless test

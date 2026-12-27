@@ -1,9 +1,8 @@
 //! Platform-aware names for key bindings ("key caps").
 //!
-//! Bindings are written in GPUI's syntax (`secondary-shift-t`). This module
-//! turns them into what people see on their keyboard and in other apps:
-//! `⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere. It is pure, taking the OS as a
-//! parameter, so every platform's notation is tested on any host.
+//! This module turns GPUI's keystrokes into what people see on their keyboard and
+//! in other apps: `⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere. It is pure, taking the
+//! OS as a parameter, so every platform's notation is tested on any host.
 
 use std::borrow::Cow;
 
@@ -19,22 +18,24 @@ fn is_apple(os: OperatingSystem) -> bool {
     matches!(os, OperatingSystem::Mac | OperatingSystem::Ios)
 }
 
-/// The caps of one keystroke: modifiers in the platform's customary order
-/// (⌃⌥⇧⌘ on macOS, Ctrl Alt Shift Win elsewhere), then the key. A keystroke
-/// that does not parse is returned verbatim as a single cap.
-pub fn key_caps(keystroke: &str, os: OperatingSystem) -> Vec<Cow<'static, str>> {
-    let Ok(parsed) = Keystroke::parse_with_os(keystroke, os) else {
-        return vec![Cow::Owned(keystroke.to_owned())];
+/// The keys that are held down for `keystroke` on a US keyboard. GPUI names a symbol that
+/// takes Shift by itself: `ctrl-*` stands for Ctrl+Shift+8.
+pub fn held_keys(keystroke: &Keystroke) -> Keystroke {
+    let mut held = Keystroke {
+        key_char: None,
+        ..keystroke.clone()
     };
-    let mut modifiers = parsed.modifiers;
-    let key = match unshifted(&parsed.key) {
-        Some(base) => {
-            modifiers.shift = true;
-            base
-        }
-        None => parsed.key.as_str(),
-    };
+    if let Some(base) = unshifted(&held.key) {
+        held.modifiers.shift = true;
+        base.clone_into(&mut held.key);
+    }
+    held
+}
 
+/// The caps of one keystroke: modifiers in the platform's customary order
+/// (⌃⌥⇧⌘ on macOS, Ctrl Alt Shift Win elsewhere), then the key.
+pub fn key_caps(keystroke: &Keystroke, os: OperatingSystem) -> Vec<Cow<'static, str>> {
+    let Keystroke { modifiers, key, .. } = held_keys(keystroke);
     let apple = is_apple(os);
     let platform_name = match os {
         OperatingSystem::Mac | OperatingSystem::Ios => "⌘",
@@ -63,18 +64,18 @@ pub fn key_caps(keystroke: &str, os: OperatingSystem) -> Vec<Cow<'static, str>> 
         .filter(|(held, _)| *held)
         .map(|(_, name)| Cow::Borrowed(name))
         .collect();
-    caps.push(key_name(key, apple));
+    caps.push(key_name(&key, apple));
     caps
 }
 
 /// A keystroke as text: `⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere.
-pub fn keystroke_text(keystroke: &str, os: OperatingSystem) -> String {
+pub fn keystroke_text(keystroke: &Keystroke, os: OperatingSystem) -> String {
     let separator = if is_apple(os) { "" } else { "+" };
     key_caps(keystroke, os).join(separator)
 }
 
 /// A tooltip naming a command and its shortcut, e.g. `Bold (Ctrl+B)`.
-pub fn with_shortcut(label: &str, keystroke: &str, os: OperatingSystem) -> String {
+pub fn with_shortcut(label: &str, keystroke: &Keystroke, os: OperatingSystem) -> String {
     format!("{label} ({})", keystroke_text(keystroke, os))
 }
 
@@ -147,6 +148,19 @@ mod tests {
     const WINDOWS: OperatingSystem = OperatingSystem::Windows;
     const LINUX: OperatingSystem = OperatingSystem::Linux;
 
+    /// Written as in the table of shortcuts.
+    fn keystroke(keys: &str, os: OperatingSystem) -> Keystroke {
+        Keystroke::parse_with_os(keys, os).expect("a keystroke")
+    }
+
+    fn key_caps(keys: &str, os: OperatingSystem) -> Vec<Cow<'static, str>> {
+        super::key_caps(&keystroke(keys, os), os)
+    }
+
+    fn keystroke_text(keys: &str, os: OperatingSystem) -> String {
+        super::keystroke_text(&keystroke(keys, os), os)
+    }
+
     #[test]
     fn mac_uses_symbols_in_apple_order() {
         assert_eq!(key_caps("secondary-shift-t", MAC), ["⇧", "⌘", "T"]);
@@ -194,16 +208,9 @@ mod tests {
     }
 
     #[test]
-    fn unparsable_keystrokes_are_shown_verbatim() {
-        assert_eq!(key_caps("ctrl-a-b", WINDOWS), ["ctrl-a-b"]);
-    }
-
-    #[test]
     fn tooltips_append_the_shortcut() {
-        assert_eq!(
-            with_shortcut("Bold", "secondary-b", WINDOWS),
-            "Bold (Ctrl+B)"
-        );
-        assert_eq!(with_shortcut("編輯", "secondary-e", MAC), "編輯 (⌘E)");
+        let hint = |label, keys, os| with_shortcut(label, &keystroke(keys, os), os);
+        assert_eq!(hint("Bold", "secondary-b", WINDOWS), "Bold (Ctrl+B)");
+        assert_eq!(hint("編輯", "secondary-e", MAC), "編輯 (⌘E)");
     }
 }

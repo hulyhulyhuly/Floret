@@ -56,6 +56,10 @@ The section of a version is also the text of its release on GitHub.
   [JSON Canvas](https://jsoncanvas.org) file with the notes as Markdown files.
 - Links, snapping and dragging tiles together can be switched off under *Settings →
   Desktop Tiles*, and boards under *Settings → General*.
+- Every keyboard shortcut can be changed in *Settings → Shortcuts*, not only those that
+  work in every program. Click the keys of a command and press others, add a second
+  combination, or take one away. If something else has the keys, Floret says what, and
+  asks before it takes them.
 - On Windows and Linux, text fields also know Ctrl+Insert for copying, Shift+Insert for
   pasting, and Shift+Delete for cutting.
 
@@ -89,6 +93,8 @@ The section of a version is also the text of its release on GitHub.
 - The shortcuts of a tile still work after it was rolled up while its text had the focus.
 - *Yesterday* in the list of notes means yesterday. It was also there for notes from the
   evening before that.
+- Shift with a digit or a symbol can be part of a shortcut that works in every program,
+  such as Ctrl+Shift+5.
 
 ## [1.0.0] - 2026-12-25
 
