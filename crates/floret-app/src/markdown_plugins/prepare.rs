@@ -11,8 +11,10 @@
 //! - **Links by title and tags** become ordinary links.
 //! - **Line breaks** become ones that Markdown keeps, if the settings say so.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use floret_core::config::AppConfig;
 use floret_core::links::{LinkTarget, plain_links};
@@ -53,6 +55,9 @@ pub(super) struct Rendered {
     pub blocks: Vec<Block>,
     /// How many lines the note has.
     pub line_count: usize,
+    raw_html: bool,
+    /// Only once somebody has asked for them; see [`Self::link_at`].
+    links: OnceLock<Vec<(Range<usize>, SharedString)>>,
 }
 
 /// One of the parts that `TextView` shows below each other, such as a paragraph or a list.
@@ -80,6 +85,8 @@ impl Rendered {
                 task_items: Vec::new(),
                 blocks: Vec::new(),
                 line_count,
+                raw_html: options.raw_html,
+                links: OnceLock::new(),
             };
         };
         // Reading takes most of the time, and hardly any note is read differently.
@@ -108,7 +115,20 @@ impl Rendered {
             task_items: moved(task_items),
             blocks: blocks(shown, source.len(), line_count, &edits),
             line_count,
+            raw_html: options.raw_html,
+            links: OnceLock::new(),
         }
+    }
+
+    /// The address that the link at a byte of `text` leads to.
+    pub fn link_at(&self, at: usize) -> Option<SharedString> {
+        let links = self.links.get_or_init(|| {
+            let root = markdown::to_mdast(&self.text, &shown_parse_options(self.raw_html));
+            root.map_or_else(|_| Vec::new(), |root| links_in(&root))
+        });
+        let mut links = links.iter();
+        let (_, url) = links.find(|(range, _)| range.contains(&at))?;
+        Some(url.clone())
     }
 
     /// The task index a checkbox click refers to.
@@ -289,6 +309,38 @@ fn blocks(root: &Node, len: usize, line_count: usize, edits: &Edits) -> Vec<Bloc
         });
     }
     blocks
+}
+
+/// Where the links are, and where they lead.
+fn links_in(root: &Node) -> Vec<(Range<usize>, SharedString)> {
+    fn walk<'a>(node: &'a Node, visit: &mut impl FnMut(&'a Node)) {
+        visit(node);
+        for child in node.children().into_iter().flatten() {
+            walk(child, visit);
+        }
+    }
+
+    let mut definitions = HashMap::new();
+    walk(root, &mut |node| {
+        if let Node::Definition(definition) = node {
+            // The first one counts.
+            let url = definitions.entry(definition.identifier.as_str());
+            url.or_insert(definition.url.as_str());
+        }
+    });
+    let mut links = Vec::new();
+    walk(root, &mut |node| {
+        let url = match node {
+            Node::Link(link) => Some(link.url.as_str()),
+            Node::LinkReference(link) => definitions.get(link.identifier.as_str()).copied(),
+            _ => None,
+        };
+        if let (Some(url), Some(position)) = (url, node.position()) {
+            let range = position.start.offset..position.end.offset;
+            links.push((range, SharedString::new(url)));
+        }
+    });
+    links
 }
 
 /// Finds `images/<file>` in Markdown images, reference definitions and HTML `<img src>`.
@@ -625,6 +677,28 @@ mod tests {
         );
         assert_eq!(tag_in_url("floret://tag/Work").as_deref(), Some("Work"));
         assert!(!rendered(source, true, false).text.contains("  \n"));
+    }
+
+    #[test]
+    fn links_are_found_where_they_are_shown() {
+        let source = "a [[Known]] #tag [b](https://b.example) <https://c.example>\n\n\
+                      - https://d.example and [e][ref]\n\n`[no](x)` [neither][none]\n\n\
+                      [ref]: https://e.example\n[ref]: https://f.example\n";
+        let shown = rendered(source, true, true);
+        let link_at = |text: &str| {
+            let at = shown.text.find(text).expect("in the text");
+            shown.link_at(at).map(|url| url.to_string())
+        };
+        let to = |url: &str| Some(url.to_owned());
+        assert_eq!(link_at("Known]"), to("floret://title/Known"));
+        assert_eq!(link_at("#tag"), to("floret://tag/tag"));
+        assert_eq!(link_at("b]("), to("https://b.example"));
+        assert_eq!(link_at("c.example"), to("https://c.example"));
+        assert_eq!(link_at("d.example"), to("https://d.example"));
+        assert_eq!(link_at("e]["), to("https://e.example"));
+        for text in ["a [", " and", "no](x", "neither"] {
+            assert_eq!(link_at(text), None, "{text}");
+        }
     }
 
     #[test]

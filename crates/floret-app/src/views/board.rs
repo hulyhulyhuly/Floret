@@ -7,9 +7,9 @@
 //! well, and nothing is lost with a board.
 //!
 //! What is drawn ([`picture`]) hears nothing of the pointer. One surface on top of it
-//! does, and asks the [`Scene`] what is there ([`drag`]). What can be done to the board is
-//! in [`changes`] and [`fitting`], and the ways there are keys (below), the [`header`] and
-//! [`menus`].
+//! does, and asks the [`Scene`] what is there ([`drag`]), and the texts of the cards what in
+//! them ([`spots`]). What can be done to the board is in [`changes`] and [`fitting`], and the
+//! ways there are keys (below), the [`header`] and [`menus`].
 //!
 //! The [main window](crate::views::main_window) shows the board, and next to it the note
 //! that is being edited.
@@ -24,6 +24,7 @@ mod menus;
 mod picture;
 mod scaled;
 mod scene;
+mod spots;
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]
@@ -46,6 +47,7 @@ use self::cards::CardText;
 use self::drag::Drag;
 use self::fitting::Fitting;
 use self::scene::{Moves, Scene, Selection, Target};
+use self::spots::CardSpot;
 use self::viewport::Viewport;
 use crate::actions::{
     AddNotesToBoard, BOARD_CONTEXT, ClearSelection, FitBoard, FrameSelection, MagnifyBoard,
@@ -106,9 +108,12 @@ pub(crate) struct BoardView {
     scene: Scene,
     cards: HashMap<NoteId, CardText>,
     selection: Selection,
-    /// What is under the pointer while no button is held.
+    /// What is under the pointer while no button is held, and in the text of a card.
     hover: Target,
+    hovered_spot: Option<CardSpot>,
     drag: Option<Drag>,
+    /// What the last click has done something with.
+    used_spot: Option<CardSpot>,
     /// Where things are on their way to another place, which is not stored yet.
     moves: Moves,
     /// The cards whose notes are being measured.
@@ -155,7 +160,9 @@ impl BoardView {
             cards: HashMap::new(),
             selection: Selection::default(),
             hover: Target::Board,
+            hovered_spot: None,
             drag: None,
+            used_spot: None,
             moves: Moves::default(),
             fittings: Vec::new(),
             heights: HashMap::new(),
@@ -200,6 +207,7 @@ impl BoardView {
             self.zoom = self.camera.zoom;
             self.selection = Selection::default();
             self.hover = Target::Board;
+            self.hovered_spot = None;
             self.drag = None;
             self.moves = Moves::default();
             self.fittings.clear();

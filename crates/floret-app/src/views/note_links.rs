@@ -49,8 +49,7 @@ pub(crate) fn goes_elsewhere(event: &ClickEvent, cx: &App) -> bool {
     event.modifiers().secondary(cx)
 }
 
-/// Follows a link that was clicked in the text of the note `source`: to another note, to
-/// all that have a tag, or out of the app.
+/// Follows a link that was clicked in the text of the note `source`.
 pub(crate) fn follow_link(
     url: &str,
     source: Option<NoteId>,
@@ -59,9 +58,21 @@ pub(crate) fn follow_link(
     window: &Window,
     cx: &mut App,
 ) {
-    if !(event.standard_click() || event.is_middle_click()) {
-        return;
+    if event.standard_click() || event.is_middle_click() {
+        go_to_url(url, source, place, goes_elsewhere(event, cx), window, cx);
     }
+}
+
+/// Goes where a link in the text of the note `source` leads: to another note, to all that
+/// have a tag, or out of the app.
+pub(crate) fn go_to_url(
+    url: &str,
+    source: Option<NoteId>,
+    place: LinkPlace,
+    elsewhere: bool,
+    window: &Window,
+    cx: &mut App,
+) {
     if let Some(tag) = tag_in_url(url) {
         crate::commands::show_tag_in_main_window(&tag, cx);
         return;
@@ -76,7 +87,7 @@ pub(crate) fn follow_link(
     });
     let message = match (found, &target) {
         (FoundNote::One(id), _) => {
-            go_to_note(id, place, goes_elsewhere(event, cx), window, cx);
+            go_to_note(id, place, elsewhere, window, cx);
             return;
         }
         (FoundNote::Several, LinkTarget::Title(title)) => {

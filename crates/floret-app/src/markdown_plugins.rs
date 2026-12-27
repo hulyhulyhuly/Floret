@@ -11,9 +11,12 @@
 //!   text it shows; [`PreparedMarkdown`] maps them back to the task index
 //!   that `floret_core::markdown::toggle_task_checkbox` expects. The boxes are small, so
 //!   a click right beside one counts, too ([`PreparedMarkdown::with_room_for_tasks`]).
+//!   Where the text hears nothing of the pointer, [`PreparedMarkdown::spot_at`] says what is
+//!   there.
 
 mod images;
 mod prepare;
+mod spots;
 
 use std::ops::Range;
 use std::path::Path;
@@ -22,19 +25,18 @@ use std::sync::Arc;
 use floret_core::links::LinkTarget;
 use floret_core::storage::IMAGES_DIR_NAME;
 use gpui_kit::base::TextSelection;
-use gpui_kit::component::text::{
-    CaretAffinity, MarkdownExtensions, TextView, TextViewState, TextViewStyle,
-};
+use gpui_kit::component::text::{MarkdownExtensions, TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, ClickEvent, Div, ElementId, Empty, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Point, Rems, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, Window, div, px, rems,
+    Styled as _, Window, div, rems,
 };
 
 use self::images::{DecodedImages, LocalImages, image_resolver};
 pub use self::prepare::MarkdownOptions;
 use self::prepare::Rendered;
+pub use self::spots::Spot;
 use crate::assets::Lucide;
 use crate::text::{AppText, tr_app};
 use crate::theme::quote_line;
@@ -42,11 +44,6 @@ use crate::theme::quote_line;
 /// Called with the index of the clicked task checkbox, in document order.
 pub type TaskToggleHandler = Arc<dyn Fn(usize, &mut Window, &mut App) + Send + Sync>;
 
-/// How far left of its text a click still belongs to a task. `TextView` draws the box there,
-/// with a gap of 0.5 rem; this leaves as much on the other side of it.
-const TASK_ROOM: Rems = rems(1.9375);
-/// And how far above and below the line: half of the gap between two tasks.
-const TASK_GAP: Pixels = px(2.);
 
 /// What `TextView` has in pixels: the space above and below the text in the cell of a table,
 /// and in a block of code. The height of a line of code is a multiple of the size of its
@@ -210,9 +207,15 @@ impl PreparedMarkdown {
     ) -> TextView {
         state.update(cx, |state, cx| {
             state.set_text(&self.rendered.text, cx);
-            state.set_hit_testable(on_toggle_task.is_some(), cx);
+            state.set_hit_testable(true, cx);
         });
         self.configured(TextView::new(state), on_toggle_task, window, cx)
+    }
+
+    /// What a click at `point` of the window does something with. `state` shows the text
+    /// there, see [`Self::view_in`], with this size of a rem.
+    pub fn spot_at(&self, state: &TextViewState, point: Point<Pixels>, rem: Pixels) -> Option<Spot> {
+        self.rendered.spot_at(state, point, rem)
     }
 
     /// An area for the text that `state` shows, see [`Self::view_in`], in which a click right
@@ -232,9 +235,8 @@ impl PreparedMarkdown {
                 let ClickEvent::Mouse(click) = event else {
                     return;
                 };
-                let room = TASK_ROOM.to_pixels(window.rem_size());
                 let view = state.read(cx);
-                let task_at = |point| task_beside(&rendered, view, point, room);
+                let task_at = |point| rendered.task_beside(view, point, window.rem_size());
                 let task = task_at(click.down.position);
                 // Whoever goes on from there with the button held down selects text.
                 if let Some(index) = task
@@ -330,20 +332,6 @@ impl PreparedMarkdown {
     }
 }
 
-/// The task whose box is at `point`, or within `room` of it. `view` shows `rendered`.
-fn task_beside(
-    rendered: &Rendered,
-    view: &TextViewState,
-    point: Point<Pixels>,
-    room: Pixels,
-) -> Option<usize> {
-    let nearest = view.source_offset_for_point(point)?;
-    let (index, text_start) = rendered.task_before(nearest.offset())?;
-    let text = view.bounds_for_source_offset(text_start, CaretAffinity::Downstream)?;
-    let is_beside = (text.left() - room..text.left()).contains(&point.x)
-        && (text.top() - TASK_GAP..text.bottom() + TASK_GAP).contains(&point.y);
-    is_beside.then_some(index)
-}
 
 /// What the theme says, plus the padding of table cells, which it does not name.
 ///

@@ -6,6 +6,7 @@ use floret_core::boards::{
 use floret_core::groups::GroupLayout;
 use floret_core::storage::DeleteMode;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::text::CaretAffinity;
 use gpui_kit::{
     AppContext as _, Bounds, Modifiers, MouseButton, MouseDownEvent, Pixels, TestAppContext,
     VisualTestContext, point,
@@ -436,6 +437,84 @@ fn a_card_shows_its_text_as_long_as_that_can_be_seen(cx: &mut TestAppContext) {
         card_and_text(&shown, 0, cx).1.is_some()
     };
     assert!(has_text(MIN_TILE_ZOOM) && !has_text(0.3));
+}
+
+// ----- What is in the text of a card -----------------------------------------
+
+/// Where a word in the text of a card is on the board.
+fn place_on_card(shown: &Shown, index: usize, word: &str, cx: &mut TestAppContext) -> (f32, f32) {
+    let note = shown.app.notes[index];
+    shown.view(cx).read_with(cx, |view, cx| {
+        let text = view.cards[&note].view().expect("a text").read(cx);
+        let at = text.rendered_text().source().find(word);
+        let at = at.expect("in the text") + word.len() / 2;
+        let place = text.bounds_for_source_offset(at, CaretAffinity::Downstream);
+        view.viewport(cx).to_board(place.expect("drawn").center())
+    })
+}
+
+/// How far a checkbox is left of the middle of the word "second", which comes after it.
+const CHECKBOX: f32 = 40.;
+
+#[gpui_kit::test]
+fn a_box_on_a_card_can_be_ticked(cx: &mut TestAppContext) {
+    let body = "# Plan\n\n- [ ] first\n- [ ] second\n";
+    let shown = Shown::start(&[body], &PLACES, cx);
+    let on_disk = || shown.app.body_on_disk(shown.app.notes[0]);
+    let ticked = body.replace("[ ] second", "[x] second");
+    for zoom in [1., MIN_TILE_ZOOM] {
+        look_at(&shown, 0, zoom, cx);
+        let before = shown.sight(cx);
+        let (x, y) = place_on_card(&shown, 0, "second", cx);
+        let checkbox = (x - CHECKBOX, y);
+        shown.click(checkbox, NONE, cx);
+        assert_eq!(on_disk(), ticked, "{zoom}");
+        // The words next to it only select the card.
+        shown.click((x, y), NONE, cx);
+        assert_eq!(on_disk(), ticked);
+        // Twice in a row is two clicks, and does not open the note.
+        shown.double_click(checkbox, cx);
+        assert_eq!(on_disk(), ticked);
+        assert_eq!(shown.sight(cx), before, "no note beside");
+        shown.click(checkbox, NONE, cx);
+        assert_eq!(on_disk(), body);
+    }
+    // Whoever takes hold of it there moves the card.
+    look_at(&shown, 0, 1., cx);
+    let (x, y) = place_on_card(&shown, 0, "second", cx);
+    let checkbox = (x - CHECKBOX, y);
+    shown.drag(checkbox, (checkbox.0 + 100., y), NONE, cx);
+    assert_eq!(on_disk(), body);
+    assert_eq!(shown.area(0, cx), card_at((100., 0.)));
+}
+
+#[gpui_kit::test]
+fn links_on_a_card_lead_somewhere(cx: &mut TestAppContext) {
+    let bodies = ["# One\n\nSee [[Two]] and [web](https://example.com).", "# Two", "# Three"];
+    let shown = Shown::start(&bodies, &[(0., 0.), (3_000., 2_000.)], cx);
+    let link = place_on_card(&shown, 0, "Two", cx);
+    let before = shown.sight(cx);
+    // The board goes on to the other card, and the second click hits something else there.
+    shown.double_click(link, cx);
+    let selected = shown.view(cx).read_with(cx, |view, _| view.single_card());
+    assert_eq!(selected, Some(shown.app.notes[1]));
+    assert!(shown.sight(cx).encloses(shown.area(1, cx)));
+    assert_eq!(note_count(&shown, cx), 3, "it wrote no new note");
+
+    look_at(&shown, 0, 1., cx);
+    let web = place_on_card(&shown, 0, "web", cx);
+    shown.click(web, NONE, cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com"));
+    // Next to it there is nothing but the card.
+    shown.click((web.0 + 60., web.1), NONE, cx);
+    assert!(shown.sight(cx).width >= before.width - 1.);
+
+    // A note without a card is shown beside the board.
+    let text = "# One\n\nSee [[Three]].";
+    shown.app.edit_elsewhere(shown.app.notes[0], text, cx);
+    let link = place_on_card(&shown, 0, "Three", cx);
+    shown.click(link, NONE, cx);
+    assert!(shown.sight(cx).width < before.width);
 }
 
 // ----- With keys -------------------------------------------------------------

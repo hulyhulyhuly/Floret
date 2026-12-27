@@ -13,7 +13,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, SharedString, Styled as _, Window, div, relative,
+    IntoElement as _, ParentElement as _, Pixels, Point, SharedString, Styled as _, Window, div,
+    relative,
 };
 use jiff::Timestamp;
 
@@ -21,7 +22,7 @@ use super::BoardView;
 use super::scaled::Scaled;
 use super::viewport::Viewport;
 use crate::assets::Lucide;
-use crate::markdown_plugins::zoomed;
+use crate::markdown_plugins::{Spot, zoomed};
 use crate::state::AppState;
 use crate::theme::{NotePalette, note_palette_for, note_text_size, scaled_px, ui_rems};
 use crate::views::note_links::LinkPlace;
@@ -97,6 +98,19 @@ impl CardText {
     /// What shows the text, once that has been read.
     pub fn view(&self) -> Option<&Entity<TextViewState>> {
         self.text.as_ref().map(|(_, view)| view)
+    }
+
+    /// What a click at `point` of the window does something with, in the text of this card
+    /// as it was last drawn, with this size of a rem.
+    pub fn spot_at(&self, point: Point<Pixels>, rem: Pixels, cx: &App) -> Option<Spot> {
+        let (text, view) = self.text.as_ref()?;
+        text.prepared().spot_at(view.read(cx), point, rem)
+    }
+
+    /// Whether this is still the text of `note`, or the beginning of it.
+    pub fn is_of(&self, note: &Note) -> bool {
+        let text = self.text.as_ref();
+        text.is_some_and(|(text, _)| text_below_title(note).starts_with(&**text.source()))
     }
 
     /// Whether the text is still being read, and the view has none or an earlier one.
