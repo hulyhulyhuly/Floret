@@ -1,4 +1,5 @@
-//! What a click does in the text of a card: it ticks a task, or follows a link.
+//! What a click does in the text of a card: it ticks a task, follows a link, or folds a
+//! section.
 //!
 //! That is only on a click. A card can still be dragged by every part of it, and a double
 //! click anywhere else edits its note.
@@ -61,6 +62,13 @@ impl BoardView {
                 window.defer(cx, move |window, cx| {
                     go_to_url(&url, Some(note), LinkPlace::MainWindow, false, window, cx);
                 });
+            }
+            Spot::Section(index) => {
+                let card = self.cards.get(&note);
+                if let Some(section) = card.and_then(|card| card.section(*index)) {
+                    self.app
+                        .update(cx, |state, cx| state.toggle_section(note, section, cx));
+                }
             }
         }
         self.used_spot = Some(spot);

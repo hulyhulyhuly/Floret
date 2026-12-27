@@ -58,8 +58,12 @@ pub fn tag_in_url(url: &str) -> Option<String> {
 
 /// A Markdown link to the note `id`, to be pasted into another one.
 pub fn markdown_link(id: NoteId, title: &str) -> String {
-    let url = LinkTarget::Id(id.to_string()).to_url();
-    format!("[{}]({url})", escaped(title))
+    link_to(title, &LinkTarget::Id(id.to_string()).to_url())
+}
+
+/// A Markdown link that shows `text`, whatever characters are in it.
+pub fn link_to(text: &str, url: &str) -> String {
+    format!("[{}]({url})", escaped(text))
 }
 
 /// `[[title]]`, or `None` if a link cannot be written like this, because of what is in the
@@ -186,14 +190,14 @@ pub fn plain_links(
         .filter_map(|link| {
             let text = link.text.unwrap_or_else(|| link.title.clone());
             let target = LinkTarget::Title(link.title);
-            let markdown = format!("[{}]({})", escaped(&text), target.to_url());
+            let markdown = link_to(&text, &target.to_url());
             is_link(&target).then_some((link.range, markdown))
         })
         .collect();
     links.extend(tag_ranges(root, body).into_iter().map(|(range, tag)| {
-        let text = escaped(&body[range.clone()]);
-        let url = percent_encode(&tag, "");
-        (range, format!("[{text}]({TAG_URL}{url})"))
+        let url = format!("{TAG_URL}{}", percent_encode(&tag, ""));
+        let link = link_to(&body[range.clone()], &url);
+        (range, link)
     }));
     links.sort_by_key(|(range, _)| range.start);
     // A title can have a tag in it.

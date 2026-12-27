@@ -4,6 +4,7 @@
 //! excerpts and task indices derived here agree with what the note renderer
 //! shows.
 
+mod callouts;
 mod format;
 mod line_breaks;
 mod lines;
@@ -12,6 +13,7 @@ mod typing;
 use markdown::ParseOptions;
 use markdown::mdast::{ListItem, Node};
 
+pub use self::callouts::{CalloutMarker, callout_marker};
 pub use self::format::{FormatAction, apply_format, heading_level};
 pub use self::line_breaks::{HARD_BREAK, soft_breaks};
 pub use self::typing::{CellStep, ItemMove, continue_line, move_item, step_cell};
@@ -258,8 +260,21 @@ pub(crate) fn text_source(source: &str, start: usize, end: usize) -> &str {
 fn leaf_block_texts(root: &Node) -> Vec<String> {
     fn walk(node: &Node, out: &mut Vec<String>) {
         match node {
+            Node::Blockquote(quote) => {
+                let first = out.len();
+                for child in &quote.children {
+                    walk(child, out);
+                }
+                // Nobody sees the marker that makes a callout of a quote, only its title.
+                if matches!(quote.children.first(), Some(Node::Paragraph(_)))
+                    && let Some(text) = out.get(first)
+                    && let Some(rest) = without_callout_marker(text)
+                {
+                    let rest = Some(rest).filter(|rest| !rest.trim().is_empty());
+                    out.splice(first..=first, rest);
+                }
+            }
             Node::Root(_)
-            | Node::Blockquote(_)
             | Node::List(_)
             | Node::ListItem(_)
             | Node::FootnoteDefinition(_)
@@ -293,6 +308,13 @@ fn leaf_block_texts(root: &Node) -> Vec<String> {
     let mut out = Vec::new();
     walk(root, &mut out);
     out
+}
+
+/// The first paragraph of a callout with only the title on its first line, or `None` if the
+/// quote is an ordinary one.
+fn without_callout_marker(text: &str) -> Option<String> {
+    let (line, rest) = text.split_once('\n').unwrap_or((text, ""));
+    Some(format!("{}\n{rest}", callout_marker(line)?.title))
 }
 
 /// Visible text of phrasing content. Unlike `Node::to_string`, inline HTML
@@ -607,6 +629,24 @@ mod tests {
         let src = "# Title\n\nFirst   line\nsecond\n\n- a\n- b";
         assert_eq!(excerpt(src, 100), "Title First line second a b");
         assert_eq!(excerpt(src, 5), "Title…");
+    }
+
+    #[test]
+    fn the_marker_of_a_callout_is_not_part_of_the_text() {
+        let alert = "> [!NOTE]\n> Mind the **gap**.\n\nMore";
+        assert_eq!(derive_title(alert).as_deref(), Some("Mind the gap."));
+        assert_eq!(excerpt(alert, 50), "Mind the gap. More");
+        assert_eq!(word_count(alert), 4);
+        let folded = "- [ ] Pack\n\n  > [!tip]- What *not* to take\n  > - Skis\n";
+        assert_eq!(excerpt(folded, 50), "Pack What not to take Skis");
+        for (quote, text) in [
+            ("> [!NOTE]", ""),
+            ("> [!NOTE]\n>\n> text", "text"),
+            ("> [note] text", "[note] text"),
+            ("[!NOTE]", "[!NOTE]"),
+        ] {
+            assert_eq!(excerpt(quote, 50), text, "{quote}");
+        }
     }
 
     #[test]

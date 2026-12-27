@@ -10,6 +10,8 @@
 //!   data folder. They become absolute `file:` URLs, which [`super::images`] loads.
 //! - **Links by title and tags** become ordinary links.
 //! - **Line breaks** become ones that Markdown keeps, if the settings say so.
+//!
+//! Before that, [`super::sections`] has written headings for what can be folded.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -22,10 +24,13 @@ use floret_core::markdown::{HARD_BREAK, soft_breaks};
 use floret_core::storage::IMAGES_DIR_NAME;
 use gpui_kit::SharedString;
 use gpui_kit::component::text::TaskToggleEvent;
-use markdown::ParseOptions;
 use markdown::mdast::Node;
 
+use super::edits::Edits;
+use super::html::image_sources;
 use super::images::{local_image_name, path_to_file_url};
+use super::reading::{Reading, range_of, read_as_shown};
+use super::sections::Folded;
 
 /// What the settings say about how notes are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,16 +53,24 @@ impl MarkdownOptions {
 /// The text handed to `TextView`, and where to find in it what stands in the note.
 pub(super) struct Rendered {
     pub text: SharedString,
-    /// Byte offsets of each task item's `[` in `text`, in document order.
-    task_markers: Vec<usize>,
-    /// Byte offsets where each task item starts in `text`.
-    task_items: Vec<usize>,
+    /// In document order.
+    tasks: Vec<Task>,
     pub blocks: Vec<Block>,
     /// How many lines the note has.
     pub line_count: usize,
     raw_html: bool,
     /// Only once somebody has asked for them; see [`Self::link_at`].
     links: OnceLock<Vec<(Range<usize>, SharedString)>>,
+}
+
+/// A task in the text that is shown.
+struct Task {
+    /// Which one of the note it is. Those in closed sections count, too.
+    index: usize,
+    /// Where it starts.
+    item: usize,
+    /// Where its `[` is.
+    marker: usize,
 }
 
 /// One of the parts that `TextView` shows below each other, such as a paragraph or a list.
@@ -70,36 +83,34 @@ pub(super) struct Block {
 }
 
 impl Rendered {
-    /// `is_link` says of a title in double brackets whether it is that of a note.
+    /// Shows what is in front of the byte `end` of a note. `is_link` says of a title in
+    /// double brackets whether it is that of another one.
     pub fn new(
-        source: &str,
+        note: &Folded,
+        end: usize,
         data_dir: &Path,
         options: MarkdownOptions,
         is_link: impl Fn(&LinkTarget) -> bool,
     ) -> Self {
-        let line_count = source.bytes().filter(|byte| *byte == b'\n').count() + 1;
-        let Some(stored) = floret_core::markdown::parse(source) else {
+        let source = &note.text[..end];
+        let rendered = Self {
+            text: SharedString::default(),
+            tasks: Vec::new(),
+            blocks: Vec::new(),
+            line_count: note.line_count,
+            raw_html: options.raw_html,
+            links: OnceLock::new(),
+        };
+        let Some(reading) = Reading::of(source, options.raw_html) else {
             return Self {
                 text: SharedString::new(source),
-                task_markers: Vec::new(),
-                task_items: Vec::new(),
-                blocks: Vec::new(),
-                line_count,
-                raw_html: options.raw_html,
-                links: OnceLock::new(),
+                ..rendered
             };
         };
-        // Reading takes most of the time, and hardly any note is read differently.
-        let is_read_alike = options.raw_html && !source.contains("$$");
-        let read_again = if is_read_alike {
-            None
-        } else {
-            markdown::to_mdast(source, &shown_parse_options(options.raw_html)).ok()
-        };
-        let shown = read_again.as_ref().unwrap_or(&stored);
+        let (stored, shown) = (&reading.stored, reading.shown());
 
-        let mut edits = plain_links(&stored, source, is_link);
-        edits.extend(front_matter(&stored).map(|range| (range, String::new())));
+        let mut edits = plain_links(stored, source, is_link);
+        edits.extend(front_matter(stored).map(|range| (range, String::new())));
         let images_dir = data_dir.join(IMAGES_DIR_NAME);
         collect_image_edits(shown, source, &images_dir, &mut edits);
         if options.keeps_lines {
@@ -107,24 +118,30 @@ impl Rendered {
             edits.extend(breaks.map(|at| (at..at, HARD_BREAK.to_owned())));
         }
         let edits = Edits::new(edits);
-        let (task_items, task_markers) = task_offsets(&stored, source);
-        let moved = |offsets: Vec<usize>| offsets.into_iter().map(|at| edits.moved(at)).collect();
+        let tasks = reading.task_starts().into_iter().enumerate();
+        let tasks = tasks.filter_map(|(nth, start)| {
+            // Only indentation, quote markers and the list marker precede the task marker,
+            // none of which contain `[`.
+            let marker = source[start..].find('[').map_or(start, |at| start + at);
+            Some(Task {
+                index: note.task_of(nth, start)?,
+                item: edits.moved(start),
+                marker: edits.moved(marker),
+            })
+        });
         Self {
             text: edits.apply(source).into(),
-            task_markers: moved(task_markers),
-            task_items: moved(task_items),
-            blocks: blocks(shown, source.len(), line_count, &edits),
-            line_count,
-            raw_html: options.raw_html,
-            links: OnceLock::new(),
+            tasks: tasks.collect(),
+            blocks: blocks(shown, note, source.len(), &edits),
+            ..rendered
         }
     }
 
     /// The address that the link at a byte of `text` leads to.
     pub fn link_at(&self, at: usize) -> Option<SharedString> {
         let links = self.links.get_or_init(|| {
-            let root = markdown::to_mdast(&self.text, &shown_parse_options(self.raw_html));
-            root.map_or_else(|_| Vec::new(), |root| links_in(&root))
+            let root = read_as_shown(&self.text, self.raw_html);
+            root.map_or_else(Vec::new, |root| links_in(&root))
         });
         let mut links = links.iter();
         let (_, url) = links.find(|(range, _)| range.contains(&at))?;
@@ -137,16 +154,18 @@ impl Rendered {
     }
 
     fn task_index_at(&self, marker_start: usize, item_start: usize) -> Option<usize> {
-        let find = |offsets: &[usize], at| offsets.iter().position(|offset| *offset == at);
-        find(&self.task_markers, marker_start).or_else(|| find(&self.task_items, item_start))
+        let mut tasks = self.tasks.iter();
+        let task = tasks.find(|task| task.marker == marker_start);
+        let task = task.or_else(|| self.tasks.iter().find(|task| task.item == item_start))?;
+        Some(task.index)
     }
 
     /// The last task that starts at or before `at` in `text`: its index, and the end of its
     /// marker, where its own text begins.
     pub fn task_before(&self, at: usize) -> Option<(usize, usize)> {
-        let count = self.task_markers.partition_point(|marker| *marker <= at);
-        let index = count.checked_sub(1)?;
-        Some((index, self.task_markers[index] + "[ ]".len()))
+        let count = self.tasks.partition_point(|task| task.marker <= at);
+        let task = &self.tasks[count.checked_sub(1)?];
+        Some((task.index, task.marker + "[ ]".len()))
     }
 
     /// The blocks that `new` has others for, and how many it has there.
@@ -203,67 +222,6 @@ impl Rendered {
     }
 }
 
-/// What is written differently than in the note: sorted places that do not overlap.
-struct Edits {
-    edits: Vec<(Range<usize>, String)>,
-    /// By how much everything behind each of them moves.
-    shifts: Vec<isize>,
-}
-
-impl Edits {
-    fn new(mut edits: Vec<(Range<usize>, String)>) -> Self {
-        edits.sort_by_key(|(range, _)| (range.start, range.end));
-        // Overlaps cannot happen for distinct nodes; stay safe.
-        let mut end = 0;
-        edits.retain(|(range, _)| {
-            let is_free = range.start >= end;
-            if is_free {
-                end = range.end;
-            }
-            is_free
-        });
-        let shifts = edits
-            .iter()
-            .scan(0, |shift, (range, text)| {
-                *shift += text.len().cast_signed() - range.len().cast_signed();
-                Some(*shift)
-            })
-            .collect();
-        Self { edits, shifts }
-    }
-
-    fn apply(&self, source: &str) -> String {
-        let growth = self.shifts.last().map_or(0, |shift| (*shift).max(0));
-        let mut out = String::with_capacity(source.len().saturating_add_signed(growth));
-        let mut copied = 0;
-        for (range, text) in &self.edits {
-            out.push_str(&source[copied..range.start]);
-            out.push_str(text);
-            copied = range.end;
-        }
-        out.push_str(&source[copied..]);
-        out
-    }
-
-    /// Where something that is at `at` in the note is in what is shown.
-    fn moved(&self, at: usize) -> usize {
-        let before = self.edits.partition_point(|(range, _)| range.end <= at);
-        let shift = before.checked_sub(1).map_or(0, |ix| self.shifts[ix]);
-        at.saturating_add_signed(shift)
-    }
-}
-
-/// Parse options that read a note as `TextView` will: core's, plus what the renderer
-/// changes. `$$` blocks show as source. Inline math stays off because the renderer
-/// re-reads an unclaimed `$…$` span as ordinary Markdown.
-fn shown_parse_options(raw_html: bool) -> ParseOptions {
-    let mut options = floret_core::markdown::parse_options();
-    options.constructs.math_flow = true;
-    options.constructs.html_flow = raw_html;
-    options.constructs.html_text = raw_html;
-    options
-}
-
 const fn is_front_matter(node: &Node) -> bool {
     matches!(node, Node::Yaml(_) | Node::Toml(_))
 }
@@ -271,14 +229,13 @@ const fn is_front_matter(node: &Node) -> bool {
 /// The leading YAML / TOML block.
 fn front_matter(root: &Node) -> Option<Range<usize>> {
     let first = root.children()?.first()?;
-    let position = first.position().filter(|_| is_front_matter(first))?;
-    Some(position.start.offset..position.end.offset)
+    range_of(first).filter(|_| is_front_matter(first))
 }
 
 /// The blocks that `TextView` makes of a note, in the order in which it numbers them.
 /// Footnotes are not shown where they are written, but at the end, and only if anything
 /// refers to one.
-fn blocks(root: &Node, len: usize, line_count: usize, edits: &Edits) -> Vec<Block> {
+fn blocks(root: &Node, note: &Folded, len: usize, edits: &Edits) -> Vec<Block> {
     fn refers_to_footnote(node: &Node) -> bool {
         match node {
             Node::FootnoteReference(_) => true,
@@ -294,17 +251,18 @@ fn blocks(root: &Node, len: usize, line_count: usize, edits: &Edits) -> Vec<Bloc
     let mut blocks: Vec<_> = nodes
         .filter(|node| !is_front_matter(node) && !matches!(node, Node::FootnoteDefinition(_)))
         .filter_map(|node| {
-            let position = node.position()?;
+            let start = &node.position()?.start;
+            let range = range_of(node)?;
             Some(Block {
-                first_line: position.start.line - 1,
-                range: edits.moved(position.start.offset)..edits.moved(position.end.offset),
+                first_line: note.line_of(start.line - 1, start.offset),
+                range: edits.moved(range.start)..edits.moved(range.end),
             })
         })
         .collect();
     if refers_to_footnote(root) {
         let end = edits.moved(len);
         blocks.push(Block {
-            first_line: line_count,
+            first_line: note.line_count,
             range: end..end,
         });
     }
@@ -335,8 +293,7 @@ fn links_in(root: &Node) -> Vec<(Range<usize>, SharedString)> {
             Node::LinkReference(link) => definitions.get(link.identifier.as_str()).copied(),
             _ => None,
         };
-        if let (Some(url), Some(position)) = (url, node.position()) {
-            let range = position.start.offset..position.end.offset;
+        if let (Some(url), Some(range)) = (url, range_of(node)) {
             links.push((range, SharedString::new(url)));
         }
     });
@@ -352,11 +309,7 @@ fn collect_image_edits(
     images_dir: &Path,
     edits: &mut Vec<(Range<usize>, String)>,
 ) {
-    let span = node
-        .position()
-        .map(|position| position.start.offset..position.end.offset)
-        .filter(|span| span.end <= source.len());
-    if let Some(span) = span {
+    if let Some(span) = range_of(node).filter(|span| span.end <= source.len()) {
         let found = match node {
             Node::Image(_) => find_after(source, span.clone(), "](")
                 .into_iter()
@@ -368,7 +321,11 @@ fn collect_image_edits(
                 .next()
                 .and_then(|start| destination_at(source, start, span.end))
                 .map(|range| vec![range]),
-            Node::Html(_) => Some(html_img_sources(source, span)),
+            Node::Html(_) => {
+                let sources = image_sources(&source[span.clone()]).into_iter();
+                let in_note = |at: Range<usize>| span.start + at.start..span.start + at.end;
+                Some(sources.map(in_note).collect())
+            }
             _ => None,
         };
         for range in found.into_iter().flatten() {
@@ -425,90 +382,6 @@ fn destination_at(source: &str, start: usize, end: usize) -> Option<Range<usize>
     (i > begin).then_some(begin..i.min(end))
 }
 
-/// Value ranges of `src` attributes of `<img>` tags inside `span`.
-fn html_img_sources(source: &str, span: Range<usize>) -> Vec<Range<usize>> {
-    let slice = &source[span.clone()];
-    let lower = slice.to_ascii_lowercase();
-    let mut out = Vec::new();
-    let mut search = 0;
-    while let Some(tag) = lower[search..].find("<img") {
-        let tag_start = search + tag;
-        let tag_end = lower[tag_start..]
-            .find('>')
-            .map_or(lower.len(), |end| tag_start + end);
-        let tag_text = &lower[tag_start..tag_end];
-        if let Some(src) = find_attribute(tag_text, "src") {
-            out.push(span.start + tag_start + src.start..span.start + tag_start + src.end);
-        }
-        search = tag_end;
-    }
-    out
-}
-
-/// The value range of `name="…"`, `name='…'` or `name=…` in a lowercase tag.
-fn find_attribute(tag: &str, name: &str) -> Option<Range<usize>> {
-    let bytes = tag.as_bytes();
-    let mut from = 0;
-    while let Some(found) = tag[from..].find(name) {
-        let at = from + found;
-        from = at + name.len();
-        // Must be a whole attribute name: preceded by whitespace.
-        if at == 0 || !bytes[at - 1].is_ascii_whitespace() {
-            continue;
-        }
-        let mut i = at + name.len();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if bytes.get(i) != Some(&b'=') {
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        return match bytes.get(i)? {
-            quote @ (b'"' | b'\'') => {
-                let close = tag[i + 1..].find(*quote as char)?;
-                Some(i + 1..i + 1 + close)
-            }
-            _ => {
-                let end = tag[i..]
-                    .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
-                    .map_or(tag.len(), |end| i + end);
-                Some(i..end)
-            }
-        };
-    }
-    None
-}
-
-/// Item and `[` marker offsets of every task list item, in document order —
-/// the order `toggle_task_checkbox` counts in.
-fn task_offsets(root: &Node, source: &str) -> (Vec<usize>, Vec<usize>) {
-    fn walk(node: &Node, source: &str, items: &mut Vec<usize>, markers: &mut Vec<usize>) {
-        if let Node::ListItem(item) = node
-            && item.checked.is_some()
-            && let Some(position) = &item.position
-        {
-            let start = position.start.offset;
-            items.push(start);
-            // Only indentation, quote markers and the list marker precede
-            // the task marker, none of which contain `[`.
-            let marker = source[start..].find('[').map_or(start, |at| start + at);
-            markers.push(marker);
-        }
-        for child in node.children().into_iter().flatten() {
-            walk(child, source, items, markers);
-        }
-    }
-
-    let mut items = Vec::new();
-    let mut markers = Vec::new();
-    walk(root, source, &mut items, &mut markers);
-    (items, markers)
-}
-
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
@@ -533,7 +406,11 @@ mod tests {
             keeps_lines,
         };
         let known = LinkTarget::Title("Known".into());
-        Rendered::new(source, Path::new(UNIX_DATA), options, |link| *link == known)
+        let note = Folded::new(&source.into(), raw_html, None);
+        let end = note.text.len();
+        Rendered::new(&note, end, Path::new(UNIX_DATA), options, |link| {
+            *link == known
+        })
     }
 
     fn prepare(markdown: &str, data_dir: &str) -> String {
@@ -541,7 +418,9 @@ mod tests {
             raw_html: true,
             keeps_lines: false,
         };
-        Rendered::new(markdown, Path::new(data_dir), options, |_| false)
+        let note = Folded::new(&markdown.into(), options.raw_html, None);
+        let end = note.text.len();
+        Rendered::new(&note, end, Path::new(data_dir), options, |_| false)
             .text
             .to_string()
     }
@@ -756,7 +635,7 @@ mod tests {
     impl Render for Page {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             TextView::new(&self.0)
-                .markdown_extensions(floret_markdown_extensions(self.1))
+                .markdown_extensions(floret_markdown_extensions(self.1, None))
                 .scrollable(true)
                 .size_full()
         }

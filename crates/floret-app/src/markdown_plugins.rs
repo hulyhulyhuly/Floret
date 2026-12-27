@@ -1,9 +1,11 @@
 //! Markdown rendering for note previews.
 //!
-//! Three things the stock `TextView` does not do on its own:
+//! Four things the stock `TextView` does not do on its own:
 //!
-//! - **GitHub alerts** (`> [!NOTE]` …) render as tinted callouts with an
-//!   icon and a localized title ([`floret_markdown_extensions`]).
+//! - **GitHub alerts** (`> [!NOTE]` …) and what Obsidian has made of them render as tinted
+//!   [callouts].
+//! - **Sections** that can be folded, in those or in `<details>`, have a heading to click on
+//!   ([`sections`]).
 //! - **What only Floret knows**, such as images in its folder, links by title and tags, is
 //!   written so that `TextView` knows it too ([`prepare`]), and images load from there
 //!   ([`images`]).
@@ -14,8 +16,13 @@
 //!   Where the text hears nothing of the pointer, [`PreparedMarkdown::spot_at`] says what is
 //!   there.
 
+mod callouts;
+mod edits;
+mod html;
 mod images;
 mod prepare;
+mod reading;
+mod sections;
 mod spots;
 
 use std::ops::Range;
@@ -25,24 +32,30 @@ use std::sync::Arc;
 use floret_core::links::LinkTarget;
 use floret_core::storage::IMAGES_DIR_NAME;
 use gpui_kit::base::TextSelection;
-use gpui_kit::component::text::{MarkdownExtensions, TextView, TextViewState, TextViewStyle};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::text::{
+    MarkdownExtensions, MarkdownNode, TextView, TextViewState, TextViewStyle,
+};
 use gpui_kit::{
-    App, ClickEvent, Div, ElementId, Empty, Entity, Hsla, InteractiveElement as _, IntoElement,
+    App, ClickEvent, ElementId, Empty, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Point, Rems, StatefulInteractiveElement as _, StyleRefinement,
     Styled as _, Window, div, rems,
 };
 
+use self::callouts::{AlertKind, alert_box, callout_box, render_heading};
 use self::images::{DecodedImages, LocalImages, image_resolver};
 pub use self::prepare::MarkdownOptions;
 use self::prepare::Rendered;
+use self::sections::Heading;
+pub use self::sections::{Folded, Folds, Section, SectionKey};
 pub use self::spots::Spot;
-use crate::assets::Lucide;
-use crate::text::{AppText, tr_app};
 use crate::theme::quote_line;
 
 /// Called with the index of the clicked task checkbox, in document order.
 pub type TaskToggleHandler = Arc<dyn Fn(usize, &mut Window, &mut App) + Send + Sync>;
+
+/// Called with the index of the section whose heading was clicked, in document order.
+pub type SectionToggleHandler = Arc<dyn Fn(usize, &mut Window, &mut App) + Send + Sync>;
 
 /// What `TextView` has in pixels: the space above and below the text in the cell of a table,
 /// and in a block of code. The height of a line of code is a multiple of the size of its
@@ -51,108 +64,36 @@ const CELL_PADDING: Rems = rems(0.4375);
 const CODE_PADDING: Rems = rems(0.875);
 const CODE_LINE: f32 = 1.6;
 
-/// GitHub alert kinds, rendered as block surfaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AlertKind {
-    Note,
-    Tip,
-    Important,
-    Warning,
-    Caution,
-}
-
-impl AlertKind {
-    const ALL: [Self; 5] = [
-        Self::Note,
-        Self::Tip,
-        Self::Important,
-        Self::Warning,
-        Self::Caution,
-    ];
-
-    /// The marker name (`[!NOTE]` matches case-insensitively).
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Note => "note",
-            Self::Tip => "tip",
-            Self::Important => "important",
-            Self::Warning => "warning",
-            Self::Caution => "caution",
-        }
-    }
-
-    const fn title(self) -> AppText {
-        match self {
-            Self::Note => AppText::AlertNote,
-            Self::Tip => AppText::AlertTip,
-            Self::Important => AppText::AlertImportant,
-            Self::Warning => AppText::AlertWarning,
-            Self::Caution => AppText::AlertCaution,
-        }
-    }
-
-    const fn icon(self) -> Lucide {
-        match self {
-            Self::Note => Lucide::Info,
-            Self::Tip => Lucide::Lightbulb,
-            Self::Important => Lucide::MessageSquareWarning,
-            Self::Warning => Lucide::TriangleAlert,
-            Self::Caution => Lucide::OctagonAlert,
-        }
-    }
-
-    /// Read at render time so theme switches need no re-parse.
-    fn accent(self, cx: &App) -> Hsla {
-        let colors = &cx.theme().colors;
-        match self {
-            Self::Note => colors.info,
-            Self::Tip => colors.success,
-            Self::Important => colors.magenta,
-            Self::Warning => colors.warning,
-            Self::Caution => colors.danger,
-        }
-    }
-}
-
 /// Markdown extensions for note previews: optional raw HTML, front matter
-/// syntax (core parses it too, so titles and task indices agree) and GitHub
-/// alert callouts.
-pub fn floret_markdown_extensions(raw_html: bool) -> MarkdownExtensions {
+/// syntax (core parses it too, so titles and task indices agree), callouts and
+/// the headings of sections.
+pub fn floret_markdown_extensions(
+    raw_html: bool,
+    on_toggle_section: Option<SectionToggleHandler>,
+) -> MarkdownExtensions {
+    const HEADING: &str = "floret-heading";
     // The revision tells the view when a cached parse is stale; the HTML
     // switch changes how the source parses.
     let revision = if raw_html { 2 } else { 1 };
     let mut extensions = MarkdownExtensions::default()
         .raw_html(raw_html)
         .frontmatter()
-        .parser_revision(revision);
-    for kind in AlertKind::ALL {
-        extensions = extensions.block_surface(kind.name(), move |_, cx: &mut App| {
-            alert_container(kind, cx)
+        .parser_revision(revision)
+        .block_parser(|node, _| {
+            let (heading, title) = Heading::of(node)?;
+            Some(MarkdownNode::new(HEADING, heading).text(title))
+        })
+        .block_renderer(HEADING, move |node, window, cx| {
+            render_heading(node, on_toggle_section.as_ref(), window, cx)
         });
+    for kind in AlertKind::ALL {
+        extensions = extensions
+            .block_surface(kind.name(), move |_, cx: &mut App| alert_box(kind, cx))
+            .block_surface(kind.box_name(), move |_, cx: &mut App| {
+                callout_box(kind, cx)
+            });
     }
     extensions
-}
-
-fn alert_container(kind: AlertKind, cx: &App) -> Div {
-    let accent = kind.accent(cx);
-    v_flex()
-        .w_full()
-        .gap_1()
-        .py_2()
-        .px_3()
-        .border_l_4()
-        .border_color(accent)
-        .bg(accent.opacity(0.08))
-        .rounded_r(cx.theme().radius)
-        .child(
-            h_flex()
-                .gap_1p5()
-                .items_center()
-                .text_color(accent)
-                .font_semibold()
-                .child(Icon::new(kind.icon()).small())
-                .child(tr_app(cx, kind.title())),
-        )
 }
 
 /// A note body ready for `TextView`, with what is needed to map task clicks
@@ -167,32 +108,35 @@ pub struct PreparedMarkdown {
 }
 
 impl PreparedMarkdown {
-    /// `is_link` says of a title in double brackets whether it is that of a note.
+    /// What is in front of the byte `end` of a note. `is_link` says of a title in double
+    /// brackets whether it is that of another one.
     pub fn new(
-        markdown: &str,
+        note: &Folded,
+        end: usize,
         data_dir: &Path,
         options: MarkdownOptions,
         is_link: impl Fn(&LinkTarget) -> bool,
     ) -> Self {
         Self {
             options,
-            rendered: Arc::new(Rendered::new(markdown, data_dir, options, is_link)),
+            rendered: Arc::new(Rendered::new(note, end, data_dir, options, is_link)),
             local_images: LocalImages::new(data_dir.join(IMAGES_DIR_NAME)),
             decoded_images: DecodedImages::default(),
         }
     }
 
-    /// A selectable Markdown view of the note. Without a task handler the
-    /// checkboxes are display-only.
+    /// A selectable Markdown view of the note. Without their handlers, checkboxes and the
+    /// headings of sections are display-only.
     pub fn view(
         &self,
         id: impl Into<ElementId>,
         on_toggle_task: Option<TaskToggleHandler>,
+        on_toggle_section: Option<SectionToggleHandler>,
         window: &Window,
         cx: &App,
     ) -> TextView {
         let view = TextView::markdown(id, self.rendered.text.clone());
-        self.configured(view, on_toggle_task, window, cx)
+        self.configured(view, on_toggle_task, on_toggle_section, window, cx)
     }
 
     /// [`Self::view`] with a `state` that is there also while nothing shows it. When it is
@@ -201,6 +145,7 @@ impl PreparedMarkdown {
         &self,
         state: &Entity<TextViewState>,
         on_toggle_task: Option<TaskToggleHandler>,
+        on_toggle_section: Option<SectionToggleHandler>,
         window: &Window,
         cx: &mut App,
     ) -> TextView {
@@ -208,7 +153,8 @@ impl PreparedMarkdown {
             state.set_text(&self.rendered.text, cx);
             state.set_hit_testable(true, cx);
         });
-        self.configured(TextView::new(state), on_toggle_task, window, cx)
+        let view = TextView::new(state);
+        self.configured(view, on_toggle_task, on_toggle_section, window, cx)
     }
 
     /// What a click at `point` of the window does something with. `state` shows the text
@@ -257,11 +203,13 @@ impl PreparedMarkdown {
         &self,
         view: TextView,
         on_toggle_task: Option<TaskToggleHandler>,
+        on_toggle_section: Option<SectionToggleHandler>,
         window: &Window,
         cx: &App,
     ) -> TextView {
+        let extensions = floret_markdown_extensions(self.options.raw_html, on_toggle_section);
         let mut view = view
-            .markdown_extensions(floret_markdown_extensions(self.options.raw_html))
+            .markdown_extensions(extensions)
             .style(text_view_style(window))
             .blockquote_style(StyleRefinement {
                 border_color: quote_line(cx),
@@ -385,7 +333,7 @@ mod tests {
             let text_size = note_text_size(state.read(cx).config());
             let markdown = self
                 .0
-                .view("page-markdown", None, window, cx)
+                .view("page-markdown", None, None, window, cx)
                 .text_size(text_size);
             div().child(div().debug_selector(|| "page".into()).child(markdown))
         }
@@ -404,7 +352,9 @@ mod tests {
                 keeps_lines: true,
             };
             let data_dir = Path::new("/home/ann/.local/share/floret");
-            let page = Page(PreparedMarkdown::new(markdown, data_dir, options, |_| {
+            let note = Folded::new(&markdown.into(), options.raw_html, None);
+            let end = note.text.len();
+            let page = Page(PreparedMarkdown::new(&note, end, data_dir, options, |_| {
                 false
             }));
             cx.add_window(|window, cx| Root::new(cx.new(|_| page), window, cx))

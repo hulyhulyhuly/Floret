@@ -5,6 +5,7 @@ use gpui_kit::component::text::{CaretAffinity, SourceHit, TextViewState};
 use gpui_kit::{Bounds, Pixels, Point, Rems, SharedString, px, rems};
 
 use super::prepare::Rendered;
+use super::sections::Heading;
 
 /// How far left of its text a click still belongs to a task. `TextView` draws the box there,
 /// with a gap of 0.5 rem; this leaves as much on the other side of it.
@@ -19,6 +20,8 @@ pub enum Spot {
     Task(usize),
     /// A link to this address.
     Link(SharedString),
+    /// The heading of the section with this index, which can be opened or closed.
+    Section(usize),
 }
 
 impl Rendered {
@@ -29,7 +32,7 @@ impl Rendered {
         }
         let hit = view.source_offset_for_point(point)?;
         let place = match hit.atom() {
-            // An image can be a link as a whole.
+            // An image can be a link as a whole, and a heading always is.
             Some(atom) => atom.start,
             None if is_on_text(view, &hit, point) => match hit.affinity() {
                 CaretAffinity::Downstream => hit.offset(),
@@ -38,7 +41,11 @@ impl Rendered {
             },
             None => return None,
         };
-        self.link_at(place).map(Spot::Link)
+        let url = self.link_at(place)?;
+        match Heading::from_url(&url) {
+            Some(heading) => heading.section.map(|(index, _)| Spot::Section(index)),
+            None => Some(Spot::Link(url)),
+        }
     }
 
     /// The task whose checkbox is at `point`, or right beside it.

@@ -78,11 +78,7 @@ impl MarkdownPreviewPane {
             // Images are elsewhere once the data folder has moved, and links depend on the
             // titles of other notes.
             cx.observe(&app, |this, _, cx| {
-                // Text that is on its way is more recent than what is shown.
-                if this.pending_read.is_none() {
-                    let source = Arc::clone(this.text.source());
-                    this.set_source(this.text.note_id(), &source, cx);
-                }
+                this.keep_up(cx);
                 cx.notify();
             }),
             // It reads long texts in the background.
@@ -113,15 +109,29 @@ impl MarkdownPreviewPane {
             self.show(source.read(), cx);
             return;
         }
+        // A section that the user has opened is not typed.
+        let is_typed = **self.text.source() != *markdown;
         self.pending_read = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(TYPING_PAUSE).await;
+            if is_typed {
+                cx.background_executor().timer(TYPING_PAUSE).await;
+            }
             let text = cx.background_spawn(async move { source.read() }).await;
             this.update(cx, |this, cx| {
                 this.pending_read = None;
                 this.show(text, cx);
+                this.keep_up(cx);
             })
             .ok();
         }));
+    }
+
+    /// Reads the same text again if something else has changed that decides how it looks.
+    fn keep_up(&mut self, cx: &mut Context<Self>) {
+        // Text that is on its way is more recent than what is shown.
+        if self.pending_read.is_none() {
+            let source = Arc::clone(self.text.source());
+            self.set_source(self.text.note_id(), &source, cx);
+        }
     }
 
     fn show(&mut self, text: NoteText, cx: &mut Context<Self>) {
@@ -133,6 +143,7 @@ impl MarkdownPreviewPane {
                 self.places.insert(note_id, place);
             }
             self.marks.is_first_wanted = true;
+            self.marks.opened.clear();
         }
         self.text = text;
         cx.notify();

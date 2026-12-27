@@ -50,7 +50,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, AsyncWindowContext, Context, Div, Entity,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyContext, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, Size, Stateful,
+    MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
     WindowBackgroundAppearance, WindowBounds, WindowOptions, div, px, size,
 };
@@ -950,11 +950,23 @@ impl TileView {
             && event.button == MouseButton::Left
             && event.click_count == 2
             && self.editor.is_none()
+            && !self.is_on_spot(note_id, event.position, window, cx)
         {
             self.start_editing(window, cx);
             // The text that is gone now would select a word, and take the focus for that.
             cx.stop_propagation();
         }
+    }
+
+    /// Whether a click there does something in the text, such as to open a section. Whoever
+    /// clicks there twice wants that, and not to write.
+    fn is_on_spot(&self, note_id: NoteId, point: Point<Pixels>, window: &Window, cx: &App) -> bool {
+        let is_rendered = self.app.read(cx).config().tile_render_markdown;
+        let card = self.cards.get(&note_id).filter(|_| is_rendered);
+        card.is_some_and(|card| {
+            let (text, view) = (card.text.prepared(), card.view.read(cx));
+            text.spot_at(view, point, window.rem_size()).is_some()
+        })
     }
 
     /// Lets the user choose a note to do something with.

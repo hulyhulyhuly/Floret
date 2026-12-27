@@ -11,13 +11,20 @@ use floret_core::model::{Note, NoteId};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::{App, ElementId, Entity, Window};
 
-use crate::markdown_plugins::{MarkdownOptions, PreparedMarkdown, TaskToggleHandler};
-use crate::state::AppState;
+use crate::markdown_plugins::{
+    Folded, Folds, MarkdownOptions, PreparedMarkdown, Section, SectionToggleHandler,
+    TaskToggleHandler,
+};
+use crate::state::{AppState, FloretAppGlobal};
 use crate::views::note_links::{LinkPlace, follow_link};
 
 /// The text of one note, which is only read again if something in it has changed.
 pub(crate) struct NoteText {
     source: NoteSource,
+    /// What there is to show, without what is in closed sections.
+    folded: Arc<Folded>,
+    /// How much of that is shown, in bytes.
+    end: usize,
     prepared: PreparedMarkdown,
 }
 
@@ -32,6 +39,8 @@ pub(crate) struct NoteSource {
     links: HashSet<LinkTarget>,
     /// Of the library, when `links` were looked up.
     links_version: u64,
+    /// The sections that the user has opened or closed.
+    folds: Option<Folds>,
 }
 
 impl NoteSource {
@@ -47,15 +56,30 @@ impl NoteSource {
             options: MarkdownOptions::of(state.config()),
             links: titles.filter(is_link).collect(),
             links_version: state.links_version(),
+            folds: note_id.and_then(|id| state.folds(id)).cloned(),
         }
     }
 
     pub fn read(self) -> NoteText {
-        let is_link = |target: &LinkTarget| self.links.contains(target);
+        self.read_up_to(str::len)
+    }
+
+    /// Reads as much as `end_in` says of what there is to show.
+    fn read_up_to(self, end_in: impl Fn(&str) -> usize) -> NoteText {
+        let folds = self.folds.as_ref();
+        let folded = Folded::new(&self.markdown, self.options.raw_html, folds);
+        let end = end_in(&folded.text);
         NoteText {
-            prepared: PreparedMarkdown::new(&self.markdown, &self.data_dir, self.options, is_link),
+            prepared: self.prepare(&folded, end),
             source: self,
+            folded: Arc::new(folded),
+            end,
         }
+    }
+
+    fn prepare(&self, folded: &Folded, end: usize) -> PreparedMarkdown {
+        let is_link = |target: &LinkTarget| self.links.contains(target);
+        PreparedMarkdown::new(folded, end, &self.data_dir, self.options, is_link)
     }
 }
 
@@ -76,7 +100,8 @@ impl NoteText {
         let is_same = source.note_id == note_id
             && *source.markdown == *markdown
             && source.data_dir == state.store().data_dir()
-            && source.options == MarkdownOptions::of(state.config());
+            && source.options == MarkdownOptions::of(state.config())
+            && source.folds.as_ref() == note_id.and_then(|id| state.folds(id));
         // What a title in brackets means depends on the other notes.
         if is_same && (source.links_version == state.links_version() || !markdown.contains("[[")) {
             return None;
@@ -92,10 +117,27 @@ impl NoteText {
     /// Takes `markdown` for the text of `note_id`, and returns whether that shows
     /// anything new. Costs little if it does not, so it can be done for every frame.
     pub fn set(&mut self, note_id: Option<NoteId>, markdown: &str, state: &AppState) -> bool {
-        let newer = self.newer(note_id, markdown, state);
-        let has_changed = newer.is_some();
-        if let Some(source) = newer {
-            *self = source.read();
+        self.set_part(note_id, markdown, state, str::len)
+    }
+
+    /// [`Self::set`], but shows no more of what there is to show than up to the byte that
+    /// `end_in` says.
+    pub fn set_part(
+        &mut self,
+        note_id: Option<NoteId>,
+        markdown: &str,
+        state: &AppState,
+        end_in: impl Fn(&str) -> usize,
+    ) -> bool {
+        if let Some(source) = self.newer(note_id, markdown, state) {
+            *self = source.read_up_to(end_in);
+            return true;
+        }
+        let end = end_in(&self.folded.text);
+        let has_changed = end != self.end;
+        if has_changed {
+            self.end = end;
+            self.prepared = self.source.prepare(&self.folded, end);
         }
         has_changed
     }
@@ -115,6 +157,11 @@ impl NoteText {
         &self.prepared
     }
 
+    /// The parts of the note that can be folded, in document order.
+    pub fn sections(&self) -> &[Section] {
+        &self.folded.sections
+    }
+
     /// The text as an element; see [`PreparedMarkdown::view`]. `place` is where it is
     /// shown, which decides where links lead.
     pub fn view(
@@ -125,7 +172,10 @@ impl NoteText {
         window: &Window,
         cx: &App,
     ) -> TextView {
-        let view = self.prepared.view(id, on_toggle_task, window, cx);
+        let on_toggle_section = Some(self.section_handler());
+        let view = self
+            .prepared
+            .view(id, on_toggle_task, on_toggle_section, window, cx);
         self.with_links(view, place)
     }
 
@@ -139,8 +189,23 @@ impl NoteText {
         window: &Window,
         cx: &mut App,
     ) -> TextView {
-        let view = self.prepared.view_in(state, on_toggle_task, window, cx);
+        let on_toggle_section = Some(self.section_handler());
+        let view = self
+            .prepared
+            .view_in(state, on_toggle_task, on_toggle_section, window, cx);
         self.with_links(view, place)
+    }
+
+    /// Opens or closes a section, wherever the note is shown.
+    fn section_handler(&self) -> SectionToggleHandler {
+        let note_id = self.source.note_id;
+        let folded = Arc::clone(&self.folded);
+        Arc::new(move |index, _, cx| {
+            if let (Some(id), Some(section)) = (note_id, folded.sections.get(index)) {
+                let state = FloretAppGlobal::state(cx);
+                state.update(cx, |state, cx| state.toggle_section(id, section, cx));
+            }
+        })
     }
 
     fn with_links(&self, view: TextView, place: LinkPlace) -> TextView {

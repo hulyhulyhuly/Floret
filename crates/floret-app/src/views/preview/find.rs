@@ -1,7 +1,10 @@
 //! Finding something in the preview: the bar above the text, and the marks behind the words
 //! in it. Without the bar, those are marked that the search of all notes looks for.
+//!
+//! A closed section opens if what is looked for is in there.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use floret_core::model::ViewMode;
 use floret_core::search::{SearchQuery, occurrences};
@@ -15,6 +18,7 @@ use gpui_kit::{
 };
 
 use super::MarkdownPreviewPane;
+use crate::markdown_plugins::SectionKey;
 use crate::text::{AppText, tr_app};
 use crate::theme::match_color;
 
@@ -81,6 +85,8 @@ pub(super) struct Marks {
     text: Option<RenderedText>,
     /// The note was only just opened. Whoever searches for it wants to see why it was found.
     pub is_first_wanted: bool,
+    /// The sections that were opened because one of the words is in there.
+    pub opened: Vec<SectionKey>,
 }
 
 impl MarkdownPreviewPane {
@@ -96,6 +102,8 @@ impl MarkdownPreviewPane {
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
+        // The user has found something there, so that stays open.
+        self.marks.opened.clear();
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -127,6 +135,10 @@ impl MarkdownPreviewPane {
         if !are_words_new && self.marks.text.as_ref() == Some(&text) {
             return;
         }
+        if (are_words_new || self.marks.is_first_wanted) && self.open_sections_with(&words, cx) {
+            // There is more text in a moment.
+            return;
+        }
 
         let found = words
             .iter()
@@ -143,11 +155,44 @@ impl MarkdownPreviewPane {
             let scrolls_there = self.marks.is_first_wanted && is_alone;
             self.highlight(&places, None, scrolls_there, cx);
         }
-        self.marks = Marks {
-            words,
-            text: Some(text),
-            is_first_wanted: false,
+        self.marks.words = words;
+        self.marks.text = Some(text);
+        self.marks.is_first_wanted = false;
+    }
+
+    /// Opens the sections in which one of the words is, and closes those again that were only
+    /// opened for others. Returns whether there are any.
+    fn open_sections_with(&mut self, words: &[String], cx: &mut Context<Self>) -> bool {
+        let Some(note_id) = self.text.note_id().filter(|_| !words.is_empty()) else {
+            return false;
         };
+        let source = Arc::clone(self.text.source());
+        let opened = &mut self.marks.opened;
+        let mut changes = Vec::new();
+        for section in self.text.sections() {
+            let (key, content) = (&section.key, &source[section.content.clone()]);
+            let is_in_there = words
+                .iter()
+                .any(|word| !occurrences(content, word).is_empty());
+            if is_in_there && !section.is_open {
+                opened.push(key.clone());
+                changes.push((key.clone(), true));
+            } else if !is_in_there && opened.contains(key) {
+                opened.retain(|other| other != key);
+                if section.is_open {
+                    changes.push((key.clone(), false));
+                }
+            }
+        }
+        let has_changes = !changes.is_empty();
+        if has_changes {
+            let app = self.app.clone();
+            // Nothing can be drawn again while it is being drawn.
+            cx.defer(move |cx| {
+                app.update(cx, |state, cx| state.fold_sections(note_id, changes, cx));
+            });
+        }
+        has_changes
     }
 
     /// Where in `text` the first block starts that can be seen.

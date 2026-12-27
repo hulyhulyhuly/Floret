@@ -7,6 +7,7 @@
 //! so views never depend on each other; [`crate::commands`] routes them.
 
 mod deleting;
+mod folding;
 mod session;
 mod several;
 mod toasts;
@@ -39,6 +40,7 @@ use jiff::Timestamp;
 
 pub use self::toasts::{Toast, ToastAction};
 use crate::library::{CategoryFilter, Found, NoteLibrary};
+use crate::markdown_plugins::Folds;
 use crate::open_board::HistoryStep;
 use crate::text::{AppText, format_template};
 
@@ -509,6 +511,8 @@ pub struct AppState {
     deleted: Vec<DeletedNote>,
     /// The active note as it was made, if the user has not left it since.
     new_note: Option<Note>,
+    /// What the user has opened or closed in notes with sections, until they quit.
+    folds: HashMap<NoteId, Folds>,
     pub windows: WindowRegistry,
 }
 
@@ -543,6 +547,7 @@ impl AppState {
             session_save: None,
             deleted: Vec::new(),
             new_note: None,
+            folds: HashMap::new(),
             windows: WindowRegistry::default(),
         };
         state.refresh_visible();

@@ -456,6 +456,8 @@ app_text_catalog! {
     AlertImportant => "Important", "重要", "重要";
     AlertWarning => "Warning", "警告", "警告";
     AlertCaution => "Caution", "注意", "注意";
+    // Above something that can be unfolded, if nobody has given it a title.
+    Details => "Details", "詳細資料", "详细信息";
 
     // Integrations. Placeholders: `{path}`, `{folder}`, `{file}`, `{command}`, `{error}`.
     Integrations => "Integrations", "整合", "集成";

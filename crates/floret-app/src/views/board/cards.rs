@@ -22,7 +22,7 @@ use super::BoardView;
 use super::scaled::Scaled;
 use super::viewport::Viewport;
 use crate::assets::Lucide;
-use crate::markdown_plugins::{Spot, zoomed};
+use crate::markdown_plugins::{Section, Spot, zoomed};
 use crate::state::AppState;
 use crate::theme::{NotePalette, note_palette_for, note_text_size, scaled_px, ui_rems};
 use crate::views::note_links::LinkPlace;
@@ -91,8 +91,10 @@ impl CardText {
             return false;
         };
         let font_size = f32::from(state.config().font_size);
-        let shown = visible_part(text_below_title(note), area, font_size);
-        text.set(Some(note.id), shown, state) && !is_first
+        let has_changed = text.set_part(Some(note.id), text_below_title(note), state, |text| {
+            visible_part(text, area, font_size).len()
+        });
+        has_changed && !is_first
     }
 
     /// What shows the text, once that has been read.
@@ -107,10 +109,16 @@ impl CardText {
         text.prepared().spot_at(view.read(cx), point, rem)
     }
 
-    /// Whether this is still the text of `note`, or the beginning of it.
+    /// Whether this is still the text of `note`.
     pub fn is_of(&self, note: &Note) -> bool {
         let text = self.text.as_ref();
-        text.is_some_and(|(text, _)| text_below_title(note).starts_with(&**text.source()))
+        text.is_some_and(|(text, _)| *text_below_title(note) == **text.source())
+    }
+
+    /// The section with this index, see [`Spot::Section`].
+    pub fn section(&self, index: usize) -> Option<&Section> {
+        let (text, _) = self.text.as_ref()?;
+        text.sections().get(index)
     }
 
     /// Whether the text is still being read, and the view has none or an earlier one.
