@@ -323,7 +323,6 @@ fn escaped(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     fn titles(body: &str) -> Vec<String> {

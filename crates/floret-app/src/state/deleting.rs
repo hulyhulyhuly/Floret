@@ -1,5 +1,7 @@
 //! Notes that go: to the trash and back, or because nobody has written anything in them.
 
+use std::collections::HashMap;
+
 use floret_core::model::{Note, NoteId};
 use floret_core::storage::DeletedNote;
 use gpui_kit::Context;
@@ -11,7 +13,8 @@ impl AppState {
     /// Moves notes to the trash and closes their tiles. The message about that offers to
     /// take it back.
     pub fn delete_notes(&mut self, ids: &[NoteId], cx: &mut Context<Self>) -> bool {
-        let title = self.shown_title(ids.first().copied());
+        let title_of = |id: &NoteId| (*id, self.shown_title(Some(*id)));
+        let mut titles: HashMap<_, _> = ids.iter().map(title_of).collect();
         let next = self.active_after_losing(ids);
         let places = self.window_places();
         let deleted = match self.library.delete_notes(ids, DELETED) {
@@ -26,8 +29,13 @@ impl AppState {
         self.arrange_windows(&places, &[], cx);
         self.set_active_note(next, cx);
         self.notes_changed(cx);
+        if deleted.is_empty() {
+            // They were gone already. What was deleted before can still come back.
+            return true;
+        }
         let trash = trash_name(self.locale);
-        let message = if deleted.len() == 1 {
+        let message = if let [only] = &deleted[..] {
+            let title = titles.remove(&only.id()).unwrap_or_default();
             let args: [(&str, &dyn std::fmt::Display); 2] = [("title", &title), ("trash", &trash)];
             self.text_fmt(AppText::NoteMovedToTrash, &args)
         } else {
@@ -137,7 +145,11 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use floret_core::model::NoteColor;
+    use floret_core::storage::{DeleteMode, NoteStore as _};
     use gpui_kit::TestAppContext;
 
     use super::*;
@@ -173,6 +185,40 @@ mod tests {
         });
         assert_eq!(notes(cx), before);
         assert_eq!(app.body_on_disk(three), "three");
+    }
+
+    #[gpui_kit::test]
+    fn the_message_is_about_the_notes_that_were_still_there(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["one", "two", "three"], cx);
+        let [one, two, three] = app.notes[..] else {
+            unreachable!()
+        };
+        let messages = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = cx.update(|cx| {
+            let messages = Rc::clone(&messages);
+            cx.subscribe(&app.state, move |_, event: &AppEvent, _| {
+                if let AppEvent::Toast(toast) = event {
+                    messages.borrow_mut().push(toast.message.to_string());
+                }
+            })
+        });
+        for (gone, deleted) in [(one, vec![one, two]), (three, vec![three])] {
+            // While the user is asked, so the app does not know yet.
+            let elsewhere = app.other_process().delete(gone, DeleteMode::Permanent);
+            elsewhere.expect("delete elsewhere");
+            app.state
+                .update(cx, |state, cx| assert!(state.delete_notes(&deleted, cx)));
+        }
+        cx.run_until_parked();
+        let messages = messages.take();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(messages[0].contains("two"), "{messages:?}");
+
+        app.state.update(cx, |state, cx| {
+            state.act(ToastAction::UndoDelete, cx);
+            let is_there = [one, two, three].map(|id| state.note(id).is_some());
+            assert_eq!(is_there, [false, true, false]);
+        });
     }
 
     #[gpui_kit::test]

@@ -59,7 +59,7 @@ impl<'a> Marker<'a> {
 /// - An item without text ends the list instead: a nested one moves out to the level above
 ///   it, any other one loses its marker. The same goes for an empty line of a quote.
 pub fn continue_line(text: &str, cursor: usize) -> Option<(String, Range<usize>)> {
-    let cursor = text.floor_char_boundary(cursor);
+    let cursor = place_of(text, cursor);
     let line = line_at(text, cursor);
     if line.list.is_none() && !line.quoted() {
         return None;
@@ -115,7 +115,7 @@ pub enum ItemMove {
 /// the items it comes to. Where there is no such level, nothing changes. `None` outside of
 /// lists.
 pub fn move_item(text: &str, cursor: usize, to: ItemMove) -> Option<(String, Range<usize>)> {
-    let cursor = text.floor_char_boundary(cursor);
+    let cursor = place_of(text, cursor);
     let line = line_at(text, cursor);
     let marker = Marker::of(text, &line)?;
     if is_in_code(text, line.range.start + line.head) {
@@ -189,6 +189,13 @@ fn level_above(text: &str, line: &LineInfo, marker: &Marker) -> Option<(usize, S
             ))
         }
     }
+}
+
+/// `cursor` where it makes sense: between two characters, and not inside of a line break.
+fn place_of(text: &str, cursor: usize) -> usize {
+    let cursor = text.floor_char_boundary(cursor);
+    let is_in_break = text[..cursor].ends_with('\r') && text[cursor..].starts_with('\n');
+    cursor - usize::from(is_in_break)
 }
 
 fn line_at(text: &str, position: usize) -> LineInfo {
@@ -283,7 +290,7 @@ pub enum CellStep {
 /// Where `Tab` leads from `cursor` in a table: to the content of the next cell, or of the
 /// previous one. Behind the last cell there is a new row. `None` outside of tables.
 pub fn step_cell(text: &str, cursor: usize, step: CellStep) -> Option<(String, Range<usize>)> {
-    let cursor = text.floor_char_boundary(cursor);
+    let cursor = place_of(text, cursor);
     let line = line_at(text, cursor);
     // This is asked for every `Tab`, and saying no should cost nothing.
     if !text[line.range.clone()].contains('|') {
@@ -403,6 +410,37 @@ mod tests {
 
     fn assert_enter(marked: &str, expected: &str) {
         assert_eq!(enter(marked).as_deref(), Some(expected), "{marked:?}");
+    }
+
+    #[test]
+    fn every_place_has_an_answer_that_can_be_shown() {
+        let texts = [
+            "",
+            "\r\n",
+            "- a\r\n- [x] 花\r\n\r\n> 1. 引用\r\n> \r\n",
+            "| 花 | b |\r\n|---|---|\r\n| 1 | 2",
+            "-",
+            "1.\n  * * *\n-\t🌸",
+        ];
+        let steps: [fn(&str, usize) -> Option<(String, Range<usize>)>; 5] = [
+            continue_line,
+            |text, cursor| move_item(text, cursor, ItemMove::In),
+            |text, cursor| move_item(text, cursor, ItemMove::Out),
+            |text, cursor| step_cell(text, cursor, Next),
+            |text, cursor| step_cell(text, cursor, Previous),
+        ];
+        for text in texts {
+            for cursor in 0..=text.len() + 1 {
+                for (out, selection) in steps.iter().filter_map(|step| step(text, cursor)) {
+                    assert!(out.get(selection).is_some(), "{text:?} at {cursor}");
+                }
+            }
+        }
+        // Inside of a line break is as good as in front of it.
+        assert_eq!(
+            continue_line("- a\r\n- b", 4),
+            continue_line("- a\r\n- b", 3)
+        );
     }
 
     #[test]
