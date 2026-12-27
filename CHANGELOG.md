@@ -52,7 +52,8 @@ The section of a version is also the text of its release on GitHub.
   are lines, and a line that you drag from the dot of a card to another one links the
   two. Frames keep cards together, and can be opened as tiles in one window. *Tidy Up*
   arranges cards by their links. Double-click a card to edit its note next to the
-  board. A board goes to Obsidian and other programs, and comes back, as a
+  board, or its lower right corner to make it as large as the note, and once more to go
+  back. A board goes to Obsidian and other programs, and comes back, as a
   [JSON Canvas](https://jsoncanvas.org) file with the notes as Markdown files.
 - Links, snapping and dragging tiles together can be switched off under *Settings →
   Desktop Tiles*, and boards under *Settings → General*.

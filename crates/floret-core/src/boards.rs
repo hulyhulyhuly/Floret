@@ -35,7 +35,7 @@ pub const CARD_SIZE: (f32, f32) = (260., 180.);
 /// The smallest size of a card or a frame, which still shows its title.
 pub const MIN_ITEM_SIZE: (f32, f32) = (96., 48.);
 /// The largest size of a card or a frame.
-const MAX_ITEM_SIZE: f32 = 20_000.;
+pub const MAX_ITEM_SIZE: f32 = 20_000.;
 /// How far from the middle of the board something can be. Beyond that, an `f32` is not
 /// exact enough to draw with.
 const MAX_DISTANCE: f32 = 1_000_000.;

@@ -67,6 +67,7 @@ gpui_kit::assets::icon_assets!(
         Rows2,
         Save,
         Scale,
+        Scaling,
         SendToBack,
         SquareArrowOutUpRight,
         SquareCode,

@@ -122,6 +122,11 @@ fn card_items(
                     cx.emit(BoardEvent::OpenNote(note));
                 })),
         )
+        .item(
+            PopupMenuItem::new(tr_app(cx, AppText::ShowWholeCard))
+                .icon(Icon::new(Lucide::Scaling))
+                .on_click(act(view, move |this, _, cx| this.fit_card(note, false, cx))),
+        )
         .when(missing_links > 0, |menu| {
             menu.item(
                 PopupMenuItem::new(tr_app(cx, AppText::AddLinkedToBoard))

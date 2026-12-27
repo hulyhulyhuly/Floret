@@ -684,9 +684,16 @@ not like a tree of widgets:
   millisecond even in a debug build, so there is no spatial index.
 - **What is drawn hears nothing** (`picture.rs`, `cards.rs`), and what is out of sight is
   not drawn. A card is the `NoteText` of its note, with the rem scaled by the zoom
-  (`Scaled`), so all of a tile's Markdown looks the same on it. With little zoom, where
-  nobody can read that, a card shows its title only. The zoom goes in steps of 2 %,
+  (`Scaled`), so all of a tile's Markdown looks the same on it. `TextView` has a few
+  lengths in pixels, which `markdown_plugins::zoomed` replaces. Below half of the natural
+  size, the title is larger than on a tile, so that one finds a card by it. The text stays
+  below it until its letters are nothing but dots. On a board with more than 100 cards it
+  is left out sooner, as all of them may be in sight then. The zoom goes in steps of 2 %,
   because GPUI keeps the glyphs of every size that was drawn.
+- **A card can get as large as its note** (`fitting.rs`). Only GPUI knows how much room a
+  text needs, and only while it draws, so the next frame lays out the whole note on the
+  side. It does so at the natural size and at half of it, because the lines around things
+  are a pixel thick at every zoom, and take up more of a small card.
 - **One write per gesture.** Until the button is released, only `Moves` knows where a
   card is, and Escape drops that. What is in sight and what the arrow keys have moved
   is stored when they rest.

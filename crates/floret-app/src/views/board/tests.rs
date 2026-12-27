@@ -1,15 +1,18 @@
 //! What the board does under the pointer and with keys, in a real window.
 
-use floret_core::boards::{Area, Board, CARD_SIZE, Camera, Card, CardSide, MIN_ITEM_SIZE};
+use floret_core::boards::{
+    Area, Board, CARD_SIZE, Camera, Card, CardSide, MAX_ZOOM, MIN_ITEM_SIZE, MIN_ZOOM,
+};
 use floret_core::groups::GroupLayout;
 use floret_core::storage::DeleteMode;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AppContext as _, Modifiers, MouseButton, MouseDownEvent, TestAppContext, VisualTestContext,
-    point,
+    AppContext as _, Bounds, Modifiers, MouseButton, MouseDownEvent, Pixels, TestAppContext,
+    VisualTestContext, point,
 };
 
 use super::GRID;
+use super::cards::{MAX_SMALL_TEXTS, MIN_TILE_ZOOM};
 use super::scene::Selection;
 use super::testing::{Shown, card_at};
 use crate::actions::CloseNoteBesideBoard;
@@ -210,6 +213,161 @@ fn a_card_gets_another_size_by_its_corner(cx: &mut TestAppContext) {
     let (width, height) = MIN_ITEM_SIZE;
     assert_eq!(shown.area(0, cx), Area::new(0., 0., width, height));
 }
+
+// ----- Cards as large as their notes -----------------------------------------
+
+/// Double-clicks the lower right corner of a card, with so little zoom that it is in sight.
+fn double_click_corner(shown: &Shown, index: usize, cx: &mut TestAppContext) {
+    look_at(shown, index, MIN_TILE_ZOOM, cx);
+    let card = shown.area(index, cx);
+    shown.double_click((card.right() - 4., card.bottom() - 4.), cx);
+    shown.rest(cx);
+}
+
+/// Shows the upper left corner of a card, at a zoom.
+fn look_at(shown: &Shown, index: usize, zoom: f32, cx: &mut TestAppContext) {
+    let Area { x, y, .. } = shown.area(index, cx);
+    let camera = Camera { x, y, zoom, .. };
+    shown.call(|view, _, cx| view.look_at(camera, cx), cx);
+}
+
+/// Where a card is in the window, and all of its text, if it has any.
+fn card_and_text(
+    shown: &Shown,
+    index: usize,
+    cx: &mut TestAppContext,
+) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
+    let id = shown.app.notes[index];
+    let mut bounds_of = |name: String| bounds(shown.window, name.leak(), cx);
+    let card = bounds_of(format!("card-{id}")).expect("in sight");
+    (card, bounds_of(format!("card-text-{id}")))
+}
+
+/// Whether nothing of a note is cut off on its card, at any zoom that it can be read at.
+fn shows_everything(shown: &Shown, index: usize, cx: &mut TestAppContext) -> bool {
+    [MIN_TILE_ZOOM, 0.6, 0.75, 0.9, 1., 1.3, MAX_ZOOM]
+        .into_iter()
+        .all(|zoom| {
+            look_at(shown, index, zoom, cx);
+            let (card, text) = card_and_text(shown, index, cx);
+            text.expect("a text").bottom() <= card.bottom()
+        })
+}
+
+#[gpui_kit::test]
+fn a_double_click_on_its_corner_makes_a_card_as_large_as_its_note(cx: &mut TestAppContext) {
+    let long = format!("# Long\n\n{}", "- a point\n".repeat(30));
+    let shown = Shown::start(&[&long, "# Short\n\nA line."], &PLACES, cx);
+    let before = shown.area(0, cx);
+    assert!(!shows_everything(&shown, 0, cx));
+    double_click_corner(&shown, 0, cx);
+    let after = shown.area(0, cx);
+    assert!(shows_everything(&shown, 0, cx));
+    assert!(after.height > 3. * before.height, "{after:?}");
+    assert_eq!(after.width, before.width, "wide enough already");
+
+    // Another one brings the earlier size back.
+    double_click_corner(&shown, 0, cx);
+    assert_eq!(shown.area(0, cx), before);
+    for area in [after, before] {
+        shown.keys("secondary-z", cx);
+        assert_eq!(shown.area(0, cx), area);
+    }
+
+    // It takes away room that a note does not need, too.
+    double_click_corner(&shown, 1, cx);
+    let small = shown.area(1, cx);
+    assert!(small.height < CARD_SIZE.1 / 2., "{small:?}");
+    assert!(shows_everything(&shown, 1, cx));
+}
+
+#[gpui_kit::test]
+fn a_card_gets_as_wide_as_the_lines_of_its_note(cx: &mut TestAppContext) {
+    let line = "A line that is a bit longer than a card is wide";
+    let table = "| One | Two |\n|---|---|\n| some words | and quite a few more here |\n";
+    // So long that `TextView` reads it on another thread.
+    let prose = "A lot to read. ".repeat(400);
+    let bodies = [line, table, &prose].map(|text| format!("# A\n\n{text}"));
+    let shown = Shown::start(&bodies.each_ref().map(String::as_str), &PLACES, cx);
+    let mut fitted_width = |index| {
+        double_click_corner(&shown, index, cx);
+        assert!(shows_everything(&shown, index, cx), "{index}");
+        shown.area(index, cx).width
+    };
+    let [line, table, prose] = [0, 1, 2].map(&mut fitted_width);
+    assert!(CARD_SIZE.0 < line && line < prose, "{line}");
+    assert!(CARD_SIZE.0 < table && table < prose, "{table}");
+    // Nobody likes to read lines that are longer than that.
+    assert!((700. ..800.).contains(&prose), "{prose}");
+
+    // One that has been made wider stays that wide.
+    let wide = Area::new(0., 300., 1_000., 100.);
+    shown.change(|board| board.place_card(shown.app.notes[2], wide), cx);
+    double_click_corner(&shown, 2, cx);
+    let area = shown.area(2, cx);
+    assert!(
+        area.width == wide.width && area.height > wide.height,
+        "{area:?}"
+    );
+    assert!(shows_everything(&shown, 2, cx));
+}
+
+#[gpui_kit::test]
+fn a_card_goes_back_to_the_size_that_somebody_gave_it(cx: &mut TestAppContext) {
+    let long = "A line\n\n".repeat(20);
+    let shown = Shown::start(&[&long], &PLACES, cx);
+    double_click_corner(&shown, 0, cx);
+    let whole = shown.area(0, cx);
+    let corner = (whole.right() - 4., whole.bottom() - 4.);
+    shown.drag(corner, (corner.0 + 50., corner.1 - 100.), NONE, cx);
+    let given = shown.area(0, cx);
+    assert_eq!(given.height, whole.height - 100.);
+    double_click_corner(&shown, 0, cx);
+    assert_eq!(
+        shown.area(0, cx),
+        Area {
+            height: whole.height,
+            ..given
+        }
+    );
+    double_click_corner(&shown, 0, cx);
+    assert_eq!(shown.area(0, cx), given);
+
+    // The entry in the menu never makes it smaller again.
+    for _ in 0..2 {
+        shown.call(
+            |view, _, cx| view.fit_card(shown.app.notes[0], false, cx),
+            cx,
+        );
+        shown.rest(cx);
+        assert_eq!(shown.area(0, cx).height, whole.height);
+    }
+}
+
+#[gpui_kit::test]
+fn a_card_shows_its_text_as_long_as_that_can_be_seen(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["# One\n\nText"; MAX_SMALL_TEXTS + 1], &PLACES, cx);
+    let mut has_text = |zoom| {
+        look_at(&shown, 0, zoom, cx);
+        card_and_text(&shown, 0, cx).1.is_some()
+    };
+    assert!(has_text(1.) && has_text(MIN_TILE_ZOOM) && has_text(0.3));
+    assert!(!has_text(MIN_ZOOM), "too small for anybody");
+
+    // That would take too long with very many of them.
+    let more = shown.app.notes.iter().map(|note| Card {
+        note: *note,
+        area: card_at((3_000., 0.)),
+    });
+    shown.change(|board| board.add_cards(more).expect("room"), cx);
+    let mut has_text = |zoom| {
+        look_at(&shown, 0, zoom, cx);
+        card_and_text(&shown, 0, cx).1.is_some()
+    };
+    assert!(has_text(MIN_TILE_ZOOM) && !has_text(0.3));
+}
+
+// ----- With keys -------------------------------------------------------------
 
 #[gpui_kit::test]
 fn arrow_keys_move_what_is_selected(cx: &mut TestAppContext) {

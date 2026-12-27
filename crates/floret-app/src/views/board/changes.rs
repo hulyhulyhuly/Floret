@@ -49,6 +49,7 @@ impl BoardView {
     /// Stores where things have been moved to. Cards come to the front with that.
     pub(super) fn store_moves(&mut self, cx: &mut App) {
         self.moves_save = None;
+        self.fitting = None;
         let moves = std::mem::take(&mut self.moves);
         if moves.is_empty() {
             return;

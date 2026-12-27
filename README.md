@@ -69,9 +69,10 @@ and see [Install](#install) for what to do with it.
   to its text. The status bar shows the linked notes, in both directions.
 - **Boards**: lay notes out in the main window (`Ctrl/Cmd+4`). Each one has a card,
   the links between notes are lines, and a line dragged from the dot of a card to
-  another one links the two. Frames keep cards together, and *Tidy Up* arranges
-  them by their links. Boards go to Obsidian and other programs, and come back, as
-  [JSON Canvas](https://jsoncanvas.org) files.
+  another one links the two. Double-click a card to edit its note, or its lower right
+  corner to make it as large as the note. Frames keep cards together, and *Tidy Up*
+  arranges them by their links. Boards go to Obsidian and other programs, and come
+  back, as [JSON Canvas](https://jsoncanvas.org) files.
 - **Command palette / quick switcher** (`Ctrl/Cmd+J`): fuzzy search over the names of
   notes and built-in commands, and the whole text of all notes. Start with `>` to list
   commands only.

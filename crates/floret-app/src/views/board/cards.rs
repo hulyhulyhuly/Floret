@@ -1,6 +1,7 @@
 //! What a card shows of its note: the title, and as much of the text as there is room for.
 
 use floret_core::boards::Area;
+use floret_core::config::AppConfig;
 use floret_core::i18n::TextKey;
 use floret_core::markdown::TaskProgress;
 use floret_core::model::{Note, NoteId};
@@ -8,8 +9,8 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, SharedString, Styled as _, Window, div,
+    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Pixels, SharedString, Styled as _, Window, div, relative,
 };
 use jiff::Timestamp;
 
@@ -17,17 +18,29 @@ use super::BoardView;
 use super::scaled::Scaled;
 use super::viewport::Viewport;
 use crate::assets::Lucide;
+use crate::markdown_plugins::zoomed;
 use crate::state::AppState;
 use crate::theme::{NotePalette, note_palette_for, note_text_size, scaled_px, ui_rems};
 use crate::views::note_links::LinkPlace;
 use crate::views::note_text::{NoteText, text_below_title};
 use crate::views::widgets::task_progress_badge;
 
-/// With less zoom than this, nobody can read the text, and a card shows its title only.
-const MIN_TEXT_ZOOM: f32 = 0.5;
+/// With less zoom than this, nobody could find a card by the title of a tile, so it gets a
+/// larger one.
+pub(super) const MIN_TILE_ZOOM: f32 = 0.5;
 /// The size of that title, as large as the zoom makes it, but not smaller than the second.
 const FAR_TITLE_SIZE: f32 = 26.;
 const MIN_FAR_TITLE_SIZE: f32 = 10.5;
+/// On a narrow card it is no larger than this part of the width, or there would only be room
+/// for its first letter. The second is as small as it gets.
+const NARROW_TITLE_SIZE: f32 = 0.2;
+const MIN_NARROW_TITLE_SIZE: f32 = 7.;
+/// The text is below that title, unless its letters are smaller than this in pixels of the
+/// screen, where they are nothing but dots.
+const MIN_TEXT_SIZE: f32 = 4.;
+/// Nor is it there on a board with more cards than this. All of them may be in sight then,
+/// and it would take too long to draw so many texts.
+pub(super) const MAX_SMALL_TEXTS: usize = 100;
 const CORNER_RADIUS: f32 = 8.;
 
 /// The note of a card, ready to be drawn. It is only read again if it has changed.
@@ -42,7 +55,7 @@ pub(super) struct CardText {
 
 impl CardText {
     /// Takes over the title of the note as it is now.
-    fn read_title(&mut self, note: &Note, state: &AppState) {
+    pub fn read_title(&mut self, note: &Note, state: &AppState) {
         if self.updated_at != note.updated_at || self.title.is_empty() {
             self.updated_at = note.updated_at;
             let untitled = state.locale().tr(TextKey::Untitled);
@@ -52,7 +65,7 @@ impl CardText {
     }
 
     /// Takes over the text of the note as it is now, for a card with this area.
-    fn read_text(&mut self, note: NoteId, area: Area, app: &Entity<AppState>, cx: &mut App) {
+    pub fn read_text(&mut self, note: NoteId, area: Area, app: &Entity<AppState>, cx: &mut App) {
         let (text, _) = self.text.get_or_insert_with(|| {
             let view = cx.new(|cx| TextViewState::markdown("", cx));
             (NoteText::new(app.read(cx)), view)
@@ -64,14 +77,36 @@ impl CardText {
             text.set(Some(note.id), shown, state);
         }
     }
+
+    /// What shows the text, once that has been read.
+    pub fn view(&self) -> Option<&Entity<TextViewState>> {
+        self.text.as_ref().map(|(_, view)| view)
+    }
+
+    /// Whether the text is still being read, and the view has none or an earlier one.
+    pub fn is_being_read(&self, cx: &App) -> bool {
+        self.view().is_none_or(|view| view.read(cx).is_parsing())
+    }
 }
 
 impl BoardView {
+    /// Whether the cards show their texts, or only their titles.
+    pub(super) fn shows_text(&self, viewport: Viewport, window: &Window, cx: &App) -> bool {
+        let zoom = viewport.camera.zoom;
+        let size = note_text_size(self.app.read(cx).config()) * zoom * window.scale_factor();
+        zoom >= MIN_TILE_ZOOM
+            || (size.as_f32() >= MIN_TEXT_SIZE && self.scene.cards.len() <= MAX_SMALL_TEXTS)
+    }
+
     /// Reads what the cards in sight show, as far as it is new.
-    pub(super) fn read_cards(&mut self, viewport: Viewport, cx: &mut Context<Self>) {
+    pub(super) fn read_cards(
+        &mut self,
+        viewport: Viewport,
+        shows_text: bool,
+        cx: &mut Context<Self>,
+    ) {
         let app = self.app.clone();
         let sight = viewport.in_sight();
-        let shows_text = viewport.camera.zoom >= MIN_TEXT_ZOOM;
         for (id, area) in &self.scene.cards {
             let state = app.read(cx);
             let Some(note) = state.note(*id).filter(|_| area.overlaps(sight)) else {
@@ -90,24 +125,25 @@ impl BoardView {
         id: NoteId,
         area: Area,
         viewport: Viewport,
+        shows_text: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
         let card = self.cards.get(&id)?;
-        let note = self.app.read(cx).note(id)?;
-        let (color, pinned) = (note.color, note.pinned);
+        let color = self.app.read(cx).note(id)?.color;
         let palette = note_palette_for(color, cx);
         let place = viewport.place_of(area);
         let zoom = viewport.camera.zoom;
-        let content = match &card.text {
-            Some(text) if zoom >= MIN_TEXT_ZOOM => {
-                let size = CardSize {
-                    rem: cx.theme().font_size * zoom,
-                    text: note_text_size(self.app.read(cx).config()) * zoom,
-                };
-                render_near(card, text, pinned, &palette, size, window, cx)
-            }
-            _ => render_far(card, viewport, &palette),
+        let content = if zoom >= MIN_TILE_ZOOM {
+            self.render_near(id, card, zoom, false, window, cx)?
+        } else {
+            let text = card.text.as_ref().filter(|_| shows_text).map(|text| {
+                let size = CardSize::at(zoom, self.app.read(cx).config(), window, cx);
+                let text = render_text(id, text, size, window, cx);
+                Scaled::new(size.rem, text).into_any_element()
+            });
+            let size = far_title_size(place.size.width, viewport);
+            render_far(card.title.clone(), size, text, &palette)
         };
         let element = div()
             .debug_selector(move || format!("card-{id}"))
@@ -126,6 +162,54 @@ impl BoardView {
             .child(content);
         Some(element.into_any_element())
     }
+
+    /// The card the way a tile looks, which is cut off where the card ends. `is_whole` is for
+    /// finding out how large all of it is.
+    pub(super) fn render_near(
+        &self,
+        id: NoteId,
+        card: &CardText,
+        zoom: f32,
+        is_whole: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let state = self.app.read(cx);
+        let note = state.note(id)?;
+        let is_pinned = note.pinned;
+        let palette = note_palette_for(note.color, cx);
+        let size = CardSize::at(zoom, state.config(), window, cx);
+        let title = div().text_sm().font_medium().child(card.title.clone());
+        let title = if is_whole {
+            title.whitespace_nowrap()
+        } else {
+            title.flex_1().min_w_0().truncate()
+        };
+        let header = h_flex()
+            .flex_none()
+            .h(ui_rems(28.))
+            .px(ui_rems(10.))
+            .gap(ui_rems(6.))
+            .rounded_t(ui_rems(CORNER_RADIUS - 1.))
+            .bg(palette.header_bg)
+            .text_color(palette.accent)
+            .child(title)
+            .when(card.progress.has_tasks(), |this| {
+                this.child(task_progress_badge(card.progress, &palette, true, cx))
+            })
+            .when(is_pinned, |this| {
+                this.child(Icon::new(Lucide::Pin).xsmall())
+            });
+        let text = render_text(id, card.text.as_ref()?, size, window, cx);
+        let content = v_flex().w_full().child(header);
+        let content = if is_whole {
+            content.child(text)
+        } else {
+            let text = div().flex_1().min_h_0().overflow_hidden().child(text);
+            content.h_full().child(text)
+        };
+        Some(Scaled::new(size.rem, content).into_any_element())
+    }
 }
 
 /// What the lengths in a card depend on.
@@ -133,67 +217,78 @@ impl BoardView {
 struct CardSize {
     rem: Pixels,
     text: Pixels,
+    /// The height of a line, as a multiple of the size of the text.
+    line: f32,
 }
 
-/// The card the way a tile looks.
-fn render_near(
-    card: &CardText,
+impl CardSize {
+    fn at(zoom: f32, config: &AppConfig, window: &Window, cx: &App) -> Self {
+        let rem = cx.theme().font_size;
+        let text = note_text_size(config);
+        let line = window.text_style().line_height;
+        let line = line.to_pixels(text.into(), rem).round();
+        // A line is a whole number of pixels high. Rounded to the nearest one, a text would
+        // need more of its card at some zooms than at others, and be cut off there.
+        let shown_line = (line * zoom).floor();
+        Self {
+            rem: rem * zoom,
+            text: text * zoom,
+            line: shown_line / (text * zoom),
+        }
+    }
+}
+
+fn render_text(
+    id: NoteId,
     (text, view): &(NoteText, Entity<TextViewState>),
-    pinned: bool,
-    palette: &NotePalette,
     size: CardSize,
     window: &mut Window,
     cx: &mut App,
-) -> AnyElement {
-    let header = h_flex()
-        .flex_none()
-        .h(ui_rems(28.))
-        .px(ui_rems(10.))
-        .gap(ui_rems(6.))
-        .rounded_t(ui_rems(CORNER_RADIUS - 1.))
-        .bg(palette.header_bg)
-        .text_color(palette.accent)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_sm()
-                .font_medium()
-                .child(card.title.clone()),
-        )
-        .when(card.progress.has_tasks(), |this| {
-            this.child(task_progress_badge(card.progress, palette, true, cx))
-        })
-        .when(pinned, |this| this.child(Icon::new(Lucide::Pin).xsmall()));
-    // Some lengths in the text are worked out here already, from the rem.
-    let text = window.with_rem_size(Some(size.rem), |window| {
-        text.view_in(view, LinkPlace::MainWindow, None, window, cx)
+) -> Div {
+    // Some lengths in it are worked out here already, from the rem.
+    let view = window.with_rem_size(Some(size.rem), |window| {
+        let view = text.view_in(view, LinkPlace::MainWindow, None, window, cx);
+        zoomed(view, window, cx)
             .selectable(false)
             .scrollable(false)
             .px(ui_rems(10.))
             .py(ui_rems(6.))
             .text_size(size.text)
+            .line_height(relative(size.line))
     });
-    let content = v_flex()
-        .size_full()
-        .child(header)
-        .child(div().flex_1().min_h_0().overflow_hidden().child(text));
-    Scaled::new(size.rem, content).into_any_element()
+    div()
+        .debug_selector(move || format!("card-text-{id}"))
+        .child(view)
 }
 
-/// The title, large enough to find the card by it.
-fn render_far(card: &CardText, viewport: Viewport, palette: &NotePalette) -> AnyElement {
-    let size = (FAR_TITLE_SIZE * viewport.camera.zoom).max(MIN_FAR_TITLE_SIZE);
-    let size = scaled_px(size, viewport.ui_scale);
-    div()
-        .size_full()
-        .p(size * 0.4)
+/// The size of the title of a card that is seen from far away, and `width` wide in the window.
+fn far_title_size(width: Pixels, viewport: Viewport) -> Pixels {
+    let ui = |length: f32| scaled_px(length, viewport.ui_scale);
+    let size = ui((FAR_TITLE_SIZE * viewport.camera.zoom).max(MIN_FAR_TITLE_SIZE));
+    size.min(width * NARROW_TITLE_SIZE)
+        .max(ui(MIN_NARROW_TITLE_SIZE))
+}
+
+/// The title, large enough to find the card by it, and below that the text, if any, as small
+/// as the zoom makes it.
+fn render_far(
+    title: SharedString,
+    size: Pixels,
+    text: Option<AnyElement>,
+    palette: &NotePalette,
+) -> AnyElement {
+    let title = div()
+        .flex_none()
+        .p(size * 0.3)
         .text_size(size)
         .line_height(size * 1.25)
         .font_medium()
         .text_color(palette.accent)
-        .child(card.title.clone())
+        .child(title);
+    v_flex()
+        .size_full()
+        .child(title)
+        .children(text.map(|text| div().flex_1().min_h_0().overflow_hidden().child(text)))
         .into_any_element()
 }
 

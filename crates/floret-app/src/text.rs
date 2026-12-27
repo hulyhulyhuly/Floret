@@ -259,6 +259,7 @@ app_text_catalog! {
     LinkLabel => "What the link means, such as “next”", "連結的意義，例如「下一步」", "链接的含义，例如“下一步”";
     EditCard => "Edit Beside the Board", "在白板旁編輯", "在白板旁编辑";
     OpenInEditor => "Open in the Editor", "在編輯器中開啟", "在编辑器中打开";
+    ShowWholeCard => "Show All of the Note", "顯示完整內容", "显示完整内容";
     CloseBesideBoard => "Close the Note", "關閉筆記", "关闭笔记";
     ZoomToFit => "Show Everything", "顯示全部", "显示全部";
     BoardZoomIn => "Magnify", "放大白板", "放大白板";

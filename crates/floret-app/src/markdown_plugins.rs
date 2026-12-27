@@ -27,7 +27,7 @@ use gpui_kit::component::text::{
 };
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
+    App, ClickEvent, Div, ElementId, Empty, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Point, Rems, StatefulInteractiveElement as _, StyleRefinement,
     Styled as _, Window, div, px, rems,
 };
@@ -47,6 +47,13 @@ pub type TaskToggleHandler = Arc<dyn Fn(usize, &mut Window, &mut App) + Send + S
 const TASK_ROOM: Rems = rems(1.9375);
 /// And how far above and below the line: half of the gap between two tasks.
 const TASK_GAP: Pixels = px(2.);
+
+/// What `TextView` has in pixels: the space above and below the text in the cell of a table,
+/// and in a block of code. The height of a line of code is a multiple of the size of its
+/// text.
+const CELL_PADDING: Rems = rems(0.4375);
+const CODE_PADDING: Rems = rems(0.875);
+const CODE_LINE: f32 = 1.6;
 
 /// GitHub alert kinds, rendered as block surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,7 +355,24 @@ fn text_view_style(window: &Window) -> TextViewStyle {
     let scale_factor = window.scale_factor();
     let padding = rems(0.75).to_pixels(window.rem_size());
     let padding = (padding * scale_factor).round() / scale_factor;
-    TextViewStyle::default().table_cell(StyleRefinement::default().px(padding))
+    let cell = StyleRefinement::default().px(padding).py(CELL_PADDING);
+    TextViewStyle::default().table_cell(cell)
+}
+
+/// `view` the way it is on a [board](crate::views::board), which is shown larger or smaller
+/// by changing the size of a rem. Blocks of code would not follow that.
+pub(crate) fn zoomed(view: TextView, window: &Window, cx: &App) -> TextView {
+    let theme = cx.theme();
+    let zoom = window.rem_size() / theme.font_size;
+    let line = (theme.mono_font_size * CODE_LINE).round();
+    let code = StyleRefinement::default()
+        .py(CODE_PADDING)
+        .text_size(theme.mono_font_size * zoom)
+        // Rounded down, so that no zoom makes the code higher than its card has room for.
+        .line_height((line * zoom).floor());
+    view.style(text_view_style(window).code_block(code))
+        // Without this, there is the name of the language, as large as ever.
+        .code_block_actions(|_, _, _| Empty)
 }
 
 #[cfg(test)]

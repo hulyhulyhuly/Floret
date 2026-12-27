@@ -8,7 +8,8 @@
 //!
 //! What is drawn ([`picture`]) hears nothing of the pointer. One surface on top of it
 //! does, and asks the [`Scene`] what is there ([`drag`]). What can be done to the board is
-//! in [`changes`], and the ways there are keys (below), the [`header`] and [`menus`].
+//! in [`changes`] and [`fitting`], and the ways there are keys (below), the [`header`] and
+//! [`menus`].
 //!
 //! The [main window](crate::views::main_window) shows the board, and next to it the note
 //! that is being edited.
@@ -17,6 +18,7 @@ mod cards;
 mod changes;
 mod curve;
 mod drag;
+mod fitting;
 mod header;
 mod menus;
 mod picture;
@@ -42,6 +44,7 @@ use gpui_kit::{
 
 use self::cards::CardText;
 use self::drag::Drag;
+use self::fitting::Fitting;
 use self::scene::{Moves, Scene, Selection, Target};
 use self::viewport::Viewport;
 use crate::actions::{
@@ -108,6 +111,10 @@ pub(crate) struct BoardView {
     drag: Option<Drag>,
     /// Where things are on their way to another place, which is not stored yet.
     moves: Moves,
+    /// The card that is about to get as large as its note.
+    fitting: Option<Fitting>,
+    /// How large cards were before they got as large as their notes.
+    sizes_before: HashMap<NoteId, (f32, f32)>,
     /// What the menu was opened for, and at which point of the board.
     menu_target: (Target, (f32, f32)),
     focus_handle: FocusHandle,
@@ -150,6 +157,8 @@ impl BoardView {
             hover: Target::Board,
             drag: None,
             moves: Moves::default(),
+            fitting: None,
+            sizes_before: HashMap::new(),
             menu_target: (Target::Board, (0., 0.)),
             focus_handle: cx.focus_handle(),
             camera_save: None,
@@ -193,6 +202,8 @@ impl BoardView {
             self.hover = Target::Board;
             self.drag = None;
             self.moves = Moves::default();
+            self.fitting = None;
+            self.sizes_before.clear();
             // What is still to be stored is of the other board.
             self.camera_save = None;
             self.moves_save = None;
@@ -417,16 +428,21 @@ impl BoardView {
             self.look_at(camera.sanitized(), cx);
             return;
         }
-        self.moves = self.scene.places_of(&moved).moved_by(offset);
         // Each press would be one step for "undo" otherwise.
+        self.move_for_now(self.scene.places_of(&moved).moved_by(offset), cx);
+        if let Some(area) = self.scene.bounds_of(&self.selection) {
+            self.bring_into_sight(area, cx);
+        }
+    }
+
+    /// Shows things where `moves` says. That is stored once it has been the same for a while.
+    fn move_for_now(&mut self, moves: Moves, cx: &mut Context<Self>) {
+        self.moves = moves;
         self.moves_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
             this.update(cx, |this, cx| this.store_moves(cx)).ok();
         }));
         self.refresh(cx);
-        if let Some(area) = self.scene.bounds_of(&self.selection) {
-            self.bring_into_sight(area, cx);
-        }
     }
 
     fn on_open_selection(
@@ -451,9 +467,8 @@ impl BoardView {
     /// Does what a double click on `target` does.
     fn open(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         match target {
-            Target::Card(note) | Target::CardCorner(note) | Target::Dot(note, _) => {
-                self.edit_note(note, cx);
-            }
+            Target::Card(note) | Target::Dot(note, _) => self.edit_note(note, cx),
+            Target::CardCorner(note) => self.fit_card(note, true, cx),
             Target::Frame(frame) | Target::FrameCorner(frame) => {
                 self.prompt_frame_title(frame, window, cx);
             }
@@ -488,9 +503,11 @@ impl BoardView {
 impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = self.viewport(cx);
-        self.read_cards(viewport, cx);
+        let shows_text = self.shows_text(viewport, window, cx);
+        self.read_cards(viewport, shows_text, cx);
         let ground = self.render_ground(viewport, cx);
-        let picture = self.render_picture(viewport, window, cx);
+        let picture = self.render_picture(viewport, shows_text, window, cx);
+        let fitting = self.render_fitting(window, cx);
         let surface = self.render_surface(cx);
         v_flex()
             .size_full()
@@ -532,6 +549,7 @@ impl Render for BoardView {
                     .bg(cx.theme().background)
                     .child(ground)
                     .children(picture)
+                    .children(fitting)
                     .child(surface),
             )
     }
