@@ -235,7 +235,7 @@ Searching (`search_notes`, `list_notes` `search`, `note search`, `note list --se
 | List, filter, search, get notes | Yes (`list_notes`, `search_notes`, `get_note`) | Yes (`note list`, `note search`, `note get`) |
 | MCP Resources (`floret://notes`, `floret://notes/{id}`) | Yes (`resources/list`, `resources/read`) | N/A |
 | Create, update, append notes | Yes (`create_note`, `update_note`, `append_note`) | Yes (`note create`, `note update`, `note append`) |
-| Stdin / file body input | Inline JSON string (up to 16 MiB) | Yes (`--stdin`, `--body-file`) |
+| Stdin / file body input | Inline JSON string (up to 16 MiB) | Yes (`--stdin`, `--body-file`; `note create` also takes text that is piped in without `--stdin`) |
 | Optimistic concurrency (`if_unmodified_since`) | Yes (`update_note`, `append_note`, `delete_note`) | Yes (`update`, `append`, `delete`, `restore`, `task toggle`) |
 | Version history (list, print, restore) | No | Yes (`note history`, `note restore`) |
 | Trash deletion (recoverable) | Yes (`delete_note`) | Yes (`note delete`) |

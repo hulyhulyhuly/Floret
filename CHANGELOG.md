@@ -60,6 +60,27 @@ The section of a version is also the text of its release on GitHub.
   work in every program. Click the keys of a command and press others, add a second
   combination, or take one away. If something else has the keys, Floret says what, and
   asks before it takes them.
+- Undo after deleting. The message that a note is in the trash has a button that brings
+  it back with its category, its color, its tile and its earlier versions. Whoever
+  restores it from the trash of the system gets all of that back, too.
+- Several notes at once: select them in the list with `Ctrl/Cmd`, `Shift` or
+  `Ctrl/Cmd+A`, to color, file, pin, export or delete them. Notes can be dragged onto a
+  category.
+- Several files can be imported at a time, or dropped into the window. *Export All Notes*
+  writes them into folders by category, with their images. An image that is dropped into
+  a text goes there.
+- `Ctrl/Cmd+F` finds something in the preview as well. What you search all notes for is
+  marked in the list and in the text.
+- `[[` offers the notes to link to.
+- *Version History* shows what is different in the note now, line by line and with the
+  words marked. The whole text of a version is one click away.
+- The settings have a search, which also finds a shortcut by its keys.
+- *Duplicate* in the menu of a note.
+- Quick notes can be discarded, with a button or with `Ctrl/Cmd+Shift+Backspace`.
+- The command palette searches the whole text of the notes. It can delete the open one,
+  give it a color and file it.
+- The toolbar has all levels of headings.
+- *Help* in the menu of the main window, and in *About*.
 - On Windows and Linux, text fields also know Ctrl+Insert for copying, Shift+Insert for
   pasting, and Shift+Delete for cutting.
 
@@ -77,6 +98,10 @@ The section of a version is also the text of its release on GitHub.
   brings them into Floret's folder (Windows), and `setup data delete` deletes them.
 - The Windows installer takes `/TASKS=movedata` to move notes and settings, and its
   uninstaller `/DELETEDATA` to delete them, both for use with `/SILENT`.
+- `floret-cli note create` takes the text that is piped in, also without `--stdin`. It
+  made an empty note before.
+- `floret-cli tile open` and the MCP tool `open_tile` bring back all tiles of a window that
+  was closed with several of them.
 
 ### Changed
 
@@ -89,6 +114,36 @@ The section of a version is also the text of its release on GitHub.
   delete them for good. (If you update from inside Floret 1.0, run the new installer
   once. The uninstaller of 1.0 stays otherwise: it does not ask, and keeps them.) On
   Linux, `install.sh --purge` uninstalls Floret and deletes them.
+- A line break in a note is one in the preview and on tiles, too. *Settings → Editor →
+  Keep Line Breaks* switches that off.
+- `Enter` goes on with a list, a task or a quote, and ends it on an empty item. `Tab` and
+  `Shift+Tab` move an item in and out, and walk through the cells of a table.
+- In the split view, the text and the preview scroll together.
+- The main window opens the way it was left: where and how large it was, the width of the
+  sidebar, the view and the note.
+- More room for the list of notes. Categories and tags can be folded, and leave most of
+  the sidebar to the list. It has a button in the title bar, and does not get wider with
+  the window.
+- The title bar says in words what is used most. The rest is in a menu.
+- The list of notes, the categories, the tags and the toolbar can be used with the
+  keyboard: each is one stop for `Tab`, and the arrow keys go on from there. `Enter` in the
+  search opens the first note that was found.
+- Tiles and quick notes that are opened one after the other no longer lie on top of each
+  other. A quick note is called what its first line says.
+- In the header of a tile, the title gets its room first. Buttons that do not fit are in a
+  menu, which a right click on the title or the text opens as well. It has everything
+  that can be done with a tile.
+- A window that was closed with several tiles in it comes back with all of them.
+- When you close the main window for the first time, Floret asks whether to go on in the
+  tray. After the first tile, it offers to start with the computer.
+- Floret names what is to be deleted before it asks whether it may, and asks before it
+  resets a page of the settings.
+- What was called *Pin to Desktop* is *Keep at Bottom*, because that is what it does. In
+  the tray menu and among the global shortcuts, *New Note* is *New Quick Note*.
+- A new note is gone when you leave it without having written anything.
+- A click right beside the box of a task ticks it, too.
+- If an update fails, Floret says in plain words why, and what to do now.
+- The first note that a new user finds names the keys for a quick note.
 - The menu of a note shows each color next to its name.
 - The main window stays quick with hundreds of notes. Typing no longer takes longer with
   every note in the list.
@@ -97,6 +152,19 @@ The section of a version is also the text of its release on GitHub.
 
 ### Fixed
 
+- What was typed right after a new note was made could be lost, or end up in the search.
+  The cursor is in the text of the note now.
+- After a double click on a tile, one can type at once. It took another click before.
+- The title of a note is saved together with its text, also with `Ctrl/Cmd+S`. The status
+  bar said *Saved* before it was.
+- Every note keeps its cursor, its place and its steps for *Undo* while another one is
+  open.
+- The search stays quick with thousands of notes.
+- The numbers next to the tags follow the search, and a tag is shown the way it was
+  written.
+- With an interface scale of 150 % and more, all buttons stay in the window, and the list
+  of notes keeps its room.
+- The board is where it was when the note next to it is closed.
 - Tables no longer break the longest text of a column into two lines when the UI scale
   is not 100 %.
 - The heads of tables can be read in dark windows. They were dark gray on black.
