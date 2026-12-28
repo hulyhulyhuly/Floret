@@ -136,6 +136,9 @@ If the rehearsal had no key, it has no `latest.json`, and there is nothing to tr
   `latest.json.sig` and `SHA256SUMS`.
 - An installed copy of the version before finds the update and installs it. Try
   this on at least one computer.
+- Homebrew offers the new version once `Casks/floret.rb` in
+  [homebrew-tap](https://github.com/hulyhulyhuly/homebrew-tap) has its `version`, and as
+  `sha256` the checksum of the `.dmg` from `SHA256SUMS`. This is done by hand.
 - A download has provenance:
   `gh attestation verify <file> --repo hulyhulyhuly/floret`.
 
