@@ -8,6 +8,12 @@ The section of a version is also the text of its release on GitHub.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-28
+
+Notes can be linked, laid out on boards, and put into one window as tiles. Much that got
+in the way of people who are new to Floret is gone, and it stays quick with thousands of
+notes. On Windows, notes and settings have a new place; see *Changed* below.
+
 ### Added
 
 - A second theme: *Kohaku Gems*, warm stone with seven gems for accents, in light and
@@ -164,6 +170,7 @@ The section of a version is also the text of its release on GitHub.
 - If an update fails, Floret says in plain words why, and what to do now.
 - The first note that a new user finds names the keys for a quick note.
 - The menu of a note shows each color next to its name.
+- In Chinese, tiles are called 便箋 (便笺) instead of 磁貼 (磁贴).
 - Floret stays quick with thousands of notes. Typing and searching no longer take longer
   with each of them, and it starts sooner.
 - Building Floret from source needs [rustup](https://rustup.rs), which downloads the
@@ -182,7 +189,6 @@ The section of a version is also the text of its release on GitHub.
   written.
 - With an interface scale of 150 % and more, all buttons stay in the window, and the list
   of notes keeps its room.
-- The board is where it was when the note next to it is closed.
 - Tables no longer break the longest text of a column into two lines when the UI scale
   is not 100 %.
 - The heads of tables can be read in dark windows. They were dark gray on black.
@@ -259,5 +265,6 @@ notes, or as paper tiles on the desktop. It runs on Windows, macOS and Linux.
   the settings: `floret-cli`, a command line for scripts, and an MCP server that
   lets AI tools such as Claude Code, Codex and Gemini work with your notes.
 
-[Unreleased]: https://github.com/hulyhulyhuly/floret/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/hulyhulyhuly/floret/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/hulyhulyhuly/floret/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/hulyhulyhuly/floret/releases/tag/v1.0.0

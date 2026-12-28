@@ -7,7 +7,7 @@ contributors. For using Floret, see the [README](../README.md).
 
 ## Goals that shape the design
 
-1. **Native, no WebView.** All UI is GPUI through `gpui-kit` 1.0.0. Markdown
+1. **Native, no WebView.** All UI is GPUI through `gpui-kit`. Markdown
    is parsed by markdown-rs and rendered by `gpui-component`'s `TextView`,
    not by an HTML engine.
 2. **Local-first, plain files.** The note library is a folder of Markdown

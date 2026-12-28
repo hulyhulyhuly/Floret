@@ -1965,7 +1965,7 @@ checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
 
 [[package]]
 name = "floret-app"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1989,7 +1989,7 @@ dependencies = [
 
 [[package]]
 name = "floret-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "clap",
  "floret-core",
@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "floret-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dirs 7.0.0",
  "jiff 1.1.1",
@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "floret-mcp"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "floret-core",
  "jiff 1.1.1",
@@ -2034,7 +2034,7 @@ dependencies = [
 
 [[package]]
 name = "floret-platform"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dirs 7.0.0",
  "global-hotkey",
@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "floret-update"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -9379,7 +9379,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

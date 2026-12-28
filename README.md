@@ -22,7 +22,7 @@ Floret keeps your notes as plain Markdown files on your own disk and puts them
 where you need them: in a three-pane workspace, in quick-capture windows, or
 as floral paper tiles on your desktop. The whole UI is rendered natively by
 GPUI (Direct3D 11 on Windows, Metal on macOS, wgpu on Linux) through
-[`gpui-kit`](https://crates.io/crates/gpui-kit) 1.0.0. There is no embedded
+[`gpui-kit`](https://crates.io/crates/gpui-kit). There is no embedded
 browser engine anywhere in the stack.
 
 **[Download the latest release](https://github.com/hulyhulyhuly/floret/releases/latest)**
@@ -284,7 +284,7 @@ the UI hides those toggles rather than offering controls that do nothing.
 ## Install
 
 The [latest release](https://github.com/hulyhulyhuly/floret/releases/latest) has
-the files, under *Assets*. `<version>` stands for its number, such as `1.0.0`.
+the files, under *Assets*. `<version>` stands for its number, such as `1.1.0`.
 
 | Your computer | File |
 | --- | --- |

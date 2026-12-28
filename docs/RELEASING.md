@@ -150,7 +150,7 @@ offered the broken one. Then release a fixed version with a higher number.
 [`about.toml`](../about.toml) and [`about.hbs`](../about.hbs):
 
 ```sh
-cargo install --locked cargo-about --version 0.9.3
+cargo install --locked cargo-about --version 0.9.3 --features cli
 cargo fetch --locked
 cargo about generate --workspace --offline --locked --fail about.hbs |
   tr -d '\r' > THIRD-PARTY-LICENSES.txt
