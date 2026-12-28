@@ -101,6 +101,24 @@ pub fn apply_hints_to_window<W: HasWindowHandle + ?Sized>(
     unsafe { apply_hints_to_raw_handle(handle.as_raw(), hints) }
 }
 
+/// Has GPUI measure how much of `window` is the frame that Windows draws around it. It needs
+/// that whenever it converts between the size of a window and that of its content.
+///
+/// It does this by itself when the window comes to a screen with another scale, but before
+/// Windows has changed the frame. From then on, sizes would be off by a few pixels, and add
+/// up. This may be called inside a GPUI update: all it does is to take a note.
+///
+/// Does nothing on macOS and Linux, where frames are no matter of GPUI.
+pub fn measure_frame<W: HasWindowHandle + ?Sized>(window: &W) -> Result<()> {
+    cfg_select! {
+        target_os = "windows" => win32::measure_frame(raw_handle(window)?),
+        _ => {
+            let _ = window;
+            Ok(())
+        }
+    }
+}
+
 /// The raw handle behind `window`, for [`apply_hints_to_raw_handle`] once
 /// the borrow of `window` has ended.
 pub fn raw_handle<W: HasWindowHandle + ?Sized>(window: &W) -> Result<RawWindowHandle> {
@@ -213,11 +231,12 @@ pub(crate) mod win32 {
     use windows_sys::Win32::Foundation::{HWND, POINT, SetLastError};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GA_ROOT, GWL_EXSTYLE, GetAncestor, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
-        IsWindowVisible, LWA_ALPHA, SW_HIDE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-        WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT, WindowFromPoint,
+        GA_ROOT, GWL_EXSTYLE, GetAncestor, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic,
+        IsWindowVisible, IsZoomed, LWA_ALPHA, SPI_SETNONCLIENTMETRICS, SW_HIDE, SW_SHOWNA,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
+        SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_SETTINGCHANGE,
+        WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        WindowFromPoint,
     };
     #[cfg(target_pointer_width = "64")]
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -238,6 +257,19 @@ pub(crate) mod win32 {
                 "expected a Win32 window handle",
             )),
         }
+    }
+
+    pub(super) fn measure_frame(handle: RawWindowHandle) -> Result<()> {
+        let hwnd = hwnd(handle)?;
+        // The frame of a maximized window is another one, and not what GPUI wants to know.
+        // SAFETY: read-only queries; an invalid handle just yields FALSE.
+        if unsafe { IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 } {
+            return Ok(());
+        }
+        // That is what Windows sends when the user has chosen other frames for all windows.
+        // SAFETY: plain call on a window handle; the last parameter may be empty.
+        unsafe { SendMessageW(hwnd, WM_SETTINGCHANGE, SPI_SETNONCLIENTMETRICS as usize, 0) };
+        Ok(())
     }
 
     pub(super) fn window_at(

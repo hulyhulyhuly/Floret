@@ -183,6 +183,8 @@ The section of a version is also the text of its release on GitHub.
 - A tile on a second monitor comes back to its place after a restart. It opened in the
   middle of the main screen before, and far too big.
 - Windows that open on a second monitor with another scale have the right size.
+- A tile no longer gets narrower with every time that it is rolled up, once it has been
+  moved to a monitor with another scale (Windows).
 - The shortcuts of a tile still work after it was rolled up while its text had the focus.
 - *Yesterday* in the list of notes means yesterday. It was also there for notes from the
   evening before that.

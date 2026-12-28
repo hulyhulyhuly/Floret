@@ -130,6 +130,7 @@ pub(crate) fn open_in_slot_with<V: Render + 'static>(
 fn insist_on_size(wanted: Size<Pixels>, window: &mut Window) {
     let difference = window.viewport_size() - wanted;
     if difference.width.abs() > px(1.) || difference.height.abs() > px(1.) {
+        window_place::measure_frame(window);
         window.resize(wanted);
     }
 }

@@ -2,6 +2,7 @@
 //! top of another one of their kind.
 
 use floret_core::model::NoteGeometry;
+use floret_platform::window_ext;
 use gpui_kit::{App, Bounds, DisplayId, Pixels, Window, point, px, size};
 
 use crate::theme::scaled_px;
@@ -109,12 +110,22 @@ pub(crate) fn bounds_of(geometry: NoteGeometry) -> Bounds<Pixels> {
 /// pixels above where the same bounds would place it, so a tile would creep
 /// upwards on every launch. Restorable bounds also skip maximization.
 pub(crate) fn window_geometry(window: &Window) -> NoteGeometry {
+    measure_frame(window);
     let bounds = window.window_bounds().get_bounds();
     NoteGeometry {
         x: f32::from(bounds.origin.x),
         y: f32::from(bounds.origin.y),
         width: f32::from(bounds.size.width),
         height: f32::from(bounds.size.height),
+    }
+}
+
+/// Makes sure that `window` gets the size it is asked for, and tells the one that it has,
+/// also after it has come from a screen with another scale; see
+/// [`window_ext::measure_frame`].
+pub(crate) fn measure_frame(window: &Window) {
+    if let Err(error) = window_ext::measure_frame(window) {
+        tracing::debug!(%error, "cannot measure the frame of a window");
     }
 }
 
