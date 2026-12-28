@@ -44,7 +44,7 @@ use crate::actions::{
     SetSplitMode, TogglePinNote, ToggleSidebar,
 };
 use crate::assets::Lucide;
-use crate::state::{AppEvent, AppState, FloretAppGlobal, Toast, WindowSlot};
+use crate::state::{AppEvent, AppState, FloretAppGlobal, Toast, ToastKind, WindowSlot};
 use crate::text::{AppText, tr, tr_app, tr_app_fmt};
 use crate::theme::ui_rems;
 use crate::views::color_editor::open_color_editor;
@@ -287,12 +287,16 @@ impl MainWindow {
         // first main window; there is nowhere to show it before.
         let notices = this.app.update(cx, |state, _| state.take_startup_notices());
         if !notices.is_empty() {
-            let has_errors = notices.iter().any(|(_, is_error)| *is_error);
+            let kind = if notices.iter().any(|(_, is_error)| *is_error) {
+                ToastKind::Error
+            } else {
+                ToastKind::Done
+            };
             let messages: Vec<SharedString> =
                 notices.into_iter().map(|(message, _)| message).collect();
             let notice = Toast {
                 message: messages.join("\n").into(),
-                is_error: has_errors,
+                kind,
                 action: None,
             };
             this.show_toast(notice, cx);
@@ -353,6 +357,7 @@ impl MainWindow {
             AppEvent::FlushEditors
             | AppEvent::LibraryReplaced
             | AppEvent::RequestOpenTile(_)
+            | AppEvent::RequestRestoreTile(_)
             | AppEvent::RequestOpenQuickNote
             | AppEvent::RequestOpenSettings
             | AppEvent::RequestOpenAbout

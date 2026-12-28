@@ -40,12 +40,12 @@ use gpui_kit::{
 use jiff::Timestamp;
 
 use self::tasks::ChangedTasks;
-pub use self::toasts::{Toast, ToastAction};
+pub use self::toasts::{Toast, ToastAction, ToastKind};
 use crate::library::{CategoryFilter, Found, NoteLibrary};
 use crate::markdown_plugins::Folds;
 use crate::open_board::HistoryStep;
 use crate::text::{AppText, format_template};
-use crate::tile_history::{TilePlace, TileStep, TileUnit};
+use crate::tile_history::{GatheredTile, TilePlace, TileStand, TileStep, TileUnit};
 
 /// While the user edits a note, how often its text is kept as a version.
 /// Frequent enough to get a thought back, rare enough that the versions reach
@@ -83,6 +83,8 @@ pub enum AppEvent {
     /// open, which [`crate::commands`] does.
     LibraryReplaced,
     RequestOpenTile(NoteId),
+    /// The same, but the user goes on in the window that they are in.
+    RequestRestoreTile(NoteId),
     /// Let the user choose what to link this note to, in the main window.
     RequestLinkPicker(NoteId),
     RequestOpenQuickNote,
@@ -916,7 +918,7 @@ impl AppState {
             .collect();
         let places = self.window_places();
         let result = self.library.close_tiles(&ids);
-        self.arrange_windows(&places, &ids, cx);
+        self.arrange_windows(&places, &ids, None, cx);
         self.apply_or_retry(result, cx);
         // Also if that could not be saved.
         cx.notify();
@@ -940,7 +942,7 @@ impl AppState {
             return false;
         }
         self.bring_tile_to_front(front, cx);
-        self.arrange_windows(&places, &[], cx);
+        self.arrange_windows(&places, &[], None, cx);
         self.notes_changed(cx);
         true
     }
@@ -951,7 +953,7 @@ impl AppState {
         let places = self.window_places();
         let result = self.library.detach_tile(id, place);
         if self.report(result, cx) == Some(true) {
-            self.arrange_windows(&places, &[], cx);
+            self.arrange_windows(&places, &[], Some(id), cx);
             self.notes_changed(cx);
         }
     }
@@ -986,25 +988,57 @@ impl AppState {
         self.library.remember_tile_place(id, from, to);
     }
 
+    /// Remembers that the user has put `tiles` next to the one of `source`.
+    pub fn remember_gathering(&mut self, source: NoteId, tiles: Vec<GatheredTile>) {
+        self.library.remember_gathering(source, tiles);
+    }
+
     /// Takes back what the user has done last to the window of the tile of `id`, or does it
-    /// again. Returns where that window belongs now, if it was moved, resized or rolled up.
-    /// Otherwise, notes go to the windows that they had.
+    /// again, and returns what that was.
+    ///
+    /// Notes are in the windows then that they had. To bring windows to other places, and to
+    /// open those that are closed until they are gathered, is up to the caller.
     pub fn step_tiles(
         &mut self,
         id: NoteId,
         step: HistoryStep,
         cx: &mut Context<Self>,
-    ) -> Option<TilePlace> {
+    ) -> Option<TileStep> {
         let places = self.window_places();
         let result = self.library.step_tiles(id, step);
-        match self.report(result, cx)?? {
-            TileStep::Place { to, .. } => Some(to),
+        let taken = self.report(result, cx)??;
+        match &taken {
+            TileStep::Place { .. } => {}
             TileStep::Windows { to, .. } => {
                 self.bring_tile_to_front(id, cx);
-                self.arrange_windows(&places, to.closed(), cx);
+                self.arrange_windows(&places, to.closed(), Some(id), cx);
                 self.notes_changed(cx);
-                None
             }
+            TileStep::Links(_) => self.notes_changed(cx),
+            TileStep::Gathering { tiles, .. } => self.close_gathered(tiles, cx),
+        }
+        Some(taken)
+    }
+
+    /// Closes those of `tiles` that were only opened to be gathered. The next time, they open
+    /// where they were before that.
+    fn close_gathered(&mut self, tiles: &[GatheredTile], cx: &mut Context<Self>) {
+        let mut closing = Vec::new();
+        for tile in tiles {
+            if let TileStand::Closed { x, y } = tile.to
+                && let Some(frame) = self.tile_frame(tile.note)
+            {
+                let geometry = NoteGeometry {
+                    x,
+                    y,
+                    ..frame.geometry
+                };
+                self.update_tile_geometry(tile.note, geometry, cx);
+                closing.extend_from_slice(self.tile_members(tile.note));
+            }
+        }
+        if !closing.is_empty() {
+            self.close_tiles(&closing, cx);
         }
     }
 
@@ -1059,11 +1093,13 @@ impl AppState {
 
     /// Lets every window show the tiles that belong into it, after the library has
     /// changed. `places` are the [`Self::window_places`] from before that, and `closed` the
-    /// tiles to show no longer.
+    /// tiles to show no longer. Of the windows that open, only the one with `user_at` in it
+    /// gets the focus.
     fn arrange_windows(
         &mut self,
         places: &HashMap<NoteId, (f32, f32)>,
         closed: &[NoteId],
+        user_at: Option<NoteId>,
         cx: &mut Context<Self>,
     ) {
         let plan = WindowPlan::new(
@@ -1080,7 +1116,13 @@ impl AppState {
         self.windows.tile_windows = plan.shown;
         close_windows_after_update(plan.close, cx);
         for id in plan.open {
-            cx.emit(AppEvent::RequestOpenTile(self.front_of(id)));
+            let has_user = user_at.is_some_and(|user_at| self.tile_members(id).contains(&user_at));
+            let front = self.front_of(id);
+            cx.emit(if has_user {
+                AppEvent::RequestOpenTile(front)
+            } else {
+                AppEvent::RequestRestoreTile(front)
+            });
         }
     }
 
@@ -1094,7 +1136,7 @@ impl AppState {
     ) {
         self.windows.finish_open(slot, handle);
         if matches!(slot, WindowSlot::Tile(_)) {
-            self.arrange_windows(&self.window_places(), &[], cx);
+            self.arrange_windows(&self.window_places(), &[], None, cx);
             cx.notify();
         }
     }
@@ -1124,6 +1166,22 @@ impl AppState {
         } else {
             change
         })
+    }
+
+    /// [`Self::toggle_note_link`] in the tile of `source`, where [`Self::step_tiles`] can take
+    /// it back.
+    pub fn toggle_tile_link(
+        &mut self,
+        source: NoteId,
+        target: NoteId,
+        cx: &mut Context<Self>,
+    ) -> Option<LinkChange> {
+        let before = self.library.stored_links([source, target]);
+        let change = self.toggle_note_link(source, target, cx);
+        if let Some(before) = before {
+            self.library.remember_tile_links(before);
+        }
+        change
     }
 
     /// What [`Self::toggle_note_link`] would do.
@@ -1865,7 +1923,7 @@ impl AppState {
             self.library.notes(),
             self.windows.tile_windows.keys().copied(),
         );
-        self.arrange_windows(&places, &changes.close, cx);
+        self.arrange_windows(&places, &changes.close, None, cx);
 
         // Replaced below in one step, so views see a single selection change.
         let lost_active = self

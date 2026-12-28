@@ -1,12 +1,10 @@
 //! Where tiles stand on the desktop: finds a place for one that opens, next to another one
-//! if a link has led there, puts those of linked notes next to each other, lines up a tile
-//! that is moved close to another one or to the edge of the screen, and brings one back to
-//! where it was.
+//! if a link has led there, lines up a tile that is moved close to another one or to the
+//! edge of the screen, and brings one back to where it was.
 //!
-//! GPUI moves no windows, so the last three work through [`floret_platform::placement`],
+//! GPUI moves no windows, so the last two work through [`floret_platform::placement`],
 //! and only on Windows and macOS.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use floret_core::model::{NoteGeometry, NoteId};
@@ -16,15 +14,16 @@ use gpui_kit::{
     AnyWindowHandle, App, AsyncWindowContext, Bounds, DisplayId, Pixels, Size, Window, point, px,
 };
 
-use crate::state::{FloretAppGlobal, TileLayer};
+use crate::state::FloretAppGlobal;
 use crate::theme::scaled_px;
-use crate::views::tile::{needs_resize, open_tile_window, restore_tile_window, tile_window_size};
+use crate::tile_history::Corner;
+use crate::views::tile::{needs_resize, open_tile_window, tile_window_size};
 use crate::views::tile_links::TileLinks;
 use crate::views::window_place::{cascaded, hides, place_again};
 use crate::views::{TITLE_BAR_HEIGHT_AT_100, beside};
 
 /// Between tiles that stand next to each other. In logical pixels, as is the next one.
-const TILE_GAP: f64 = 8.;
+pub(super) const TILE_GAP: f64 = 8.;
 /// How far a tile moves by itself when it is let go.
 const SNAP_REACH: f64 = 10.;
 /// How often to look whether the user has let go of a tile.
@@ -190,91 +189,6 @@ pub(super) fn tile_handle(id: NoteId, cx: &mut App) -> Option<RawWindowHandle> {
     handle.ok()?.ok()
 }
 
-// ----- Gathering -----------------------------------------------------------
-
-/// Puts the tiles of the notes linked with `source` next to its own, the one of
-/// `window`, and opens those that are closed.
-pub(super) fn gather_linked_tiles(source: NoteId, window: &mut Window, cx: &mut App) {
-    let state = FloretAppGlobal::state(cx);
-    let linked: Vec<_> = {
-        let state = state.read(cx);
-        // Each window once, and not the one of `source`, which some may be in.
-        let mut seen = HashSet::from([state.front_of(source)]);
-        let linked = state.linked_with(source).iter();
-        linked
-            .map(|linked| state.front_of(linked.id))
-            .filter(|id| seen.insert(*id))
-            .filter_map(|id| Some((id, state.tile_frame(id)?.layer)))
-            // Those pinned to the desktop stay behind other windows.
-            .map(|(id, layer)| (id, layer != TileLayer::Desktop))
-            .collect()
-    };
-    for (id, _) in &linked {
-        if !state.read(cx).windows.tile_windows.contains_key(id) {
-            // Not `open_tile_window`: on macOS its tile takes the focus later than
-            // this one could take it back.
-            restore_tile_window(*id, cx);
-        }
-    }
-    window.activate_window();
-    window
-        .spawn(cx, async move |cx| {
-            let handles = cx.update(|window, cx| {
-                let source = window_ext::raw_handle(window).ok()?;
-                let tiles: Vec<_> = linked
-                    .into_iter()
-                    .filter_map(|(id, raise)| Some((tile_handle(id, cx)?, raise)))
-                    .collect();
-                Some((source, tiles))
-            });
-            let Ok(Some((source, tiles))) = handles else {
-                return;
-            };
-            // Twice, because a tile that comes from a screen with another scale
-            // changes its size on the way.
-            for _ in 0..2 {
-                // SAFETY: GPUI destroys windows only on this thread, inside
-                // updates, and nothing runs between taking the handles above and
-                // this call, so the windows are still alive.
-                if let Err(error) = unsafe { arrange_beside(source, &tiles) } {
-                    tracing::warn!(%error, "could not gather the linked tiles");
-                    return;
-                }
-            }
-        })
-        .detach();
-}
-
-/// Moves `tiles` next to `source`; with each comes whether to raise it.
-///
-/// Must run outside of updates; see [`placement`].
-///
-/// # Safety
-///
-/// As for [`placement::placement`], for all of the windows.
-unsafe fn arrange_beside(
-    source: RawWindowHandle,
-    tiles: &[(RawWindowHandle, bool)],
-) -> floret_platform::Result<()> {
-    // SAFETY: forwarded from this function's own contract.
-    let anchor = unsafe { placement::placement(source) }?;
-    let sizes = tiles
-        .iter()
-        .map(|(tile, _)| {
-            // SAFETY: as above.
-            let ScreenRect { width, height, .. } = unsafe { placement::placement(*tile) }?.window;
-            Ok((width, height))
-        })
-        .collect::<floret_platform::Result<Vec<_>>>()?;
-    let gap = TILE_GAP * anchor.logical_pixel;
-    let places = placement::beside(anchor.window, &sizes, anchor.screen, gap);
-    for ((tile, raise), place) in tiles.iter().zip(places) {
-        // SAFETY: as above.
-        unsafe { placement::move_window(*tile, place, *raise) }?;
-    }
-    Ok(())
-}
-
 // ----- Snapping ------------------------------------------------------------
 
 /// Lines up the tile of `id`, the one of `window`, with what is near when the user lets
@@ -339,7 +253,8 @@ fn snap(id: NoteId, cx: &mut AsyncWindowContext) {
     let Ok(Some((tile, others))) = handles else {
         return;
     };
-    // SAFETY: as in `gather_linked_tiles`.
+    // SAFETY: GPUI destroys windows only on this thread, inside updates, and nothing runs
+    // between taking the handles above and this call, so the windows are still alive.
     if let Err(error) = unsafe { line_up(tile, &others) } {
         tracing::warn!(%error, "could not line up the tile");
     }
@@ -374,9 +289,9 @@ unsafe fn line_up(
 
 // ----- Going back ----------------------------------------------------------
 
-/// The upper left corner of what the user sees of `window`, in the units of [`ScreenRect`].
-/// `None` where the system tells nobody.
-pub(super) fn corner_of(window: &Window) -> Option<(f64, f64)> {
+/// The upper left corner of what the user sees of `window`. `None` where the system tells
+/// nobody.
+pub(super) fn corner_of(window: &Window) -> Option<Corner> {
     if !WindowCapabilities::current().placement {
         return None;
     }
@@ -397,12 +312,12 @@ pub(super) fn corner_of(window: &Window) -> Option<(f64, f64)> {
 /// It stays where it is if it would be on no screen there: one that has been unplugged, for
 /// example.
 pub(super) async fn bring_to(
-    corner: Option<(f64, f64)>,
+    corner: Option<Corner>,
     size: Size<Pixels>,
     cx: &mut AsyncWindowContext,
 ) {
     // First of all, because a logical pixel can be of another size on the screen there.
-    move_to(corner, size, cx);
+    move_to(corner, size.width, cx);
     cx.update(|window, _| {
         if needs_resize(window.viewport_size(), size) {
             window.resize(size);
@@ -411,23 +326,37 @@ pub(super) async fn bring_to(
     .ok();
     // Systems do that a little later, and it is up to them which corner stays.
     cx.background_executor().timer(DRAG_CHECK_INTERVAL).await;
-    move_to(corner, size, cx);
+    move_to(corner, size.width, cx);
 }
 
-/// Moves the window of `cx` to `corner`, where it is about to have this `size`.
+/// Moves the window of `cx` to `corner`, where it is about to have this `width`.
 ///
 /// Must run outside of updates; see [`placement`].
-fn move_to(corner: Option<(f64, f64)>, size: Size<Pixels>, cx: &mut AsyncWindowContext) {
+fn move_to(corner: Option<Corner>, width: Pixels, cx: &mut AsyncWindowContext) {
     let Some(corner) = corner else {
         return;
     };
-    let Ok(Ok(tile)) = cx.update(|window, _| window_ext::raw_handle(window)) else {
+    let Ok(Ok(handle)) = cx.update(|window, _| window_ext::raw_handle(window)) else {
         return;
     };
-    // SAFETY: as in `gather_linked_tiles`.
-    if let Err(error) = unsafe { put_corner(tile, corner, size) } {
+    let tile = MovedWindow {
+        handle,
+        width,
+        raise: false,
+    };
+    // SAFETY: as in `snap`.
+    if let Err(error) = unsafe { put_corner(&tile, corner) } {
         tracing::warn!(%error, "could not bring the tile back to where it was");
     }
+}
+
+/// A window with tiles that goes to another place.
+pub(super) struct MovedWindow {
+    pub handle: RawWindowHandle,
+    /// That it has, or is about to get.
+    pub width: Pixels,
+    /// Whether it comes to the front of its layer.
+    pub raise: bool,
 }
 
 /// Moves `tile` to `corner`, unless its title could not be seen there.
@@ -437,24 +366,20 @@ fn move_to(corner: Option<(f64, f64)>, size: Size<Pixels>, cx: &mut AsyncWindowC
 /// # Safety
 ///
 /// As for [`placement::placement`].
-unsafe fn put_corner(
-    tile: RawWindowHandle,
-    corner: (f64, f64),
-    size: Size<Pixels>,
-) -> floret_platform::Result<()> {
-    // Twice, for the reason given in `gather_linked_tiles`.
+pub(super) unsafe fn put_corner(tile: &MovedWindow, corner: Corner) -> floret_platform::Result<()> {
+    // Twice: on a screen with another scale, a logical pixel is of another size.
     for _ in 0..2 {
         // SAFETY: forwarded from this function's own contract.
-        let Placement { logical_pixel, .. } = unsafe { placement::placement(tile) }?;
+        let Placement { logical_pixel, .. } = unsafe { placement::placement(tile.handle) }?;
         let title = ScreenRect {
             left: corner.0,
             top: corner.1,
-            width: f64::from(size.width) * logical_pixel,
+            width: f64::from(tile.width) * logical_pixel,
             height: f64::from(TITLE_BAR_HEIGHT_AT_100) * logical_pixel,
         };
         if placement::is_on_screen(title)? {
             // SAFETY: as above.
-            unsafe { placement::move_window(tile, corner, false) }?;
+            unsafe { placement::move_window(tile.handle, corner, tile.raise) }?;
         }
     }
     Ok(())
@@ -617,27 +542,5 @@ mod tests {
         // The screen is full.
         let large = Bounds::new(screen.origin, screen.size);
         assert_eq!(find(wanted, &[large]), None);
-    }
-
-    #[gpui_kit::test]
-    fn gathering_opens_the_tiles_of_all_linked_notes(cx: &mut TestAppContext) {
-        let app = TestApp::start(&["first", "second", "third", "fourth"], cx);
-        let [first, second, third, fourth] = app.notes[..] else {
-            panic!("four notes");
-        };
-        app.state.update(cx, |state, cx| {
-            state.toggle_note_link(first, second, cx);
-            state.toggle_note_link(third, first, cx);
-        });
-        let tile = app.open_tile(first, cx);
-        cx.update_window(tile, |_, window, cx| gather_linked_tiles(first, window, cx))
-            .expect("the tile is open");
-        cx.run_until_parked();
-        let is_open = app.state.read_with(cx, |state, _| {
-            [first, second, third, fourth].map(|id| state.windows.tile_windows.contains_key(&id))
-        });
-        assert_eq!(is_open, [true, true, true, false]);
-        let in_front = cx.update(|cx| cx.active_window());
-        assert_eq!(in_front, Some(tile), "keeps the focus");
     }
 }

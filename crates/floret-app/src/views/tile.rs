@@ -23,20 +23,22 @@
 //! Lifecycle: geometry is saved once the window has come to rest after a move or a
 //! resize, which the user can take back then ([`history`]), and again when the window
 //! closes or the app quits. A tile left squeezed below the unshaded minimum is rolled up
-//! or grown back once the resize has settled.
+//! or grown back once the resize has settled. [`gathering`] brings those of linked notes
+//! together.
 //! Closing a window un-marks its tiles (`Note::tile_open`), and opening one of them
 //! brings the others back that closed with it. Quitting and hiding the notes keep them
 //! marked, so they reopen at launch or when the notes are shown
 //! ([`restore_tile_window`]).
 
 mod docking;
+mod gathering;
 mod group;
 mod header;
 mod history;
 mod menu;
 mod tab_drag;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -59,8 +61,9 @@ use gpui_kit::{
 
 use self::docking::{CHECK_INTERVAL, TileDocking, dock_after_drag};
 use self::group::Card;
-pub(crate) use self::group::{stack_linked_tiles, stackable_tiles};
+pub(crate) use self::group::{linked_elsewhere, stackable_tiles};
 use self::header::tile_min_width;
+pub(crate) use self::menu::{fitted_menu, has_room_for_keys};
 use self::tab_drag::TileDrag;
 use crate::actions::{
     CloseWindow, CopyMarkdown, DecreaseTileOpacity, DeleteActiveNote, EditInPlace,
@@ -75,7 +78,7 @@ use crate::theme::{NotePalette, note_palette_for, note_text_size, scaled_px};
 use crate::tile_history::{TilePlace, TileUnit};
 use crate::views::command_palette::{CommandPaletteEvent, PaletteContent, PaletteOverlay};
 use crate::views::editor::NoteEditorPane;
-use crate::views::note_links::{LinkPlace, toggle_link};
+use crate::views::note_links::{LinkPlace, toggle_tile_link};
 use crate::views::tile_links::{LinkStrip, TileLinks, hover_listeners, link_frame};
 use crate::views::tile_placement::{opening_place, snap_after_drag};
 use crate::views::widgets::{empty_state, show_window_toast};
@@ -344,6 +347,21 @@ pub fn hide_tile_windows(cx: &mut App) {
 fn tile_view(root: AnyView, cx: &App) -> Option<Entity<TileView>> {
     let root = root.downcast::<Root>().ok()?;
     root.read(cx).view().clone().downcast().ok()
+}
+
+/// Calls `act` with the window that shows the tile of `id`, if there is one.
+fn with_tile<R>(
+    id: NoteId,
+    cx: &mut App,
+    act: impl FnOnce(&mut TileView, &mut Window, &mut Context<TileView>) -> R,
+) -> Option<R> {
+    let state = FloretAppGlobal::state(cx).read(cx);
+    let window = *state.windows.tile_windows.get(&id)?;
+    let result = window.update(cx, |root, window, cx| {
+        let tile = tile_view(root, cx)?;
+        Some(tile.update(cx, |tile, cx| act(tile, window, cx)))
+    });
+    result.ok()?
 }
 
 fn is_translucent(opacity: f32) -> bool {
@@ -1059,10 +1077,7 @@ impl TileView {
             return;
         };
         match content {
-            Some(PaletteContent::LinksOf(source)) => {
-                let has_strip = self.app.read(cx).config().tile_links;
-                toggle_link(source, chosen, !has_strip, cx);
-            }
+            Some(PaletteContent::LinksOf(source)) => toggle_tile_link(source, chosen, cx),
             Some(PaletteContent::JoinTile(host)) => self.join(host, chosen, window, cx),
             Some(PaletteContent::NotesAndCommands | PaletteContent::BoardNotes) | None => {}
         }
@@ -1083,6 +1098,11 @@ impl TileView {
             .update(cx, |state, cx| state.set_tile_layer(note_id, layer, cx));
     }
 
+    /// Tells why nothing happens.
+    fn hint(&self, text: AppText, cx: &mut Context<Self>) {
+        self.app.update(cx, |state, cx| state.hint(text, cx));
+    }
+
     /// Applies `toggle` to the note's layer if this desktop supports
     /// `supported`, and explains why nothing happens otherwise.
     fn toggle_layer(
@@ -1092,9 +1112,7 @@ impl TileView {
         cx: &mut Context<Self>,
     ) {
         if !supported {
-            let message = tr_app(cx, AppText::TileLayersUnavailable);
-            self.app
-                .update(cx, |state, cx| state.toast(message, false, cx));
+            self.hint(AppText::TileLayersUnavailable, cx);
             return;
         }
         let Some(frame) = self.app.read(cx).tile_frame(self.note_id) else {
@@ -1434,6 +1452,8 @@ impl Render for TileView {
             .on_action(cx.listener(Self::on_less_opaque))
             .on_action(cx.listener(Self::on_toggle_markdown))
             .on_action(cx.listener(Self::on_link_to_note))
+            .on_action(cx.listener(Self::on_gather))
+            .on_action(cx.listener(Self::on_stack_linked))
             .on_action(cx.listener(Self::on_join))
             .on_action(cx.listener(Self::on_detach))
             .on_action(cx.listener(Self::on_toggle_layout))

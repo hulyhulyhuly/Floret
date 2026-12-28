@@ -26,7 +26,7 @@ impl AppState {
                 return false;
             }
         };
-        self.arrange_windows(&places, &[], cx);
+        self.arrange_windows(&places, &[], None, cx);
         self.set_active_note(next, cx);
         self.notes_changed(cx);
         if deleted.is_empty() {
@@ -100,7 +100,7 @@ impl AppState {
         let places = self.window_places();
         let result = self.library.delete_note_if_blank(id);
         if matches!(result, Ok(true)) {
-            self.arrange_windows(&places, &[], cx);
+            self.arrange_windows(&places, &[], None, cx);
             self.set_active_note(next, cx);
         }
         self.apply(result, cx);

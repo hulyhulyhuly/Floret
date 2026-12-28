@@ -1,5 +1,5 @@
-//! What the user has done to the windows of tiles, and the way back from that: they were
-//! moved, resized or rolled up, and notes have come into one or left it.
+//! What the user has done to tiles, and the way back from that: their windows were moved,
+//! resized, rolled up or gathered, notes have come into one or left it, and notes were linked.
 //!
 //! Every window has a way of its own. It is that of the notes in it, so it goes along with a
 //! note from a window that it shares to one that it has to itself. Nothing of it is stored.
@@ -9,7 +9,7 @@
 use floret_core::groups::{GroupId, TileWindows};
 use floret_core::model::NoteId;
 
-use crate::open_board::HistoryStep;
+use crate::open_board::{HistoryStep, LinkStep};
 
 /// How many changes can be taken back, those to all windows together.
 const MAX_STEPS: usize = 200;
@@ -24,13 +24,15 @@ pub enum TileUnit {
     Group(GroupId),
 }
 
+/// Where the upper left corner of a window is, to the right and down in the units of
+/// [`ScreenRect`](floret_platform::placement::ScreenRect).
+pub type Corner = (f64, f64);
+
 /// How the window of a tile stands on the desktop.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TilePlace {
-    /// Where its upper left corner is, in the units of
-    /// [`ScreenRect`](floret_platform::placement::ScreenRect). `None` if the system tells
-    /// nobody.
-    pub corner: Option<(f64, f64)>,
+    /// `None` if the system tells nobody.
+    pub corner: Option<Corner>,
     /// In logical pixels, as is the next one.
     pub width: f32,
     /// While it is not rolled up.
@@ -42,16 +44,62 @@ pub struct TilePlace {
 impl TilePlace {
     /// Whether the user would see no difference.
     pub fn looks_like(&self, other: &Self) -> bool {
-        let is_near = |one: f64, other: f64| (one - other).abs() <= TOLERANCE;
-        let is_there = match (self.corner, other.corner) {
-            (Some(one), Some(other)) => is_near(one.0, other.0) && is_near(one.1, other.1),
-            _ => true,
-        };
-        is_there
+        is_same_corner(self.corner, other.corner)
             && is_near(self.width.into(), other.width.into())
             && is_near(self.height.into(), other.height.into())
             && self.shaded == other.shaded
     }
+}
+
+fn is_near(one: f64, other: f64) -> bool {
+    (one - other).abs() <= TOLERANCE
+}
+
+/// As far as anybody can tell.
+fn is_same_corner(one: Option<Corner>, other: Option<Corner>) -> bool {
+    match (one, other) {
+        (Some(one), Some(other)) => is_near(one.0, other.0) && is_near(one.1, other.1),
+        _ => true,
+    }
+}
+
+/// A window that goes next to another one, or back to where it was before that.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GatheredTile {
+    /// A note in it.
+    pub note: NoteId,
+    /// What it shows while it is open.
+    pub unit: TileUnit,
+    pub from: TileStand,
+    pub to: TileStand,
+}
+
+impl GatheredTile {
+    /// Whether the user sees a difference.
+    pub fn is_moved(&self) -> bool {
+        match (self.from, self.to) {
+            (TileStand::At(from), TileStand::At(to)) => !is_same_corner(from, to),
+            _ => true,
+        }
+    }
+
+    fn reversed(self) -> Self {
+        Self {
+            from: self.to,
+            to: self.from,
+            ..self
+        }
+    }
+}
+
+/// Where a window is before or after it is gathered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TileStand {
+    /// Nowhere: it is closed. This is where it opens, as it is stored
+    /// ([`NoteGeometry`](floret_core::model::NoteGeometry)).
+    Closed { x: f32, y: f32 },
+    /// `None` as in [`TilePlace`].
+    At(Option<Corner>),
 }
 
 /// A step on the way of a window.
@@ -71,6 +119,14 @@ pub enum TileStep {
         anchor: NoteId,
         from: TileWindows,
         to: TileWindows,
+    },
+    /// Two notes are linked, or no longer.
+    Links(LinkStep),
+    /// Other windows go next to it, or away again.
+    Gathering {
+        /// A note in the one that stays where it is.
+        source: NoteId,
+        tiles: Vec<GatheredTile>,
     },
 }
 
@@ -94,6 +150,11 @@ impl TileStep {
                 from: to,
                 to: from,
             },
+            Self::Links(links) => Self::Links(links.reversed()),
+            Self::Gathering { source, tiles } => Self::Gathering {
+                source,
+                tiles: tiles.into_iter().map(GatheredTile::reversed).collect(),
+            },
         }
     }
 
@@ -101,6 +162,11 @@ impl TileStep {
         match self {
             Self::Place { notes, .. } => notes.clone(),
             Self::Windows { from, .. } => from.notes().collect(),
+            Self::Links(links) => links.before.notes.to_vec(),
+            Self::Gathering { source, tiles } => {
+                let gathered = tiles.iter().map(|tile| tile.note);
+                gathered.chain([*source]).collect()
+            }
         }
     }
 
@@ -108,7 +174,9 @@ impl TileStep {
     fn is_about(&self, unit: TileUnit, notes: &[NoteId]) -> bool {
         match self {
             Self::Place { unit: own, .. } => *own == unit,
-            Self::Windows { .. } => self.shares_notes_with(notes),
+            Self::Windows { .. } | Self::Links(_) | Self::Gathering { .. } => {
+                self.shares_notes_with(notes)
+            }
         }
     }
 
@@ -217,6 +285,44 @@ mod tests {
         assert_eq!(go(&mut history, Redo, a), Some(20.));
         assert_eq!(go(&mut history, Redo, a), None);
         assert_eq!(go(&mut history, Undo, a), Some(10.));
+    }
+
+    #[test]
+    fn what_was_gathered_goes_back_from_each_of_the_windows() {
+        let [source, open, closed, other] = [(); 4].map(|()| NoteId::new());
+        let tile = |note, from| GatheredTile {
+            note,
+            unit: TileUnit::Note(note),
+            from,
+            to: TileStand::At(Some((400., 0.))),
+        };
+        let was_open = tile(open, TileStand::At(Some((900., 0.))));
+        let was_closed = tile(closed, TileStand::Closed { x: 120., y: 120. });
+        let gathered = TileStep::Gathering {
+            source,
+            tiles: vec![was_open, was_closed],
+        };
+        for note in [source, open, closed] {
+            let mut history = TileHistory::default();
+            history.remember(gathered.clone());
+            let unit = TileUnit::Note(note);
+            assert_eq!(
+                history.take(Undo, TileUnit::Note(other), &[other]),
+                None,
+                "has nothing to do with it"
+            );
+            let back = history.take(Undo, unit, &[note]).expect("a step");
+            let TileStep::Gathering { tiles, .. } = &back else {
+                panic!("the same step");
+            };
+            assert_eq!(tiles[0].to, was_open.from);
+            assert_eq!(tiles[1].to, was_closed.from);
+            assert_eq!(back.reversed(), gathered);
+        }
+
+        assert!(was_open.is_moved() && was_closed.is_moved());
+        assert!(!tile(open, was_open.to).is_moved());
+        assert!(!tile(open, TileStand::At(None)).is_moved(), "nobody knows");
     }
 
     #[test]

@@ -25,7 +25,7 @@ use jiff::Timestamp;
 
 use crate::open_board::{HistoryStep, LinkStep, OpenBoard, Step, StoredLinks};
 use crate::pending::PendingChanges;
-use crate::tile_history::{TileHistory, TilePlace, TileStep, TileUnit};
+use crate::tile_history::{GatheredTile, TileHistory, TilePlace, TileStand, TileStep, TileUnit};
 
 /// Sidebar category selection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -378,18 +378,22 @@ impl NoteLibrary {
     ) -> Result<bool> {
         let before = self.stored_links([source, target]);
         let result = self.modify(source, change);
-        let after = self.stored_links([source, target]);
-        if let (Some(open), Some(before), Some(after)) = (&mut self.open_board, before, after)
-            && before != after
-        {
-            open.accept_links(LinkStep { before, after });
+        let step = before.and_then(|before| self.links_since(before));
+        if let (Some(open), Some(step)) = (&mut self.open_board, step) {
+            open.accept_links(step);
         }
         result
     }
 
+    /// What has become of links that were like `before`, if anything.
+    fn links_since(&self, before: StoredLinks) -> Option<LinkStep> {
+        let after = self.stored_links(before.notes)?;
+        (before != after).then_some(LinkStep { before, after })
+    }
+
     /// The links between two notes, as they are stored with these. `None` if one of the notes
     /// does not exist.
-    fn stored_links(&self, notes: [NoteId; 2]) -> Option<StoredLinks> {
+    pub fn stored_links(&self, notes: [NoteId; 2]) -> Option<StoredLinks> {
         let [first, second] = notes;
         let link = |from, to| Some(self.note(from)?.link_with(to).cloned());
         Some(StoredLinks {
@@ -398,8 +402,8 @@ impl NoteLibrary {
         })
     }
 
-    /// Does what a step of the open board says to the links between two notes. `Ok(false)`
-    /// if somebody else has changed them in the meantime, who knows better.
+    /// Does what a step says to the links between two notes. `Ok(false)` if somebody else has
+    /// changed them in the meantime, who knows better.
     fn relink(&mut self, LinkStep { before, after }: &LinkStep) -> Result<bool> {
         if self.stored_links(before.notes).as_ref() != Some(before) {
             return Ok(false);
@@ -623,6 +627,22 @@ impl NoteLibrary {
         });
     }
 
+    /// The same for `tiles` that were put next to the one of `source`.
+    pub fn remember_gathering(&mut self, source: NoteId, mut tiles: Vec<GatheredTile>) {
+        tiles.retain(GatheredTile::is_moved);
+        if !tiles.is_empty() {
+            self.tile_history
+                .remember(TileStep::Gathering { source, tiles });
+        }
+    }
+
+    /// The same for the links between two notes, which were like `before`.
+    pub fn remember_tile_links(&mut self, before: StoredLinks) {
+        if let Some(step) = self.links_since(before) {
+            self.tile_history.remember(TileStep::Links(step));
+        }
+    }
+
     fn tile_unit(&self, id: NoteId) -> TileUnit {
         let group = self.groups.of(id);
         group.map_or(TileUnit::Note(id), |group| TileUnit::Group(group.id))
@@ -631,20 +651,21 @@ impl NoteLibrary {
     /// Takes back what the user has done last to the window of the tile of `id`, or does it
     /// again. Returns what that was, unless there is nothing.
     ///
-    /// Windows are not known here. If one has to go to another place, that is up to the caller.
+    /// Windows are not known here. If one has to go to another place, or to open or close for
+    /// that, it is up to the caller.
     pub fn step_tiles(&mut self, id: NoteId, step: HistoryStep) -> Result<Option<TileStep>> {
         self.ensure_writable()?;
         let unit = self.tile_unit(id);
         let notes = self.tile_members(id).to_vec();
         while let Some(next) = self.tile_history.take(step, unit, &notes) {
             match self.take_tile_step(&next) {
-                Ok(true) => {
-                    let back = next.clone().reversed();
+                Ok(Some(taken)) => {
+                    let back = taken.clone().reversed();
                     self.tile_history.put(step.reversed(), back);
-                    return Ok(Some(next));
+                    return Ok(Some(taken));
                 }
                 // Somebody has closed one of the tiles since then, for example.
-                Ok(false) => {}
+                Ok(None) => {}
                 Err(error) => {
                     self.tile_history.put(step, next);
                     return Err(error);
@@ -654,17 +675,48 @@ impl NoteLibrary {
         Ok(None)
     }
 
-    /// Returns whether `step` is still possible.
-    fn take_tile_step(&mut self, step: &TileStep) -> Result<bool> {
-        let TileStep::Windows { anchor, from, to } = step else {
-            return Ok(true);
+    /// Returns what was still possible of `step`, or `None` if that is nothing.
+    fn take_tile_step(&mut self, step: &TileStep) -> Result<Option<TileStep>> {
+        let is_possible = match step {
+            TileStep::Place { .. } => true,
+            TileStep::Windows { anchor, from, to } => {
+                let change = self.store.restore_tile_windows(from, to, *anchor)?;
+                let is_possible = change.is_some();
+                if let Some(change) = change {
+                    self.adopt(change);
+                }
+                is_possible
+            }
+            TileStep::Links(links) => {
+                let is_possible = self.relink(links)?;
+                if let Some(open) = self.open_board.as_mut().filter(|_| is_possible) {
+                    open.accept_links(links.clone());
+                }
+                is_possible
+            }
+            TileStep::Gathering { source, tiles } => {
+                // Each of them counts for itself.
+                let tiles = tiles.iter().copied();
+                let left: Vec<_> = tiles.filter(|tile| self.is_as_gathered(tile)).collect();
+                return Ok((!left.is_empty()).then_some(TileStep::Gathering {
+                    source: *source,
+                    tiles: left,
+                }));
+            }
         };
-        let change = self.store.restore_tile_windows(from, to, *anchor)?;
-        let is_possible = change.is_some();
-        if let Some(change) = change {
-            self.adopt(change);
+        Ok(is_possible.then(|| step.clone()))
+    }
+
+    /// Whether nobody has opened or closed the window of `tile` since then, nor put it
+    /// together with another one.
+    fn is_as_gathered(&self, tile: &GatheredTile) -> bool {
+        let Some(note) = self.note(tile.note) else {
+            return false;
+        };
+        match tile.from {
+            TileStand::Closed { .. } => !note.tile_open,
+            TileStand::At(_) => note.tile_open && self.tile_unit(note.id) == tile.unit,
         }
-        Ok(is_possible)
     }
 
     fn adopt(&mut self, change: TileChange) -> bool {
@@ -1972,6 +2024,102 @@ mod tests {
         let step = library.step_tiles(a, HistoryStep::Undo).expect("undo");
         assert_matches!(step, Some(TileStep::Windows { .. }));
         assert_eq!(library.tile_members(b), [a, b]);
+    }
+
+    #[test]
+    fn links_made_in_a_tile_can_be_taken_back_there() {
+        use HistoryStep::{Redo, Undo};
+
+        let (_dir, mut library) = library();
+        let [a, b, c] = ["a", "b", "c"].map(|body| {
+            let note = library.create_note(body, "", NoteColor::Yellow);
+            note.expect("create").id
+        });
+        let is_linked = |library: &NoteLibrary| {
+            let on_disk = reloaded(library);
+            assert_eq!(library.notes(), on_disk.notes());
+            library.note(a).expect("the note").is_linked_to(b)
+        };
+        let before = library.stored_links([a, b]).expect("the notes");
+        library.link_notes(a, b).expect("link");
+        library.remember_tile_links(before);
+        for (note, step, expected) in [(b, Undo, false), (a, Redo, true)] {
+            let taken = library.step_tiles(note, step).expect("a step");
+            assert_matches!(taken, Some(TileStep::Links(_)));
+            assert_eq!(is_linked(&library), expected);
+        }
+
+        // It has a label now, and nobody has said that they want to lose that.
+        library.label_link(a, b, "next").expect("label");
+        assert_eq!(library.step_tiles(a, Undo).expect("nothing"), None);
+        assert!(is_linked(&library));
+        // One that was made somewhere else is no step.
+        library.link_notes(a, c).expect("link");
+        assert_eq!(library.step_tiles(a, Undo).expect("nothing"), None);
+        assert!(library.note(a).expect("the note").is_linked_to(c));
+    }
+
+    #[test]
+    fn a_link_that_goes_with_a_step_of_a_tile_comes_back_on_the_board() {
+        let (_dir, mut library, [a, b, _]) = library_with_a_group();
+        library.open_board(None, "Board").expect("open");
+        let cards = |board: &mut Board| board.add_cards([card(a, 0.), card(b, 300.)]);
+        library.change_board(cards).expect("change");
+        let before = library.stored_links([a, b]).expect("the notes");
+        library.link_notes(a, b).expect("link");
+        library.remember_tile_links(before);
+        let is_linked = |library: &NoteLibrary| library.links_between(&[a, b]).len() == 1;
+
+        library.step_tiles(a, HistoryStep::Undo).expect("undo");
+        assert!(!is_linked(&library));
+        assert!(library.step_board(HistoryStep::Undo).expect("undo"));
+        assert!(is_linked(&library));
+    }
+
+    #[test]
+    fn only_tiles_that_are_still_there_go_back_to_where_they_were() {
+        let (_dir, mut library, [a, b, c]) = library_with_a_group();
+        library.detach_tile(b, None).expect("detach");
+        library.detach_tile(c, None).expect("detach");
+        let gathered = |note, from| GatheredTile {
+            note,
+            unit: TileUnit::Note(note),
+            from,
+            to: TileStand::At(Some((400., 0.))),
+        };
+        let before = TileStand::At(Some((0., 0.)));
+        let tiles = [gathered(b, before), gathered(c, before)];
+        let step = |library: &mut NoteLibrary, step: HistoryStep| match library
+            .step_tiles(a, step)
+            .expect("a step")
+        {
+            Some(TileStep::Gathering { tiles, .. }) => {
+                tiles.iter().map(|tile| (tile.note, tile.to)).collect()
+            }
+            _ => Vec::new(),
+        };
+        library.remember_gathering(a, tiles.to_vec());
+        assert_eq!(
+            step(&mut library, HistoryStep::Undo),
+            [(b, before), (c, before)]
+        );
+        // One of them is closed when the others go there again.
+        library.close_tiles(&[c]).expect("close");
+        assert_eq!(step(&mut library, HistoryStep::Redo), [(b, tiles[0].to)]);
+
+        // One that is closed before is not closed again, nor is one opened that is open.
+        let shut = TileStand::Closed { x: 5., y: 6. };
+        library.remember_gathering(a, vec![gathered(b, shut), gathered(c, shut)]);
+        assert_eq!(step(&mut library, HistoryStep::Undo), [(b, shut)]);
+        assert_eq!(step(&mut library, HistoryStep::Redo), []);
+
+        // Into the window that it was put next to.
+        library.remember_gathering(a, tiles.to_vec());
+        library
+            .join_tiles(a, &[b], None, Side::After)
+            .expect("join");
+        let taken = library.step_tiles(c, HistoryStep::Undo).expect("undo");
+        assert_eq!(taken, None, "closed, and the other one is in the window");
     }
 
     #[test]

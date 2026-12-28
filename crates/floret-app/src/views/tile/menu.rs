@@ -14,16 +14,17 @@ use gpui_kit::component::{Icon, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, Anchor, AnyElement, App, Context, DismissEvent, Div, InteractiveElement as _,
-    IntoElement, ParentElement as _, Stateful, Styled as _, WeakEntity, Window, div, px, size,
+    IntoElement, ParentElement as _, Pixels, Size, Stateful, Styled as _, WeakEntity, Window, div,
+    px, size,
 };
 
-use super::group::layout_change;
+use super::TileView;
+use super::group::{layout_change, stackable_tiles};
 use super::header::tool;
-use super::{TileView, stack_linked_tiles, stackable_tiles};
 use crate::actions::{
     CloseAllTiles, CloseWindow, CopyMarkdown, DeleteActiveNote, DetachTile, JoinTile, LinkToNote,
-    OpenInMainWindow, ShortcutId, ToggleAlwaysAtBottom, ToggleAlwaysOnTop, ToggleEditInPlace,
-    ToggleTileLayout, ToggleTileShade,
+    OpenInMainWindow, ShortcutId, StackLinkedTiles, ToggleAlwaysAtBottom, ToggleAlwaysOnTop,
+    ToggleEditInPlace, ToggleTileLayout, ToggleTileShade,
 };
 use crate::assets::Lucide;
 use crate::state::{FloretAppGlobal, TileLayer};
@@ -34,8 +35,25 @@ use crate::views::note_actions;
 
 /// Of the colors to choose from, at 100 % UI scale.
 const DOT_DIAMETER: f32 = 14.;
-/// Least width of a window, at 100 % UI scale, that has room for the keys, too.
+/// Least width of a menu, at 100 % UI scale, that has room for the keys, too.
 const MIN_WIDTH_WITH_KEYS: f32 = 280.;
+
+/// The most room that a menu has in `window`, which it cannot leave.
+fn room_for_menu(window: &Window) -> Size<Pixels> {
+    // Menus keep 8 px off the window's edges and have a border.
+    window.viewport_size() - size(px(18.), px(18.))
+}
+
+/// Lets `menu` scroll if the window is too small for it.
+pub(crate) fn fitted_menu(menu: PopupMenu, window: &Window) -> PopupMenu {
+    let room = room_for_menu(window);
+    menu.scrollable(true).max_w(room.width).max_h(room.height)
+}
+
+/// Whether a menu in `window` can show the keys of its entries.
+pub(crate) fn has_room_for_keys(window: &Window, cx: &App) -> bool {
+    room_for_menu(window).width >= scaled_px(MIN_WIDTH_WITH_KEYS, current_ui_scale(cx))
+}
 
 type Act = fn(&mut TileView, NoteId, &mut Window, &mut Context<TileView>);
 
@@ -194,11 +212,12 @@ impl TileMenu {
             TileView::choose_guest,
         ))
         .when(can_stack, |menu| {
-            menu.item(
-                PopupMenuItem::new(tr_app(cx, AppText::StackLinkedTiles))
-                    .icon(Icon::new(Lucide::Rows2))
-                    .on_click(move |_, _, cx| stack_linked_tiles(id, cx)),
-            )
+            menu.item(self.item(
+                tr_app(cx, AppText::StackLinkedTiles),
+                Lucide::Rows2,
+                StackLinkedTiles,
+                TileView::stack_linked,
+            ))
         })
         .when_some(layout, |menu, layout| {
             let (icon, text) = layout_change(layout);
@@ -253,14 +272,12 @@ impl TileMenu {
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        // Menus keep 8 px off the window's edges and have a border.
-        let room = window.viewport_size() - size(px(18.), px(18.));
         let this = Self {
             tile,
             id,
-            shows_keys: room.width >= scaled_px(MIN_WIDTH_WITH_KEYS, current_ui_scale(cx)),
+            shows_keys: has_room_for_keys(window, cx),
         };
-        let menu = menu.scrollable(true).max_w(room.width).max_h(room.height);
+        let menu = fitted_menu(menu, window);
         let menu = this.note_items(menu, window, cx).separator();
         let menu = menu.item(this.color_item(cx)).separator();
         let menu = this.window_items(menu, cx).separator();

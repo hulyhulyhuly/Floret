@@ -1,20 +1,23 @@
-//! Taking back what the user has done to the window of a tile, and doing it again: they move
-//! it, resize it or roll it up, and put notes into it or take them out. What it was is
-//! remembered by [`crate::tile_history`].
+//! Taking back what the user has done to a tile, and doing it again: they move its window,
+//! resize it or roll it up, put notes into it or take them out, and link it with others or
+//! gather those. What it was is remembered by [`crate::tile_history`].
 //!
 //! The system only tells that a window is somewhere else now. So a step goes from one place
 //! where it has come to rest to the next one, however often the user stops on the way. What
 //! Floret does by itself, such as to grow with a larger text, begins anew instead.
 
-use floret_core::model::NoteGeometry;
+use floret_core::model::{NoteGeometry, NoteId};
 use floret_platform::placement;
 use gpui_kit::{App, Context, Window};
 
+use super::gathering::follow_step;
 use super::{TileView, needs_resize, persistable_geometry, tile_window_size};
-use crate::actions::{RedoTileMove, UndoTileMove};
+use crate::actions::{RedoTileChange, UndoTileChange};
 use crate::open_board::HistoryStep;
-use crate::tile_history::TilePlace;
+use crate::tile_history::{Corner, TilePlace, TileStep};
+use crate::views::note_links::tell_link_step;
 use crate::views::tile_placement::{bring_to, corner_of};
+use crate::views::update_view_in;
 
 /// Whether the user may have hold of a window right now. In tests, that would be whoever runs
 /// them.
@@ -72,9 +75,42 @@ impl TileView {
         }
     }
 
+    /// Something is about to be done to several windows. Whatever the user has done to one of
+    /// them comes before that, even if it has not come to rest yet.
+    pub(super) fn save_all_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_bounds(window, cx);
+        let own = window.window_handle();
+        for other in self.app.read(cx).windows.tile_handles() {
+            if other != own {
+                update_view_in::<Self>(other, cx, Self::save_bounds);
+            }
+        }
+    }
+
+    /// Floret is about to move the window, for something that is about several of them.
+    /// Returns where it is.
+    pub(super) fn begin_move(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Corner> {
+        self.save_bounds(window, cx);
+        self.rest.take()?.corner
+    }
+
+    /// Floret has moved it. Returns where it is now.
+    pub(super) fn end_move(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Corner> {
+        self.save_bounds(window, cx);
+        self.rest?.corner
+    }
+
     pub(super) fn on_undo(
         &mut self,
-        _: &UndoTileMove,
+        _: &UndoTileChange,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -83,7 +119,7 @@ impl TileView {
 
     pub(super) fn on_redo(
         &mut self,
-        _: &RedoTileMove,
+        _: &RedoTileChange,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -94,17 +130,30 @@ impl TileView {
         if is_held() {
             return;
         }
-        self.save_bounds(window, cx);
+        self.save_all_bounds(window, cx);
         let note_id = self.note_id;
-        let place = self
+        let taken = self
             .app
             .update(cx, |state, cx| state.step_tiles(note_id, step, cx));
-        if let Some(place) = place {
-            self.go_to(place, window, cx);
-            return;
+        match taken {
+            Some(TileStep::Place { to, .. }) => self.go_to(to, window, cx),
+            // The note may be in another window now. The user goes with it.
+            Some(TileStep::Windows { .. }) => self.turn_to(note_id, window, cx),
+            Some(TileStep::Links(links)) => tell_link_step(&links, cx),
+            Some(TileStep::Gathering { source, tiles }) => {
+                // This window may have been opened for that, and closes now.
+                let windows = &self.app.read(cx).windows;
+                let is_open = windows.tile_windows.contains_key(&note_id);
+                self.turn_to(if is_open { note_id } else { source }, window, cx);
+                follow_step(&tiles, cx);
+            }
+            None => {}
         }
-        // The note may be in another window now. The user goes with it.
-        let shown = self.app.read(cx).windows.tile_windows.get(&note_id);
+    }
+
+    /// Brings the user to the window with the tile of `id`, if that is not this one.
+    fn turn_to(&self, id: NoteId, window: &Window, cx: &mut Context<Self>) {
+        let shown = self.app.read(cx).windows.tile_windows.get(&id);
         if let Some(other) = shown.copied()
             && other != window.window_handle()
         {
@@ -310,7 +359,7 @@ mod tests {
 
         assert_eq!(size_after(UNDO, tiles[0], cx), together);
         assert_eq!(px(frame(&app, 0, cx).geometry.height), together.height);
-        act(tiles[0], UndoTileMove, cx);
+        act(tiles[0], UndoTileChange, cx);
         assert_eq!(windows(&app, cx), [[0], [1]]);
         assert_eq!(app.on_disk(app.notes[1]).geometry, guest);
         assert_eq!(grant_resize(tiles[0], cx), size(px(300.), px(400.)));
@@ -318,12 +367,12 @@ mod tests {
         let own = app.open_tile(app.notes[1], cx);
         assert_eq!(cx.update(|cx| cx.active_window()), Some(own));
 
-        act(own, RedoTileMove, cx);
+        act(own, RedoTileChange, cx);
         assert_eq!(windows(&app, cx), [[0, 1]]);
         assert_eq!(cx.update(|cx| cx.active_window()), Some(tiles[0]));
         assert_eq!(front(&app, tiles[0], cx), 1);
         assert_eq!(grant_resize(tiles[0], cx), together);
-        act(tiles[0], RedoTileMove, cx);
+        act(tiles[0], RedoTileChange, cx);
         let group = app
             .state
             .read_with(cx, |state, _| state.tile_group(app.notes[0]).cloned());
@@ -345,9 +394,9 @@ mod tests {
         rest(&app, cx);
 
         // It has been resized since then.
-        act(own, UndoTileMove, cx);
+        act(own, UndoTileChange, cx);
         assert_eq!(windows(&app, cx), [vec![0, 2], vec![1]]);
-        act(own, UndoTileMove, cx);
+        act(own, UndoTileChange, cx);
         assert_eq!(windows(&app, cx), [[0, 1, 2]]);
         assert!(own.update(cx, |_, _, _| ()).is_err(), "closed");
         assert_eq!(front(&app, window, cx), 1);

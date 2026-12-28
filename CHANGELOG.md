@@ -43,14 +43,16 @@ The section of a version is also the text of its release on GitHub.
   middle, below each other at the top or the bottom.
 - Links between tiles: drag the link icon at the bottom of a tile onto another one.
   Linked tiles light up together and open each other. A click on the icon links
-  tiles without dragging, and gathers the linked ones side by side (Windows and
-  macOS). A tile that is rolled up shows how many links it has.
+  tiles without dragging. `Ctrl/Cmd+Shift+L` gathers the linked ones side by side
+  (Windows and macOS), and `Ctrl/Cmd+Shift+K` stacks them in one window. A tile that is
+  rolled up shows how many links it has.
 - Snapping tiles: a tile that you let go near another one, or near the edge of the
   screen, lines up with it (Windows and macOS).
 - Undo for tiles: `Ctrl/Cmd+Z` takes back that you have moved, resized or rolled up a
-  tile, put it into a window with others, or taken it out again. `Ctrl/Cmd+Y` does it
-  again. While you edit the note, the keys are about its text. (On Linux, a tile gets its
-  size back, but stays where it is.)
+  tile, put it into a window with others, or taken it out again, and that you have
+  linked, gathered or stacked tiles. `Ctrl/Cmd+Y` does it again. While you edit the note,
+  the keys are about its text. (On Linux, a tile gets its size back, but stays where it
+  is.)
 - Boards: lay notes out in the main window, with `Ctrl/Cmd+4` or the button beside the
   three views. Drag notes there from the list. Each has a card, the links between them
   are lines, and a line that you drag from the dot of a card to another one links the

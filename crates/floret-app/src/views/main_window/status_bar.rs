@@ -16,7 +16,7 @@ use gpui_kit::{
 use super::MainWindow;
 use crate::actions::SaveNote;
 use crate::assets::Lucide;
-use crate::state::Toast;
+use crate::state::{Toast, ToastKind};
 use crate::text::{AppText, tr, tr_app, tr_fmt};
 use crate::theme::ui_rems;
 use crate::views::editor::SaveStatus;
@@ -104,10 +104,10 @@ impl MainWindow {
             })
             .child(div().flex_1())
             .when_some(self.toast.as_ref(), |this, toast| {
-                let color = if toast.is_error {
-                    theme.danger
-                } else {
-                    theme.success
+                let (color, icon) = match toast.kind {
+                    ToastKind::Done => (theme.success, IconName::CircleCheck),
+                    ToastKind::Hint => (theme.info, IconName::Info),
+                    ToastKind::Error => (theme.danger, IconName::TriangleAlert),
                 };
                 this.child(
                     h_flex()
@@ -119,14 +119,7 @@ impl MainWindow {
                         .rounded(theme.radius)
                         .bg(color.opacity(0.12))
                         .text_color(color)
-                        .child(
-                            Icon::new(if toast.is_error {
-                                IconName::TriangleAlert
-                            } else {
-                                IconName::CircleCheck
-                            })
-                            .xsmall(),
-                        )
+                        .child(Icon::new(icon).xsmall())
                         .child(div().truncate().child(toast.message.clone()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.toast = None;

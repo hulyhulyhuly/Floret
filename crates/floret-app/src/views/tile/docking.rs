@@ -28,7 +28,7 @@ use gpui_kit::{
     Styled as _, Window, div, point, px, relative, size,
 };
 
-use super::{TileView, tile_view};
+use super::{TileView, with_tile};
 use crate::assets::Lucide;
 use crate::state::FloretAppGlobal;
 use crate::text::AppText;
@@ -122,21 +122,6 @@ impl Offer {
             tile.take_in(&self, window, cx);
         });
     }
-}
-
-/// Calls `act` with the window that shows the tile of `id`, if there is one.
-fn with_tile<R>(
-    id: NoteId,
-    cx: &mut App,
-    act: impl FnOnce(&mut TileView, &mut Window, &mut Context<TileView>) -> R,
-) -> Option<R> {
-    let state = FloretAppGlobal::state(cx).read(cx);
-    let window = *state.windows.tile_windows.get(&id)?;
-    let result = window.update(cx, |root, window, cx| {
-        let tile = tile_view(root, cx)?;
-        Some(tile.update(cx, |tile, cx| act(tile, window, cx)))
-    });
-    result.ok()?
 }
 
 /// What the windows of tiles have to know about each other during a drag.

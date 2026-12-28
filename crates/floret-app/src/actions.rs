@@ -88,9 +88,10 @@ gpui_kit::actions!(
         StopEditing,
         /// Roll a desktop tile up to its header bar, or expand it again.
         ToggleTileShade,
-        /// Bring the window of a tile back to where it was before it was moved or resized.
-        UndoTileMove,
-        RedoTileMove,
+        /// Take back what was done to a tile last: it was moved, resized, linked or put
+        /// together with others.
+        UndoTileChange,
+        RedoTileChange,
         ToggleAlwaysOnTop,
         ToggleAlwaysAtBottom,
         IncreaseTileOpacity,
@@ -108,6 +109,10 @@ gpui_kit::actions!(
         OpenCommandPalette,
         /// Choose a note to link the window's note to, or to take the link back.
         LinkToNote,
+        /// Put the tiles of the linked notes next to this one.
+        GatherLinkedTiles,
+        /// Put the tiles of the linked notes into this window, below each other.
+        StackLinkedTiles,
         /// Choose a note whose tile is to share the window.
         JoinTile,
         /// Give the tile in front a window of its own again.
@@ -501,8 +506,8 @@ shortcut_table! {
     TileStopEditing => Shortcut::new(Scope::Tile, Local(AppText::DoneEditing), &["escape"], unit::<StopEditing>),
     TileOpenMain => Shortcut::new(Scope::Tile, Local(AppText::OpenInMainWindow), &["secondary-enter"], unit::<OpenInMainWindow>),
     TileShade => Shortcut::new(Scope::Tile, Local(AppText::ToggleTileShade), &["secondary-shift-s"], unit::<ToggleTileShade>),
-    TileUndo => Shortcut::new(Scope::TileView, Local(AppText::UndoTileMove), &["secondary-z"], unit::<UndoTileMove>),
-    TileRedo => Shortcut::new(Scope::TileView, Local(AppText::RedoTileMove), REDO_KEYS, unit::<RedoTileMove>),
+    TileUndo => Shortcut::new(Scope::TileView, Local(AppText::UndoTileChange), &["secondary-z"], unit::<UndoTileChange>),
+    TileRedo => Shortcut::new(Scope::TileView, Local(AppText::RedoTileChange), REDO_KEYS, unit::<RedoTileChange>),
     TileOnTop => Shortcut::new(Scope::Tile, Core(TextKey::AlwaysOnTop), &["secondary-shift-p"], unit::<ToggleAlwaysOnTop>),
     TileDesktop => Shortcut::new(Scope::Tile, Local(AppText::AlwaysAtBottom), &["secondary-shift-d"], unit::<ToggleAlwaysAtBottom>),
     TileMoreOpaque => Shortcut::new(Scope::Tile, Local(AppText::IncreaseOpacity), &["secondary-alt-="], unit::<IncreaseTileOpacity>),
@@ -510,6 +515,9 @@ shortcut_table! {
     TileMarkdown => Shortcut::new(Scope::Tile, Core(TextKey::TileRenderMarkdown), &["secondary-shift-m"], unit::<ToggleTileMarkdown>),
     TileCopy => Shortcut::new(Scope::Tile, Core(TextKey::CopyMarkdown), &["secondary-shift-c"], unit::<CopyMarkdown>),
     TileLink => Shortcut::new(Scope::Tile, Local(AppText::LinkToNote), &["secondary-l"], unit::<LinkToNote>),
+    // In an editor, these two write a list of tasks and a block of code.
+    TileGather => Shortcut::new(Scope::TileView, Local(AppText::GatherTiles), &["secondary-shift-l"], unit::<GatherLinkedTiles>),
+    TileStack => Shortcut::new(Scope::TileView, Local(AppText::StackLinkedTiles), &["secondary-shift-k"], unit::<StackLinkedTiles>),
     TileColor => Shortcut::new(Scope::Tile, Local(AppText::NoteColorSeries), COLOR_KEYS, set_color).series(),
     TileDelete => Shortcut::new(Scope::Tile, Core(TextKey::DeleteNote), &["secondary-shift-backspace"], unit::<DeleteActiveNote>),
     TileClose => Shortcut::new(Scope::Tile, Core(TextKey::CloseTile), &["secondary-w"], unit::<CloseWindow>),
@@ -670,7 +678,8 @@ mod tests {
             MainLink MainColor MainImport MainExport MainDelete MainClose MainCloseBeside
             TileEdit TileToggleEdit TileStopEditing TileOpenMain TileShade TileUndo TileRedo
             TileOnTop TileDesktop
-            TileMoreOpaque TileLessOpaque TileMarkdown TileCopy TileLink TileColor TileDelete
+            TileMoreOpaque TileLessOpaque TileMarkdown TileCopy TileLink TileGather TileStack
+            TileColor TileDelete
             TileClose TileJoin TileDetach TileLayout TileNext TilePrevious TileMoveBackward
             TileMoveForward TileCloseAll
             QuickNoteClose QuickNoteTile QuickNoteOpenMain QuickNoteCopy QuickNoteColor

@@ -17,7 +17,7 @@ use jiff::civil::Date;
 use jiff::{Timestamp, ZonedDateTime};
 
 use crate::assets::Lucide;
-use crate::state::{FloretAppGlobal, Toast};
+use crate::state::{FloretAppGlobal, Toast, ToastKind};
 use crate::text::{AppText, tr_app, tr_app_fmt};
 use crate::theme::{NotePalette, brand_mark_path, note_palette_for, ui_rems};
 use crate::views::TITLE_BAR_HEIGHT_AT_100;
@@ -116,10 +116,10 @@ pub(crate) fn title_bar_separator(palette: &NotePalette) -> Div {
 /// Shows an app toast in `window` (the main window has its own status-bar
 /// toasts; other windows use the component notification layer).
 pub(crate) fn show_window_toast(toast: Toast, window: &mut Window, cx: &mut App) {
-    let notification = if toast.is_error {
-        Notification::error(toast.message)
-    } else {
-        Notification::success(toast.message)
+    let notification = match toast.kind {
+        ToastKind::Done => Notification::success(toast.message),
+        ToastKind::Hint => Notification::info(toast.message),
+        ToastKind::Error => Notification::error(toast.message),
     };
     let layer = &cx.theme().notification;
     let room = window.viewport_size().width - layer.margins.left - layer.margins.right;
@@ -374,7 +374,7 @@ mod tests {
             resize(window, size(px(width), px(400.)), cx);
             let toast = Toast {
                 message: "A message that needs more than one line there".into(),
-                is_error: false,
+                kind: ToastKind::Done,
                 action: Some(ToastAction::UndoDelete),
             };
             window

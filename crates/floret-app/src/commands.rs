@@ -112,6 +112,7 @@ fn zoom(step: ZoomStep, cx: &mut App) {
 fn route_window_requests(state: &Entity<AppState>, cx: &mut App) {
     cx.subscribe(state, |_, event: &AppEvent, cx| match event {
         AppEvent::RequestOpenTile(id) => views::tile::open_tile_window(*id, cx),
+        AppEvent::RequestRestoreTile(id) => views::tile::restore_tile_window(*id, cx),
         AppEvent::RequestOpenQuickNote => views::notepad::open_quick_note_window(None, cx),
         AppEvent::RequestOpenSettings => views::settings::open_settings_window(cx),
         AppEvent::RequestOpenAbout => views::about::open_about_window(cx),

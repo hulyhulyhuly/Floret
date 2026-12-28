@@ -9,8 +9,18 @@ use crate::text::AppText;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Toast {
     pub message: SharedString,
-    pub is_error: bool,
+    pub kind: ToastKind,
     pub action: Option<ToastAction>,
+}
+
+/// What a message is about, which its icon and its color show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    /// Something is done.
+    Done,
+    /// Nothing has happened, and this is why.
+    Hint,
+    Error,
 }
 
 /// What the button in a message does.
@@ -41,12 +51,24 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let message = message.into();
-        if is_error {
+        let kind = if is_error {
             tracing::warn!(%message, "error toast");
-        }
+            ToastKind::Error
+        } else {
+            ToastKind::Done
+        };
         cx.emit(AppEvent::Toast(Toast {
             message,
-            is_error,
+            kind,
+            action: None,
+        }));
+    }
+
+    /// Tells why nothing has happened, which is neither a success nor an error.
+    pub fn hint(&self, text: AppText, cx: &mut Context<Self>) {
+        cx.emit(AppEvent::Toast(Toast {
+            message: self.text(text).into(),
+            kind: ToastKind::Hint,
             action: None,
         }));
     }
@@ -59,7 +81,7 @@ impl AppState {
     ) {
         cx.emit(AppEvent::Toast(Toast {
             message: message.into(),
-            is_error: false,
+            kind: ToastKind::Done,
             action: Some(action),
         }));
     }

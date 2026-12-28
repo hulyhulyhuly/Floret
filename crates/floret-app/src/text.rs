@@ -234,6 +234,8 @@ app_text_catalog! {
     LinkHandleHint => "Drag onto another tile to link it, or click to choose", "拖到另一張便箋即可連結，或點擊選擇", "拖到另一张便笺即可链接，或点击选择";
     LinkHandleClickHint => "Choose the tiles to link", "選擇要連結的便箋", "选择要链接的便笺";
     GatherTiles => "Gather Linked Tiles", "收攏相連的便箋", "收拢相连的便笺";
+    NoLinkedTiles => "There are no other linked tiles on the desktop.", "桌面上沒有其他相連的便箋。", "桌面上没有其他相连的便笺。";
+    TilesCannotBeMoved => "This desktop doesn't let Floret move tiles.", "此桌面環境無法讓 Floret 移動便箋。", "此桌面环境无法让 Floret 移动便笺。";
 
     // Boards. Placeholders: `{name}`, `{notes}`, `{count}`.
     Board => "Board", "白板", "白板";
@@ -327,8 +329,8 @@ app_text_catalog! {
     NoteColorSeries => "Note Color, in Palette Order", "筆記顏色（依色盤順序）", "笔记颜色（按色板顺序）";
     ToggleEditing => "Start or Finish Editing", "開始或完成編輯", "开始或完成编辑";
     ToggleTileShade => "Roll Up / Expand", "收起／展開便箋", "收起/展开便笺";
-    UndoTileMove => "Undo Moving or Resizing", "復原移動或縮放", "撤销移动或缩放";
-    RedoTileMove => "Redo Moving or Resizing", "重做移動或縮放", "重做移动或缩放";
+    UndoTileChange => "Undo Moving, Resizing or Linking", "復原移動、縮放或連結", "撤销移动、缩放或链接";
+    RedoTileChange => "Redo Moving, Resizing or Linking", "重做移動、縮放或連結", "重做移动、缩放或链接";
     IncreaseOpacity => "Increase Opacity", "提高不透明度", "提高不透明度";
     DecreaseOpacity => "Decrease Opacity", "降低不透明度", "降低不透明度";
     ShortcutGroupApp => "Application", "應用程式", "应用程序";

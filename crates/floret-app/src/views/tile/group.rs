@@ -6,7 +6,7 @@
 //! rolled up, belongs to the group ([`TileGroup`]).
 //!
 //! Notes come into a window by the list that [`JoinTile`] opens, by dragging their tile
-//! there ([`super::docking`]), or all at once if they are linked ([`stack_linked_tiles`]).
+//! there ([`super::docking`]), or all at once if they are linked ([`StackLinkedTiles`]).
 
 use std::sync::Arc;
 
@@ -28,7 +28,7 @@ use super::TileView;
 use super::header::tool;
 use crate::actions::{
     CloseAllTiles, DetachTile, JoinTile, ShortcutId, ShowNextTile, ShowPreviousTile,
-    ToggleTileLayout,
+    StackLinkedTiles, ToggleTileLayout,
 };
 use crate::assets::Lucide;
 use crate::state::{AppState, FloretAppGlobal, TileFrame};
@@ -111,27 +111,18 @@ pub(super) fn window_title(front: &Note, frame: &TileFrame, state: &AppState) ->
     titles.join(" · ")
 }
 
-/// The notes linked with `source` that have a tile on the desktop, but not in the same
-/// window. No more than fit into one stack with it.
-pub(crate) fn stackable_tiles(source: NoteId, state: &AppState) -> Vec<NoteId> {
+/// The notes linked with `source` that are not in the same window.
+pub(crate) fn linked_elsewhere(source: NoteId, state: &AppState) -> impl Iterator<Item = NoteId> {
     let linked = state.linked_with(source).iter().map(|linked| linked.id);
-    linked
-        .filter(|id| state.windows.tile_windows.contains_key(id))
-        .filter(|id| !state.tile_members(source).contains(id))
-        .take(MAX_STACKED - 1)
-        .collect()
+    linked.filter(move |id| !state.tile_members(source).contains(id))
 }
 
-/// Puts the [`stackable_tiles`] below the one of `source`, into its window.
-pub(crate) fn stack_linked_tiles(source: NoteId, cx: &mut App) {
-    let state = FloretAppGlobal::state(cx);
-    let linked = stackable_tiles(source, state.read(cx));
-    if !linked.is_empty() {
-        let layout = Some(GroupLayout::Stack);
-        state.update(cx, |state, cx| {
-            state.join_tiles(source, &linked, layout, Side::After, source, cx);
-        });
-    }
+/// Those of them that have a tile on the desktop. No more than fit into one stack with it.
+pub(crate) fn stackable_tiles(source: NoteId, state: &AppState) -> Vec<NoteId> {
+    linked_elsewhere(source, state)
+        .filter(|id| state.windows.tile_windows.contains_key(id))
+        .take(MAX_STACKED - 1)
+        .collect()
 }
 
 /// The button that changes the layout of a window from `layout`: its icon and what it does.
@@ -253,12 +244,35 @@ impl TileView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.save_bounds(window, cx);
+        self.save_all_bounds(window, cx);
         // A window with one note gets tabs: they leave it as large as it is.
         let is_alone = self.contents.layout.is_none();
         let layout = is_alone.then_some(GroupLayout::Tabs);
         self.app.update(cx, |state, cx| {
             state.join_tiles(host, &[guest], layout, Side::After, guest, cx);
+        });
+    }
+
+    pub(super) fn on_stack_linked(
+        &mut self,
+        _: &StackLinkedTiles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.stack_linked(self.note_id, window, cx);
+    }
+
+    /// Puts the [`stackable_tiles`] of `id` below it, into this window.
+    pub(super) fn stack_linked(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
+        let linked = stackable_tiles(id, self.app.read(cx));
+        if linked.is_empty() {
+            self.hint(AppText::NoLinkedTiles, cx);
+            return;
+        }
+        self.save_all_bounds(window, cx);
+        let layout = Some(GroupLayout::Stack);
+        self.app.update(cx, |state, cx| {
+            state.join_tiles(id, &linked, layout, Side::After, id, cx);
         });
     }
 
@@ -668,9 +682,13 @@ mod tests {
     use super::*;
     use crate::actions::{CloseWindow, EditInPlace, ToggleTileShade};
     use crate::state::AppEvent;
-    use crate::test_app::{TestApp, act_and_type, bounds, close, grant_resize, resize, view};
+    use crate::test_app::{
+        TestApp, act_and_type, bounds, close, grant_resize, press, resize, view,
+    };
     use crate::tile_history::TileUnit;
-    use crate::views::tile::testing::{act, click_on, frame, front, join, start, title, windows};
+    use crate::views::tile::testing::{
+        act, click_on, frame, front, join, messages, start, title, windows,
+    };
     use crate::views::tile::{hide_tile_windows, restore_tile_window, tile_unshaded_min_size};
 
     #[gpui_kit::test]
@@ -984,14 +1002,34 @@ mod tests {
             state.toggle_note_link(app.notes[0], app.notes[3], cx);
         });
         let tiles = [0, 1, 2, 4].map(|index| app.open_tile(app.notes[index], cx));
-        cx.update(|cx| stack_linked_tiles(app.notes[0], cx));
+        let messages = messages(&app, cx);
+        cx.update_window(tiles[0], |_, window, _| window.activate_window())
+            .expect("the window is open");
+        let place = frame(&app, 1, cx).geometry;
+        // On the way when the key is pressed.
+        resize(tiles[1], size(px(400.), px(500.)), cx);
+        press(tiles[0], "secondary-shift-k", cx);
         cx.run_until_parked();
         assert_eq!(windows(&app, cx), [vec![0, 1, 2], vec![4]]);
         assert_eq!(front(&app, tiles[0], cx), 0);
-        let state = app
-            .state
-            .read_with(cx, |state, _| stackable_tiles(app.notes[0], state));
-        assert!(state.is_empty(), "all are there");
+        assert!(messages.borrow().is_empty());
+        press(tiles[0], "secondary-shift-k", cx);
+        assert_eq!(messages.borrow().len(), 1, "all are there");
+
+        press(tiles[0], "secondary-z", cx);
+        cx.run_until_parked();
+        assert_eq!(windows(&app, cx), [[0], [1], [2], [4]]);
+        let stays_with_the_user = |cx: &mut TestAppContext| {
+            assert_eq!(cx.update(|cx| cx.active_window()), Some(tiles[0]));
+        };
+        stays_with_the_user(cx);
+        let back = frame(&app, 1, cx).geometry;
+        assert_eq!((back.x, back.y), (place.x, place.y));
+        assert_eq!((back.width, back.height), (400., 500.));
+        press(tiles[0], "secondary-y", cx);
+        cx.run_until_parked();
+        assert_eq!(windows(&app, cx), [vec![0, 1, 2], vec![4]]);
+        stays_with_the_user(cx);
     }
 
     #[gpui_kit::test]

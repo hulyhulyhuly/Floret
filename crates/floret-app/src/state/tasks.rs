@@ -113,7 +113,7 @@ impl AppState {
             match state.report(result, cx) {
                 Some(true) => state.notes_changed(cx),
                 // What the user has written since is worth more.
-                Some(false) => state.toast(state.text(AppText::TasksChangedSince), false, cx),
+                Some(false) => state.hint(AppText::TasksChangedSince, cx),
                 None => {}
             }
         });
