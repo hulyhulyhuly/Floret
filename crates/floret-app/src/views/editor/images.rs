@@ -130,8 +130,7 @@ impl NoteEditorPane {
             Some(png) => self.insert_image(&png, "png", window, cx),
             None => {
                 let message = tr_app(cx, AppText::NoImageOnClipboard);
-                self.app
-                    .update(cx, |state, cx| state.toast(message, false, cx));
+                self.app.update(cx, |state, cx| state.hint(message, cx));
             }
         }
     }

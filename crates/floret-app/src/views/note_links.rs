@@ -153,7 +153,11 @@ fn tell_change(
     if let Some(target) = state.note(target) {
         let title = target.display_title(untitled);
         let message = state.text_fmt(text, &[("title", &title)]);
-        state.toast(message, false, cx);
+        if change == Some(LinkChange::InText) {
+            state.hint(message, cx);
+        } else {
+            state.toast(message, false, cx);
+        }
     }
 }
 

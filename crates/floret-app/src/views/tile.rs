@@ -1100,7 +1100,8 @@ impl TileView {
 
     /// Tells why nothing happens.
     fn hint(&self, text: AppText, cx: &mut Context<Self>) {
-        self.app.update(cx, |state, cx| state.hint(text, cx));
+        let message = tr_app(cx, text);
+        self.app.update(cx, |state, cx| state.hint(message, cx));
     }
 
     /// Applies `toggle` to the note's layer if this desktop supports

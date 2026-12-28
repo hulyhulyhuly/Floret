@@ -65,9 +65,9 @@ impl AppState {
     }
 
     /// Tells why nothing has happened, which is neither a success nor an error.
-    pub fn hint(&self, text: AppText, cx: &mut Context<Self>) {
+    pub fn hint(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         cx.emit(AppEvent::Toast(Toast {
-            message: self.text(text).into(),
+            message: message.into(),
             kind: ToastKind::Hint,
             action: None,
         }));

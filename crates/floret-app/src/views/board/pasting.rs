@@ -56,8 +56,7 @@ impl BoardView {
             }
             None => {
                 let message = tr_app(cx, AppText::NothingToPaste);
-                self.app
-                    .update(cx, |state, cx| state.toast(message, false, cx));
+                self.app.update(cx, |state, cx| state.hint(message, cx));
                 return;
             }
         };
