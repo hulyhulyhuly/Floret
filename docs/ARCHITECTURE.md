@@ -3,7 +3,7 @@
 This document describes how Floret is put together: the crate boundaries,
 the on-disk format and its write protocol, how OS integration reaches the
 GPUI event loop, and where the system is designed to grow. It is written for
-contributors. For using Floret, see the [README](../README.md).
+contributors. For using Floret, see [Using Floret](USAGE.md).
 
 ## Goals that shape the design
 
@@ -43,12 +43,22 @@ floret/
 ├── docs/
 │   ├── AGENT_GUIDE.md      MCP client setup and the CLI / MCP capability matrix
 │   ├── ARCHITECTURE.md     this file
-│   └── RELEASING.md        how a release is made
+│   ├── BUILDING.md         building and installing from source, and working on Floret
+│   ├── FEATURES.md         what Floret can do, and on which system
+│   ├── INSTALL.md          installing, updating, uninstalling, add-ons
+│   ├── RELEASING.md        how a release is made
+│   ├── USAGE.md            shortcuts, search, where the data lives, command line
+│   └── *.zh-TW.md, *.zh-CN.md    BUILDING, FEATURES, INSTALL and USAGE in Chinese
 └── skills/
     └── floret-notes/       Agent Skill for working with a library through CLI or MCP
 ```
 
 ## Dependency graph
+
+![The seven crates of Floret, with an arrow from each one to those it depends on. floret-app, floret-cli and floret-mcp lead to floret-core. The libraries they use are around them.](images/dependencies.webp)
+
+The picture shows the crates and their main libraries. The same with more detail, and the one
+to change first when a dependency changes:
 
 ```mermaid
 flowchart TD
@@ -990,4 +1000,4 @@ These are deliberately **not** needed to build: Wayland (`wayland-sys` with
 (`rfd` uses `xdg-portal`, and the tray uses `ksni`), and the libX11 and
 `libxcb-*` extension libraries (`x11rb` implements extensions in Rust). If a
 dependency update changes any of these features, re-run the audit and update
-both workflows and the README.
+both workflows and [BUILDING.md](BUILDING.md#prerequisites).
