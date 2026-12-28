@@ -327,6 +327,8 @@ app_text_catalog! {
     NoteColorSeries => "Note Color, in Palette Order", "筆記顏色（依色盤順序）", "笔记颜色（按色板顺序）";
     ToggleEditing => "Start or Finish Editing", "開始或完成編輯", "开始或完成编辑";
     ToggleTileShade => "Roll Up / Expand", "收起／展開便箋", "收起/展开便笺";
+    UndoTileMove => "Undo Moving or Resizing", "復原移動或縮放", "撤销移动或缩放";
+    RedoTileMove => "Redo Moving or Resizing", "重做移動或縮放", "重做移动或缩放";
     IncreaseOpacity => "Increase Opacity", "提高不透明度", "提高不透明度";
     DecreaseOpacity => "Decrease Opacity", "降低不透明度", "降低不透明度";
     ShortcutGroupApp => "Application", "應用程式", "应用程序";

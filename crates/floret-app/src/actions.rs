@@ -88,6 +88,9 @@ gpui_kit::actions!(
         StopEditing,
         /// Roll a desktop tile up to its header bar, or expand it again.
         ToggleTileShade,
+        /// Bring the window of a tile back to where it was before it was moved or resized.
+        UndoTileMove,
+        RedoTileMove,
         ToggleAlwaysOnTop,
         ToggleAlwaysAtBottom,
         IncreaseTileOpacity,
@@ -403,6 +406,9 @@ fn set_color(index: usize) -> Box<dyn Action> {
     Box::new(SetNoteColor(NoteColor::PRESETS[index]))
 }
 
+/// The first one is usual on macOS and Linux, and the second one on Windows.
+const REDO_KEYS: &[&str; 2] = &["secondary-shift-z", "secondary-y"];
+
 /// The arrow keys, and where they lead.
 const ARROW_KEYS: &[&str; 4] = &["up", "right", "down", "left"];
 const FAR_ARROW_KEYS: &[&str; 4] = &["shift-up", "shift-right", "shift-down", "shift-left"];
@@ -495,6 +501,8 @@ shortcut_table! {
     TileStopEditing => Shortcut::new(Scope::Tile, Local(AppText::DoneEditing), &["escape"], unit::<StopEditing>),
     TileOpenMain => Shortcut::new(Scope::Tile, Local(AppText::OpenInMainWindow), &["secondary-enter"], unit::<OpenInMainWindow>),
     TileShade => Shortcut::new(Scope::Tile, Local(AppText::ToggleTileShade), &["secondary-shift-s"], unit::<ToggleTileShade>),
+    TileUndo => Shortcut::new(Scope::TileView, Local(AppText::UndoTileMove), &["secondary-z"], unit::<UndoTileMove>),
+    TileRedo => Shortcut::new(Scope::TileView, Local(AppText::RedoTileMove), REDO_KEYS, unit::<RedoTileMove>),
     TileOnTop => Shortcut::new(Scope::Tile, Core(TextKey::AlwaysOnTop), &["secondary-shift-p"], unit::<ToggleAlwaysOnTop>),
     TileDesktop => Shortcut::new(Scope::Tile, Local(AppText::AlwaysAtBottom), &["secondary-shift-d"], unit::<ToggleAlwaysAtBottom>),
     TileMoreOpaque => Shortcut::new(Scope::Tile, Local(AppText::IncreaseOpacity), &["secondary-alt-="], unit::<IncreaseTileOpacity>),
@@ -552,7 +560,7 @@ shortcut_table! {
     BoardSelectAll => Shortcut::new(Scope::Board, Local(AppText::SelectAllCards), &["secondary-a"], unit::<SelectAll>),
     BoardClear => Shortcut::new(Scope::Board, Local(AppText::ClearSelection), &["escape"], unit::<ClearSelection>),
     BoardUndo => Shortcut::new(Scope::Board, Local(AppText::Undo), &["secondary-z"], unit::<UndoBoardChange>),
-    BoardRedo => Shortcut::new(Scope::Board, Local(AppText::RedoBoard), &["secondary-shift-z", "secondary-y"], unit::<RedoBoardChange>),
+    BoardRedo => Shortcut::new(Scope::Board, Local(AppText::RedoBoard), REDO_KEYS, unit::<RedoBoardChange>),
     BoardMagnify => Shortcut::new(Scope::Board, Local(AppText::BoardZoomIn), &["+", "="], unit::<MagnifyBoard>),
     BoardShrink => Shortcut::new(Scope::Board, Local(AppText::BoardZoomOut), &["-"], unit::<ShrinkBoard>),
     BoardNaturalSize => Shortcut::new(Scope::Board, Local(AppText::BoardNaturalSize), &["0"], unit::<NaturalBoardSize>),
@@ -660,7 +668,8 @@ mod tests {
             MainCommandPalette MainEditMode MainSplitMode MainPreviewMode MainBoard MainSearch
             MainPreviousNote MainNextNote MainEditTitle MainSidebar MainPin MainTile MainCopy
             MainLink MainColor MainImport MainExport MainDelete MainClose MainCloseBeside
-            TileEdit TileToggleEdit TileStopEditing TileOpenMain TileShade TileOnTop TileDesktop
+            TileEdit TileToggleEdit TileStopEditing TileOpenMain TileShade TileUndo TileRedo
+            TileOnTop TileDesktop
             TileMoreOpaque TileLessOpaque TileMarkdown TileCopy TileLink TileColor TileDelete
             TileClose TileJoin TileDetach TileLayout TileNext TilePrevious TileMoveBackward
             TileMoveForward TileCloseAll

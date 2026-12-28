@@ -47,6 +47,10 @@ The section of a version is also the text of its release on GitHub.
   macOS). A tile that is rolled up shows how many links it has.
 - Snapping tiles: a tile that you let go near another one, or near the edge of the
   screen, lines up with it (Windows and macOS).
+- Undo for tiles: `Ctrl/Cmd+Z` takes back that you have moved, resized or rolled up a
+  tile, put it into a window with others, or taken it out again. `Ctrl/Cmd+Y` does it
+  again. While you edit the note, the keys are about its text. (On Linux, a tile gets its
+  size back, but stays where it is.)
 - Boards: lay notes out in the main window, with `Ctrl/Cmd+4` or the button beside the
   three views. Drag notes there from the list. Each has a card, the links between them
   are lines, and a line that you drag from the dot of a card to another one links the

@@ -4,7 +4,8 @@
 //!
 //! Like the functions of [`crate::window_ext`], these must be called on the main
 //! thread, and those that take a window not inside a GPUI update: a window that is
-//! moved, or found under the pointer, is told so at once.
+//! moved, or found under the pointer, is told so at once. Only [`placement`] can be
+//! called anywhere, because nobody hears of it.
 
 use std::time::Duration;
 
@@ -31,6 +32,14 @@ impl ScreenRect {
 
     pub fn bottom(&self) -> f64 {
         self.top + self.height
+    }
+
+    /// Whether they have more in common than an edge.
+    pub fn intersects(&self, other: &Self) -> bool {
+        self.left < other.right()
+            && other.left < self.right()
+            && self.top < other.bottom()
+            && other.top < self.bottom()
     }
 }
 
@@ -68,7 +77,8 @@ pub unsafe fn placement(window: RawWindowHandle) -> Result<Placement> {
 }
 
 /// Moves what the user sees of `window` to `left` and `top`. With `raise`, it also
-/// comes to the front of its layer, without getting the focus.
+/// comes to the front of its layer, without getting the focus. One that is maximized gets
+/// the size back that it had before that.
 ///
 /// Fails with [`crate::PlatformError::Unsupported`] on Linux.
 ///
@@ -91,6 +101,21 @@ pub unsafe fn move_window(
     }
 }
 
+/// Whether a part of `area` is on a screen, also behind the taskbar, the Dock or the menu
+/// bar.
+///
+/// Fails with [`crate::PlatformError::Unsupported`] on Linux.
+pub fn is_on_screen(area: ScreenRect) -> Result<bool> {
+    cfg_select! {
+        target_os = "windows" => Ok(win32::is_on_screen(area)),
+        target_os = "macos" => appkit::is_on_screen(area),
+        target_os = "linux" => {
+            let _ = area;
+            Err(PlatformError::unsupported("asking where the screens are"))
+        }
+    }
+}
+
 /// How long after a drag [`placement`] may still tell an older place of the window.
 /// macOS tells a program only about every 100 ms where the user has dragged its window.
 pub const SETTLE_TIME: Duration =
@@ -108,6 +133,14 @@ pub struct UserInput {
     /// that goes on for a moment after the button is up, and only then is the window
     /// in its last place. Never on macOS, which does not tell.
     pub in_move_loop: bool,
+}
+
+impl UserInput {
+    /// Whether the user may be moving or resizing one of our windows. On macOS, they may as
+    /// long as the button is held, whatever it was pressed on.
+    pub fn may_move_window(self) -> bool {
+        self.in_move_loop || (cfg!(target_os = "macos") && self.button)
+    }
 }
 
 /// What the user is doing. Nothing on Linux, where no program is told.
@@ -259,7 +292,8 @@ mod win32 {
         DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
     };
     use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
+        MonitorFromRect, MonitorFromWindow,
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -269,8 +303,8 @@ mod win32 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GA_ROOT, GUI_INMOVESIZE, GUITHREADINFO, GW_HWNDNEXT, GetAncestor, GetCursorPos,
         GetGUIThreadInfo, GetSystemMetrics, GetWindow, GetWindowRect, HWND_TOP, IsIconic,
-        IsWindowVisible, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-        WS_EX_TRANSPARENT, WindowFromPoint,
+        IsWindowVisible, IsZoomed, SM_SWAPBUTTON, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
+        SWP_NOZORDER, SetWindowPos, ShowWindow, WS_EX_TRANSPARENT, WindowFromPoint,
     };
 
     use super::{Placement, ScreenRect, UserInput};
@@ -299,6 +333,17 @@ mod win32 {
                 height: f64::from(rect.bottom - rect.top),
             }
         }
+    }
+
+    pub(super) fn is_on_screen(area: ScreenRect) -> bool {
+        let rect = RECT {
+            left: area.left.round() as i32,
+            top: area.top.round() as i32,
+            right: area.right().round() as i32,
+            bottom: area.bottom().round() as i32,
+        };
+        // SAFETY: read-only query; `rect` outlives it.
+        !unsafe { MonitorFromRect(&raw const rect, MONITOR_DEFAULTTONULL) }.is_null()
     }
 
     /// The window with its invisible borders, which is what `SetWindowPos` moves.
@@ -469,6 +514,13 @@ mod win32 {
         raise: bool,
     ) -> Result<()> {
         let hwnd = hwnd(handle)?;
+        // Wherever it goes, Windows would take it for maximized.
+        // SAFETY: plain calls on a window handle; what it was before does not matter.
+        unsafe {
+            if IsZoomed(hwnd) != 0 {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
         let (outer, visible) = (outer_rect(hwnd)?, visible_rect(hwnd)?);
         let x = left.round() as i32 + outer.left - visible.left;
         let y = top.round() as i32 + outer.top - visible.top;
@@ -514,6 +566,14 @@ mod appkit {
 
     fn no_screen() -> PlatformError {
         PlatformError::InvalidWindowHandle("the window is on no screen")
+    }
+
+    pub(super) fn is_on_screen(area: ScreenRect) -> Result<bool> {
+        let main_thread = main_thread()?;
+        let height = first_screen_height(main_thread)?;
+        let screens = NSScreen::screens(main_thread).to_vec();
+        let mut screens = screens.iter();
+        Ok(screens.any(|screen| from_top(screen.frame(), height).intersects(&area)))
     }
 
     pub(super) fn pointer() -> Result<(f64, f64)> {
@@ -762,6 +822,24 @@ mod tests {
         assert_matches!(moved, Err(PlatformError::Unsupported { .. }));
         assert_matches!(behind, Err(PlatformError::Unsupported { .. }));
         assert_matches!(pointer(), Err(PlatformError::Unsupported { .. }));
+        let area = rect(0., 0., 10., 10.);
+        assert_matches!(is_on_screen(area), Err(PlatformError::Unsupported { .. }));
+    }
+
+    #[test]
+    fn rectangles_that_only_touch_have_nothing_in_common() {
+        let window = rect(100., 100., 200., 50.);
+        for (other, expected) in [
+            (window, true),
+            (rect(150., 110., 10., 10.), true),
+            (rect(0., 0., 101., 101.), true),
+            (rect(0., 0., 100., 200.), false),
+            (rect(300., 100., 10., 10.), false),
+            (rect(100., 150., 10., 10.), false),
+        ] {
+            assert_eq!(window.intersects(&other), expected, "{other:?}");
+            assert_eq!(other.intersects(&window), expected, "{other:?}");
+        }
     }
 
     /// A window of a system class that belongs to this thread, and is hidden at first.
@@ -868,5 +946,8 @@ mod tests {
         assert_eq!(before.window, rect(10., 20., 300., 200.));
         assert_eq!(after.window, rect(70., 80., 300., 200.));
         assert!(after.screen.width > 0. && after.screen.height > 0.);
+        assert!(is_on_screen(after.screen).expect("known"));
+        let nowhere = rect(-30_000., 80., 300., 200.);
+        assert!(!is_on_screen(nowhere).expect("known"));
     }
 }

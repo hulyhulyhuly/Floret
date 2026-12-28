@@ -124,6 +124,11 @@ and see [Install](#install) for what to do with it.
   prefer.
 - **Roll-up**: shrink a tile to its header bar by double-clicking the title or
   pressing `Ctrl/Cmd+Shift+S`; the same again restores its height.
+- **Undo for tiles, too**: `Ctrl/Cmd+Z` brings a tile back to where it was before you
+  moved, resized or rolled it up, or put it into a window with others, and
+  `Ctrl/Cmd+Y` does it again. Every window has a history of its own until Floret quits.
+  While you edit the note, the keys are about its text. On Linux, a tile gets its size
+  back, but stays where it is.
 - **Several tiles in one window**, below each other or behind tabs. Hold a tile over
   another one for a moment and let go (Windows and macOS): in the middle for tabs, at
   the top or the bottom for a stack; the other tile shows what would happen. Or
@@ -692,6 +697,7 @@ default they are:
 | `Esc` | Finish inline editing | Desktop tile |
 | `Ctrl/Cmd+Enter` | Open in main window | Desktop tile |
 | `Ctrl/Cmd+Shift+S` | Roll tile up or down | Desktop tile |
+| `Ctrl/Cmd+Z` / `Ctrl/Cmd+Y` | Undo / redo moving and resizing (when viewing) | Desktop tile |
 | `Ctrl/Cmd+Shift+P` | Toggle always on top | Desktop tile |
 | `Ctrl/Cmd+Shift+D` | Toggle keep at bottom | Desktop tile |
 | `Ctrl/Cmd+Alt+=` / `-` | Increase / decrease tile opacity | Desktop tile |

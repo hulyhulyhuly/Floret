@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use floret_core::boards::{Board, BoardId, Camera};
 use floret_core::config::{AppConfig, ZoomStep, ui_scale_percent};
-use floret_core::groups::{GroupId, GroupLayout, Side, TileGroup};
+use floret_core::groups::{GroupLayout, Side, TileGroup};
 use floret_core::i18n::{Locale, TextKey};
 use floret_core::links::{FoundNote, LinkDirection, LinkTarget, LinkedNote, LinkedPair};
 use floret_core::model::{CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, ViewMode};
@@ -45,6 +45,7 @@ use crate::library::{CategoryFilter, Found, NoteLibrary};
 use crate::markdown_plugins::Folds;
 use crate::open_board::HistoryStep;
 use crate::text::{AppText, format_template};
+use crate::tile_history::{TilePlace, TileStep, TileUnit};
 
 /// While the user edits a note, how often its text is kept as a version.
 /// Frequent enough to get a thought back, rare enough that the versions reach
@@ -435,13 +436,6 @@ impl TileLayer {
             _ => WindowLayer::Normal,
         }
     }
-}
-
-/// What the window of a tile shows: one note, or several that share it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TileUnit {
-    Note(NoteId),
-    Group(GroupId),
 }
 
 /// The window of a tile as it is stored, with the note or the group in it.
@@ -962,8 +956,8 @@ impl AppState {
         }
     }
 
-    /// Changes the window that the tile of `id` shares with others, if it does: how they
-    /// share it, their order, and which are collapsed.
+    /// Changes the window that the tile of `id` shares with others, if it does: which of
+    /// them are collapsed.
     pub fn update_tile_group(
         &mut self,
         id: NoteId,
@@ -972,6 +966,46 @@ impl AppState {
     ) {
         let result = self.library.update_group(id, change);
         self.apply(result, cx);
+    }
+
+    /// The same for how they share it, and in which order. [`Self::step_tiles`] can take that
+    /// back.
+    pub fn rearrange_tile_group(
+        &mut self,
+        id: NoteId,
+        change: impl Fn(&mut TileGroup),
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.library.rearrange_group(id, change);
+        self.apply(result, cx);
+    }
+
+    /// Remembers that the user has brought the window of the tile of `id` from one place to
+    /// another.
+    pub fn remember_tile_place(&mut self, id: NoteId, from: TilePlace, to: TilePlace) {
+        self.library.remember_tile_place(id, from, to);
+    }
+
+    /// Takes back what the user has done last to the window of the tile of `id`, or does it
+    /// again. Returns where that window belongs now, if it was moved, resized or rolled up.
+    /// Otherwise, notes go to the windows that they had.
+    pub fn step_tiles(
+        &mut self,
+        id: NoteId,
+        step: HistoryStep,
+        cx: &mut Context<Self>,
+    ) -> Option<TilePlace> {
+        let places = self.window_places();
+        let result = self.library.step_tiles(id, step);
+        match self.report(result, cx)?? {
+            TileStep::Place { to, .. } => Some(to),
+            TileStep::Windows { to, .. } => {
+                self.bring_tile_to_front(id, cx);
+                self.arrange_windows(&places, to.closed(), cx);
+                self.notes_changed(cx);
+                None
+            }
+        }
     }
 
     /// Shows the tile of `id` in front in the window it shares with others. That is

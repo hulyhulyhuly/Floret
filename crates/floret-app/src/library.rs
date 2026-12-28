@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use floret_core::boards::{Board, BoardId, Camera};
-use floret_core::groups::{GroupLayout, Side, TileGroup, TileGroups};
+use floret_core::groups::{GroupLayout, Side, TileGroup, TileGroups, TileWindows};
 use floret_core::links::{FoundNote, LinkGraph, LinkTarget, LinkedNote, LinkedPair};
 use floret_core::markdown::toggle_task_checkbox;
 use floret_core::model::{
@@ -25,6 +25,7 @@ use jiff::Timestamp;
 
 use crate::open_board::{HistoryStep, LinkStep, OpenBoard, Step, StoredLinks};
 use crate::pending::PendingChanges;
+use crate::tile_history::{TileHistory, TilePlace, TileStep, TileUnit};
 
 /// Sidebar category selection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -102,6 +103,7 @@ pub struct NoteLibrary {
     /// Which tiles share a window. What is in front there may be newer than on disk; see
     /// [`Self::bring_to_front`].
     groups: TileGroups,
+    tile_history: TileHistory,
     /// The board that the main window shows, if it shows one. The others are only read
     /// when somebody asks for them.
     open_board: Option<OpenBoard>,
@@ -125,6 +127,7 @@ impl NoteLibrary {
             tags: Vec::new(),
             links: LinkGraph::default(),
             groups: TileGroups::default(),
+            tile_history: TileHistory::default(),
             open_board: None,
             read_only: false,
             pending: PendingChanges::default(),
@@ -549,18 +552,119 @@ impl NoteLibrary {
         layout: Option<GroupLayout>,
         side: Side,
     ) -> Result<bool> {
-        self.ensure_writable()?;
-        let change = self.store.join_tiles(host, guests, layout, side)?;
-        Ok(self.adopt(change))
+        let notes: Vec<_> = guests.iter().copied().chain([host]).collect();
+        self.rearrange(host, &notes, |library| {
+            library.ensure_writable()?;
+            let change = library.store.join_tiles(host, guests, layout, side)?;
+            Ok(library.adopt(change))
+        })
     }
 
     /// Gives the tile of `id` a window of its own again; see
     /// [`FsNoteStore::detach_tile`].
     pub fn detach_tile(&mut self, id: NoteId, place: Option<NoteGeometry>) -> Result<bool> {
-        self.ensure_writable()?;
         let place = place.map(NoteGeometry::sanitized);
-        let change = self.store.detach_tile(id, place)?;
-        Ok(self.adopt(change))
+        let mut others = self.tile_members(id).iter().filter(|other| **other != id);
+        let anchor = others.next().copied().unwrap_or(id);
+        self.rearrange(anchor, &[id], |library| {
+            library.ensure_writable()?;
+            let change = library.store.detach_tile(id, place)?;
+            Ok(library.adopt(change))
+        })
+    }
+
+    /// [`Self::update_group`] for how the notes share the window, and in which order. That can
+    /// be taken back.
+    pub fn rearrange_group(&mut self, id: NoteId, change: impl Fn(&mut TileGroup)) -> Result<bool> {
+        self.rearrange(id, &[id], |library| library.update_group(id, change))
+    }
+
+    /// Lets `change` put the tiles of `notes` into other windows, and remembers which they
+    /// had before. The one with `anchor` in it is the same all the time.
+    fn rearrange(
+        &mut self,
+        anchor: NoteId,
+        notes: &[NoteId],
+        change: impl FnOnce(&mut Self) -> Result<bool>,
+    ) -> Result<bool> {
+        let from = self.tile_windows(notes);
+        let changed = change(self)?;
+        let notes: Vec<_> = from.notes().collect();
+        let to = self.tile_windows(&notes);
+        // Without a window at first, there is nowhere to go back to: this has opened one. And
+        // more notes than before are in there if another program has just added some.
+        let had_window = !from.closed().contains(&anchor);
+        if from != to && had_window && to.notes().count() == notes.len() {
+            self.tile_history
+                .remember(TileStep::Windows { anchor, from, to });
+        }
+        Ok(changed)
+    }
+
+    /// The windows of `notes`, with everybody else who is in them.
+    fn tile_windows(&self, notes: &[NoteId]) -> TileWindows {
+        let mut all: Vec<NoteId> = Vec::new();
+        for member in notes.iter().flat_map(|note| self.tile_members(*note)) {
+            if !all.contains(member) {
+                all.push(*member);
+            }
+        }
+        TileWindows::of(all.iter().filter_map(|id| self.note(*id)), &self.groups)
+    }
+
+    /// Remembers that the user has brought the window of the tile of `id` from one place to
+    /// another, for [`Self::step_tiles`].
+    pub fn remember_tile_place(&mut self, id: NoteId, from: TilePlace, to: TilePlace) {
+        self.tile_history.remember(TileStep::Place {
+            unit: self.tile_unit(id),
+            notes: self.tile_members(id).to_vec(),
+            from,
+            to,
+        });
+    }
+
+    fn tile_unit(&self, id: NoteId) -> TileUnit {
+        let group = self.groups.of(id);
+        group.map_or(TileUnit::Note(id), |group| TileUnit::Group(group.id))
+    }
+
+    /// Takes back what the user has done last to the window of the tile of `id`, or does it
+    /// again. Returns what that was, unless there is nothing.
+    ///
+    /// Windows are not known here. If one has to go to another place, that is up to the caller.
+    pub fn step_tiles(&mut self, id: NoteId, step: HistoryStep) -> Result<Option<TileStep>> {
+        self.ensure_writable()?;
+        let unit = self.tile_unit(id);
+        let notes = self.tile_members(id).to_vec();
+        while let Some(next) = self.tile_history.take(step, unit, &notes) {
+            match self.take_tile_step(&next) {
+                Ok(true) => {
+                    let back = next.clone().reversed();
+                    self.tile_history.put(step.reversed(), back);
+                    return Ok(Some(next));
+                }
+                // Somebody has closed one of the tiles since then, for example.
+                Ok(false) => {}
+                Err(error) => {
+                    self.tile_history.put(step, next);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Returns whether `step` is still possible.
+    fn take_tile_step(&mut self, step: &TileStep) -> Result<bool> {
+        let TileStep::Windows { anchor, from, to } = step else {
+            return Ok(true);
+        };
+        let change = self.store.restore_tile_windows(from, to, *anchor)?;
+        let is_possible = change.is_some();
+        if let Some(change) = change {
+            self.adopt(change);
+        }
+        Ok(is_possible)
     }
 
     fn adopt(&mut self, change: TileChange) -> bool {
@@ -1798,6 +1902,76 @@ mod tests {
         assert!(library.close_tiles(&[a, c]).expect("close"));
         as_stored(&library);
         assert!(!library.close_tiles(&[a, c]).expect("closed already"));
+    }
+
+    #[test]
+    fn tiles_find_the_way_back_into_and_out_of_a_window() {
+        use HistoryStep::{Redo, Undo};
+
+        let (_dir, mut library, [a, b, c]) = library_with_a_group();
+        let company = |library: &NoteLibrary| [a, b, c].map(|id| library.tile_members(id).to_vec());
+        let together = company(&library);
+        let geometry = library.tile_group(a).expect("a group").geometry;
+        let own = library.note(b).expect("note").geometry;
+        let place = NoteGeometry { x: 900., ..own };
+        assert!(library.detach_tile(b, Some(place)).expect("detach"));
+        assert!(library.detach_tile(c, None).expect("detach"));
+        let alone = company(&library);
+        assert_eq!(alone, [vec![a], vec![b], vec![c]]);
+
+        // Whoever left first can only come back once the others are there again.
+        assert!(library.step_tiles(c, Undo).expect("undo").is_some());
+        assert_eq!(company(&library), [vec![a, c], vec![b], vec![a, c]]);
+        assert!(library.step_tiles(b, Undo).expect("undo").is_some());
+        assert_eq!(company(&library), together);
+        assert_eq!(library.tile_group(b).expect("a group").geometry, geometry);
+        assert_eq!(reloaded(&library).groups, library.groups);
+
+        assert!(library.step_tiles(a, Redo).expect("redo").is_some());
+        assert_eq!(library.note(b).expect("note").geometry, place);
+        assert!(library.step_tiles(a, Redo).expect("redo").is_some());
+        assert_eq!(company(&library), alone);
+        assert_eq!(library.step_tiles(a, Redo).expect("no more"), None);
+        assert!(library.step_tiles(a, Undo).expect("undo").is_some());
+
+        let tabs = |group: &mut TileGroup| group.set_layout(GroupLayout::Tabs);
+        library.step_tiles(b, Undo).expect("undo");
+        assert!(library.rearrange_group(a, tabs).expect("arrange"));
+        assert!(!library.rearrange_group(a, tabs).expect("the same"));
+        library.step_tiles(a, Undo).expect("undo");
+        let layout = library.tile_group(a).expect("a group").layout();
+        assert_eq!(layout, GroupLayout::Stack);
+
+        // That they were all closed before is no reason to close the window.
+        assert_eq!(library.step_tiles(c, Undo).expect("no more"), None);
+        assert_eq!(company(&library), together);
+    }
+
+    #[test]
+    fn a_step_that_has_become_impossible_is_left_out() {
+        let (_dir, mut library, [a, b, c]) = library_with_a_group();
+        let place = |left: f64| TilePlace {
+            corner: Some((left, 0.)),
+            width: 300.,
+            height: 200.,
+            shaded: false,
+        };
+        library.remember_tile_place(b, place(0.), place(50.));
+        library.detach_tile(c, None).expect("detach");
+        library.close_tiles(&[c]).expect("close");
+        // It cannot be taken back into the window any more, but that was moved, too.
+        let step = library.step_tiles(a, HistoryStep::Undo).expect("undo");
+        assert_matches!(step, Some(TileStep::Place { to, .. }) if to == place(0.));
+
+        // What cannot be stored right now is not lost.
+        library.detach_tile(b, None).expect("detach");
+        library.set_read_only(true);
+        let step = library.step_tiles(a, HistoryStep::Undo);
+        assert_matches!(step, Err(CoreError::DataDirBusy));
+        library.set_read_only(false);
+        let step = library.step_tiles(a, HistoryStep::Undo).expect("undo");
+        assert_matches!(step, Some(TileStep::Windows { .. }));
+        assert_eq!(library.tile_members(b), [a, b]);
     }
 
     #[test]

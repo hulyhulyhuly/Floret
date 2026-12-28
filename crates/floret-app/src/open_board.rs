@@ -19,6 +19,15 @@ pub enum HistoryStep {
     Redo,
 }
 
+impl HistoryStep {
+    pub fn reversed(self) -> Self {
+        match self {
+            Self::Undo => Self::Redo,
+            Self::Redo => Self::Undo,
+        }
+    }
+}
+
 /// The links between two notes that are stored with these: from the first one to the second,
 /// and back.
 #[derive(Debug, Clone, PartialEq, Eq)]

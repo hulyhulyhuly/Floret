@@ -321,7 +321,7 @@ impl TileView {
         self.save_bounds(window, cx);
         let id = self.note_id;
         self.app.update(cx, |state, cx| {
-            state.update_tile_group(id, |group| group.set_layout(layout), cx);
+            state.rearrange_tile_group(id, |group| group.set_layout(layout), cx);
         });
     }
 
@@ -667,8 +667,9 @@ mod tests {
 
     use super::*;
     use crate::actions::{CloseWindow, EditInPlace, ToggleTileShade};
-    use crate::state::{AppEvent, TileUnit};
+    use crate::state::AppEvent;
     use crate::test_app::{TestApp, act_and_type, bounds, close, grant_resize, resize, view};
+    use crate::tile_history::TileUnit;
     use crate::views::tile::testing::{act, click_on, frame, front, join, start, title, windows};
     use crate::views::tile::{hide_tile_windows, restore_tile_window, tile_unshaded_min_size};
 

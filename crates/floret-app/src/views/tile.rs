@@ -20,9 +20,10 @@
 //! activated, when its window is activated with nothing focused, and when
 //! the note is clicked.
 //!
-//! Lifecycle: geometry is saved shortly after every move or resize and again
-//! when the window closes or the app quits. A tile left squeezed below the
-//! unshaded minimum is rolled up or grown back once the resize has settled.
+//! Lifecycle: geometry is saved once the window has come to rest after a move or a
+//! resize, which the user can take back then ([`history`]), and again when the window
+//! closes or the app quits. A tile left squeezed below the unshaded minimum is rolled up
+//! or grown back once the resize has settled.
 //! Closing a window un-marks its tiles (`Note::tile_open`), and opening one of them
 //! brings the others back that closed with it. Quitting and hiding the notes keep them
 //! marked, so they reopen at launch or when the notes are shown
@@ -31,6 +32,7 @@
 mod docking;
 mod group;
 mod header;
+mod history;
 mod menu;
 mod tab_drag;
 #[cfg(test)]
@@ -55,7 +57,7 @@ use gpui_kit::{
     WindowBackgroundAppearance, WindowBounds, WindowOptions, div, px, rems, size,
 };
 
-use self::docking::{TileDocking, dock_after_drag};
+use self::docking::{CHECK_INTERVAL, TileDocking, dock_after_drag};
 use self::group::Card;
 pub(crate) use self::group::{stack_linked_tiles, stackable_tiles};
 use self::header::tile_min_width;
@@ -67,11 +69,10 @@ use crate::actions::{
     ToggleTileMarkdown, ToggleTileShade,
 };
 use crate::markdown_plugins::TaskToggleHandler;
-use crate::state::{
-    AppEvent, AppState, FloretAppGlobal, TileFrame, TileLayer, TileUnit, WindowSlot,
-};
+use crate::state::{AppEvent, AppState, FloretAppGlobal, TileFrame, TileLayer, WindowSlot};
 use crate::text::{AppText, tr_app, tr_app_fmt};
 use crate::theme::{NotePalette, note_palette_for, note_text_size, scaled_px};
+use crate::tile_history::{TilePlace, TileUnit};
 use crate::views::command_palette::{CommandPaletteEvent, PaletteContent, PaletteOverlay};
 use crate::views::editor::NoteEditorPane;
 use crate::views::note_links::{LinkPlace, toggle_link};
@@ -83,8 +84,8 @@ use crate::views::{
     TITLE_BAR_HEIGHT_AT_100, note_actions, open_in_slot_with, title_bar_window_options,
 };
 
-/// Geometry is written this long after the last move or resize.
-const GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(600);
+/// A window has come to rest this long after the last move or resize.
+const REST_DELAY: Duration = Duration::from_millis(600);
 /// The lowest unshaded tile at 100 % UI scale; see [`tile_min_width`].
 const TILE_MIN_HEIGHT: f32 = 120.;
 /// The space above and below the text of a note. The plus of a list at the end has to fit in
@@ -147,7 +148,7 @@ fn fitted_tile_size(viewport: Size<Pixels>, shaded: bool, scale: f32) -> Size<Pi
 
 /// Whether `current` differs enough from `target` to justify a window resize
 /// (ignoring sub-pixel rounding on fractional DPI displays).
-fn needs_resize(current: Size<Pixels>, target: Size<Pixels>) -> bool {
+pub(super) fn needs_resize(current: Size<Pixels>, target: Size<Pixels>) -> bool {
     (f32::from(current.width) - f32::from(target.width)).abs() > 1.
         || (f32::from(current.height) - f32::from(target.height)).abs() > 1.
 }
@@ -402,10 +403,16 @@ pub struct TileView {
     /// The tab or the header that the mouse button is held on.
     drag: Option<TileDrag>,
     pub(super) link_strip: Entity<LinkStrip>,
-    /// Bounds not yet written, and what they are those of; flushed by the timer, on
-    /// close and on quit.
+    /// Bounds not yet written, and what they are those of; flushed once the window has
+    /// come to rest, on close and on quit.
     pending_geometry: Option<(TileUnit, NoteGeometry)>,
-    save_geometry: Option<Task<()>>,
+    /// Waits until the window has come to rest.
+    settling: Option<Task<()>>,
+    /// Where it has done that the last time. `None` if whatever has moved or resized it
+    /// since then was not the user.
+    rest: Option<TilePlace>,
+    /// Brings the window back to where it was.
+    going_back: Option<Task<()>>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -492,7 +499,9 @@ impl TileView {
             drag: None,
             link_strip: cx.new(|cx| LinkStrip::new(note_id, window, cx)),
             pending_geometry: None,
-            save_geometry: None,
+            settling: None,
+            rest: None,
+            going_back: None,
             focus_handle,
             _subscriptions: subscriptions,
         };
@@ -500,6 +509,7 @@ impl TileView {
         this.restyle_root(window, cx);
         // In case the opacity setting changed while the window was opening.
         this.sync_opacity(window, cx);
+        this.wait_for_rest(window, cx);
         this
     }
 
@@ -587,6 +597,7 @@ impl TileView {
             }
         });
         self.pending_geometry = None;
+        self.rest = None;
         self.scroll_to_front(cx);
     }
 
@@ -730,7 +741,10 @@ impl TileView {
         match event {
             AppEvent::ConfigChanged => {
                 self.sync_opacity(window, cx);
-                self.fit_min_size(window, cx);
+                if self.fit_min_size(window, cx) {
+                    self.rest = None;
+                    self.wait_for_rest(window, cx);
+                }
                 // Locale changes rename "Untitled".
                 self.window_title.clear();
                 self.sync_window(window, cx);
@@ -747,14 +761,16 @@ impl TileView {
     /// scaled header height, while unshaded tiles grow to at least the scaled
     /// minimum size. The OS minimum is fixed when the window opens, so after
     /// zooming in a small tile could otherwise leave its header controls out
-    /// of reach.
-    fn fit_min_size(&self, window: &mut Window, cx: &App) {
+    /// of reach. Returns whether the window gets another size.
+    fn fit_min_size(&self, window: &mut Window, cx: &App) -> bool {
         let scale = self.app.read(cx).config().ui_scale;
         let viewport = window.viewport_size();
         let fitted = fitted_tile_size(viewport, self.is_shaded(cx), scale);
-        if needs_resize(viewport, fitted) {
+        let is_unfit = needs_resize(viewport, fitted);
+        if is_unfit {
             window.resize(fitted);
         }
+        is_unfit
     }
 
     // ----- Geometry ------------------------------------------------------
@@ -772,44 +788,54 @@ impl TileView {
             }
         }
         let geometry = persistable_geometry(&frame, raw, self.pending_unshade_height, scale);
-        let collapsed = !frame.shaded
-            && self.pending_unshade_height.is_none()
-            && is_collapsed(raw.height, scale);
         self.pending_geometry = (frame.geometry != geometry).then_some((frame.unit, geometry));
-        if self.pending_geometry.is_none() && !collapsed {
-            self.save_geometry = None;
-            return;
-        }
-        // Restarted by every change, so it runs once a drag has come to rest.
-        self.save_geometry = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(GEOMETRY_SAVE_DELAY).await;
-            this.update_in(cx, |this, window, cx| {
-                this.flush_geometry(cx);
-                this.enforce_min_size(window, cx);
-            })
-            .ok();
+        self.wait_for_rest(window, cx);
+    }
+
+    /// Calls [`Self::on_rest`] once the window has not moved for a while and the user has let
+    /// go of it. Begins anew with every call.
+    fn wait_for_rest(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.settling = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut rested = Duration::ZERO;
+            while rested < REST_DELAY {
+                cx.background_executor().timer(CHECK_INTERVAL).await;
+                // Also after that: a tile that is let go may still line up with others.
+                rested = if history::is_held() {
+                    Duration::ZERO
+                } else {
+                    rested + CHECK_INTERVAL
+                };
+            }
+            this.update_in(cx, Self::on_rest).ok();
         }));
+    }
+
+    fn on_rest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_geometry(cx);
+        if self.enforce_min_size(window, cx) {
+            self.rest_here(window, cx);
+        }
     }
 
     /// Rolls up or grows back a tile the user resized below its minimum. The
     /// OS lets them: it only knows the size of a rolled-up tile, at the UI scale
     /// the tile was opened with. Only called once the bounds have settled, so it
-    /// does not fight the drag.
-    fn enforce_min_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// does not fight the drag. Returns whether they are final, and not those of a
+    /// tile that is about to grow back.
+    fn enforce_min_size(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.pending_unshade_height.is_some() {
-            return;
+            return true;
         }
         let scale = self.app.read(cx).config().ui_scale;
         let height = window_geometry(window).height;
         if !self.is_shaded(cx) && reads_as_rolled_up(height, scale) {
-            self.set_shaded(true, window, cx);
-        } else {
-            self.fit_min_size(window, cx);
+            self.shade(true, window, cx);
+            return true;
         }
+        !self.fit_min_size(window, cx)
     }
 
     fn flush_geometry(&mut self, cx: &mut App) {
-        self.save_geometry = None;
         let Some((unit, geometry)) = self.pending_geometry.take() else {
             return;
         };
@@ -825,11 +851,12 @@ impl TileView {
         });
     }
 
-    /// Writes the bounds of the window now. What becomes of a window that notes join or
-    /// leave starts out from those that are stored.
+    /// Writes the bounds of the window now, before something else is done to it. What
+    /// becomes of a window that notes join or leave starts out from those that are stored.
     fn save_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_bounds_changed(window, cx);
         self.flush_geometry(cx);
+        self.rest_here(window, cx);
     }
 
     /// The user closed the window: keep its last position and edits, and
@@ -877,10 +904,16 @@ impl TileView {
         // latest unshaded height, and unshading records any move or width
         // change made while rolled up (preserving its stored unshaded height).
         self.save_bounds(window, cx);
+        self.shade(shaded, window, cx);
+    }
+
+    /// [`Self::set_shaded`] for bounds that are stored already.
+    fn shade(&mut self, shaded: bool, window: &mut Window, cx: &mut Context<Self>) {
         let note_id = self.note_id;
         self.app
             .update(cx, |state, cx| state.set_tile_shaded(note_id, shaded, cx));
         self.sync_window(window, cx);
+        self.rest_here(window, cx);
     }
 
     fn toggle_shaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1390,6 +1423,8 @@ impl Render for TileView {
             .on_action(cx.listener(Self::on_close))
             .on_action(cx.listener(Self::on_open_in_main))
             .on_action(cx.listener(Self::on_toggle_shade))
+            .on_action(cx.listener(Self::on_undo))
+            .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_toggle_on_top))
             .on_action(cx.listener(Self::on_toggle_desktop))
             .on_action(cx.listener(Self::on_copy))
@@ -1417,6 +1452,7 @@ impl Render for TileView {
                 this.capture_any_mouse_down(cx.listener(
                     |this, event: &MouseDownEvent, window, cx| {
                         if event.button == MouseButton::Left {
+                            this.before_drag(window, cx);
                             snap_after_drag(this.note_id, window, cx);
                             dock_after_drag(this.note_id, window, cx);
                         }
@@ -1476,14 +1512,14 @@ mod tests {
         // The OS only knows the minimum from when the tile opened.
         let os_min_width = tile_min_width(1.);
         resize(window, size(os_min_width, px(150.)), cx);
-        app.wait(GEOMETRY_SAVE_DELAY, cx);
+        app.wait(REST_DELAY, cx);
         assert_eq!(grant_resize(window, cx), tile_unshaded_min_size(1.5));
 
         cx.dispatch_action(window, ToggleTileShade);
         cx.run_until_parked();
         let rolled_up = grant_resize(window, cx);
         resize(window, size(os_min_width, rolled_up.height), cx);
-        app.wait(GEOMETRY_SAVE_DELAY, cx);
+        app.wait(REST_DELAY, cx);
         assert_eq!(grant_resize(window, cx), rolled_up);
     }
 

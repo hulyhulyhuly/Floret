@@ -203,7 +203,7 @@ impl TileView {
         // The window gets the size that is stored.
         self.save_bounds(window, cx);
         self.app.update(cx, |state, cx| {
-            state.update_tile_group(note, |group| group.move_member(note, to), cx);
+            state.rearrange_tile_group(note, |group| group.move_member(note, to), cx);
         });
     }
 

@@ -13,7 +13,7 @@
 //!
 //! [`TILE_GROUPS_FILE_NAME`]: crate::storage::TILE_GROUPS_FILE_NAME
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -180,6 +180,31 @@ impl TileGroup {
         self.members.iter().position(|member| *member == note)
     }
 
+    /// This group with the notes that were in it `earlier`, which share it as they did then.
+    /// The window stays where it is, and in its layer.
+    fn with_members_of(&self, earlier: &Self) -> Self {
+        let is_collapsed = |note: &&NoteId| {
+            let group = if self.contains(**note) { self } else { earlier };
+            group.is_collapsed(**note)
+        };
+        Self {
+            layout: earlier.layout,
+            members: earlier.members.clone(),
+            geometry: NoteGeometry {
+                x: self.geometry.x,
+                y: self.geometry.y,
+                ..earlier.geometry
+            },
+            collapsed_members: earlier
+                .members
+                .iter()
+                .filter(is_collapsed)
+                .copied()
+                .collect(),
+            ..self.clone()
+        }
+    }
+
     /// Makes room for one more: behind tabs, a window has the size of the largest tile,
     /// and a stack has the height of all of them.
     fn grow_for(&mut self, guest: &Note) {
@@ -251,6 +276,92 @@ pub struct Joined {
     pub group: GroupId,
     /// Notes whose own groups have ended, because the others are in this one now.
     pub left_over: Vec<LastMember>,
+}
+
+/// The windows that some notes have for their tiles, for the way back to them. Nobody else is
+/// in there.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TileWindows {
+    shared: Vec<TileGroup>,
+    /// Notes with a window of their own, and its bounds.
+    own: Vec<(NoteId, NoteGeometry)>,
+    /// Notes whose tiles are closed.
+    closed: Vec<NoteId>,
+}
+
+impl TileWindows {
+    /// Those of `notes`. Whoever shares a window with one of them has to be there, too.
+    pub fn of<'a>(notes: impl IntoIterator<Item = &'a Note>, groups: &TileGroups) -> Self {
+        let mut windows = Self::default();
+        for note in notes {
+            match groups.of(note.id) {
+                Some(group) if windows.shared.iter().any(|other| other.id == group.id) => {}
+                Some(group) => windows.shared.push(group.clone()),
+                None if note.tile_open => windows.own.push((note.id, note.geometry)),
+                None => windows.closed.push(note.id),
+            }
+        }
+        windows
+    }
+
+    /// All notes that this is about.
+    pub fn notes(&self) -> impl Iterator<Item = NoteId> {
+        let shared = self.shared.iter().flat_map(|group| &group.members);
+        let own = self.own.iter().map(|(note, _)| note);
+        shared.chain(own).chain(&self.closed).copied()
+    }
+
+    /// Those whose tiles are closed.
+    pub fn closed(&self) -> &[NoteId] {
+        &self.closed
+    }
+
+    /// Whether every note shares its window with the same others in both.
+    pub(crate) fn has_same_company_as(&self, other: &Self) -> bool {
+        let company = |windows: &Self| {
+            let shared = windows.shared.iter().map(|group| &group.members[..]);
+            let own = windows
+                .own
+                .iter()
+                .map(|(note, _)| std::slice::from_ref(note));
+            let open: BTreeSet<_> = shared
+                .chain(own)
+                .map(|notes| BTreeSet::from_iter(notes.iter().copied()))
+                .collect();
+            let closed: BTreeSet<_> = windows.closed.iter().copied().collect();
+            (open, closed)
+        };
+        company(self) == company(other)
+    }
+
+    /// The bounds of the window with `note` in it.
+    fn bounds_mut(&mut self, note: NoteId) -> Option<&mut NoteGeometry> {
+        let mut shared = self.shared.iter_mut();
+        let mut own = self.own.iter_mut();
+        shared
+            .find(|group| group.contains(note))
+            .map(|group| &mut group.geometry)
+            .or_else(|| {
+                let own = own.find(|(other, _)| *other == note);
+                own.map(|(_, geometry)| geometry)
+            })
+    }
+
+    /// The same with the window of `note` in the place that it has in `now`.
+    pub(crate) fn with_place_of(mut self, note: NoteId, mut now: Self) -> Self {
+        if let (Some(place), Some(now)) = (self.bounds_mut(note), now.bounds_mut(note)) {
+            (place.x, place.y) = (now.x, now.y);
+        }
+        self
+    }
+
+    /// Has `note` say about its own tile what it said then.
+    pub(crate) fn restore(&self, note: &mut Note) {
+        note.tile_open = !self.closed.contains(&note.id);
+        if let Some((_, geometry)) = self.own.iter().find(|(own, _)| *own == note.id) {
+            note.geometry = *geometry;
+        }
+    }
 }
 
 /// All groups of a library. A note is in at most one of them.
@@ -448,6 +559,23 @@ impl TileGroups {
             group.remove(note);
         }
         self.closed.retain(|group| group.members.len() > 1);
+    }
+
+    /// Puts the notes of `windows` into the groups that they have there. One that has been
+    /// there all the time only gets its members back.
+    pub(crate) fn restore(&mut self, windows: &TileWindows) {
+        let notes: HashSet<_> = windows.notes().collect();
+        let is_about =
+            |group: &mut TileGroup| group.members.iter().any(|note| notes.contains(note));
+        let now: Vec<_> = self.open.extract_if(.., is_about).collect();
+        for note in &notes {
+            self.forget_closed(*note);
+        }
+        for earlier in &windows.shared {
+            let group = now.iter().find(|group| group.id == earlier.id);
+            let restored = group.map(|group| group.with_members_of(earlier));
+            self.open.push(restored.unwrap_or_else(|| earlier.clone()));
+        }
     }
 
     /// Ends a group. Each of its notes has a window of its own again.
@@ -779,6 +907,50 @@ mod tests {
         let (forgotten, remembered) = firsts.split_at(2);
         assert!(!forgotten.iter().any(is_remembered));
         assert!(remembered.iter().all(is_remembered));
+    }
+
+    #[test]
+    fn a_window_gets_back_who_was_in_it_and_nothing_else() {
+        let [a, b, c, d] = tiles();
+        let mut groups = TileGroups::default();
+        let joined = groups.join(&a, &[&b, &c], Some(GroupLayout::Stack), Side::After);
+        let id = joined.expect("join").group;
+        let group = groups.get_mut(id).expect("the group");
+        group.set_collapsed(b.id, true);
+        let before = TileWindows::of([&a, &b, &c, &d], &groups);
+        assert_eq!(before.shared.len(), 1);
+        assert_eq!(before.own, [(d.id, d.geometry)]);
+
+        groups.leave(b.id);
+        let joined = groups.join(&a, &[&d], Some(GroupLayout::Tabs), Side::Before);
+        joined.expect("join");
+        let group = groups.get_mut(id).expect("the group");
+        // What has been done to it since then is no matter of who is in it.
+        group.set_collapsed(a.id, true);
+        group.always_on_top = true;
+        group.geometry.x = 700.;
+        let after = TileWindows::of([&d, &c, &b, &a], &groups);
+        assert!(!after.has_same_company_as(&before));
+
+        groups.restore(&before);
+        let restored = TileWindows::of([&d, &c, &b, &a], &groups);
+        assert!(restored.has_same_company_as(&before));
+        let group = groups.get(id).expect("the group");
+        assert_eq!(group.members(), [a.id, b.id, c.id]);
+        assert_eq!(group.layout(), GroupLayout::Stack);
+        assert_eq!(size(&groups, &a), (300., 600.));
+        assert!(group.is_collapsed(a.id) && group.is_collapsed(b.id));
+        assert!(group.always_on_top);
+        assert_eq!(group.geometry.x, 700.);
+
+        // One that has ended begins again as it was.
+        let before = TileWindows::of([&a, &b, &c], &groups);
+        let ended = groups.get(id).expect("the group").clone();
+        groups.leave(a.id);
+        groups.leave(b.id);
+        assert!(groups.is_empty());
+        groups.restore(&before);
+        assert_eq!(groups.get(id), Some(&ended));
     }
 
     #[test]

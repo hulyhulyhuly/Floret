@@ -33,6 +33,7 @@ mod state;
 mod test_app;
 mod text;
 mod theme;
+mod tile_history;
 mod updates;
 mod views;
 

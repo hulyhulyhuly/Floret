@@ -1,23 +1,24 @@
 //! Where tiles stand on the desktop: finds a place for one that opens, next to another one
-//! if a link has led there, puts those of linked notes next to each other, and lines up a
-//! tile that is moved close to another one or to the edge of the screen.
+//! if a link has led there, puts those of linked notes next to each other, lines up a tile
+//! that is moved close to another one or to the edge of the screen, and brings one back to
+//! where it was.
 //!
-//! GPUI moves no windows, so the last two work through [`floret_platform::placement`],
+//! GPUI moves no windows, so the last three work through [`floret_platform::placement`],
 //! and only on Windows and macOS.
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use floret_core::model::{NoteGeometry, NoteId};
-use floret_platform::placement::{self, ScreenRect, UserInput};
+use floret_platform::placement::{self, Placement, ScreenRect, UserInput};
 use floret_platform::window_ext::{self, RawWindowHandle, WindowCapabilities};
 use gpui_kit::{
-    AnyWindowHandle, App, AsyncWindowContext, Bounds, DisplayId, Pixels, Window, point, px,
+    AnyWindowHandle, App, AsyncWindowContext, Bounds, DisplayId, Pixels, Size, Window, point, px,
 };
 
 use crate::state::{FloretAppGlobal, TileLayer};
 use crate::theme::scaled_px;
-use crate::views::tile::{open_tile_window, restore_tile_window, tile_window_size};
+use crate::views::tile::{needs_resize, open_tile_window, restore_tile_window, tile_window_size};
 use crate::views::tile_links::TileLinks;
 use crate::views::window_place::{cascaded, hides, place_again};
 use crate::views::{TITLE_BAR_HEIGHT_AT_100, beside};
@@ -367,6 +368,94 @@ unsafe fn line_up(
     if let Some(place) = placement::snapped(let_go.window, &others, let_go.screen, reach, gap) {
         // SAFETY: as above.
         unsafe { placement::move_window(tile, place, false) }?;
+    }
+    Ok(())
+}
+
+// ----- Going back ----------------------------------------------------------
+
+/// The upper left corner of what the user sees of `window`, in the units of [`ScreenRect`].
+/// `None` where the system tells nobody.
+pub(super) fn corner_of(window: &Window) -> Option<(f64, f64)> {
+    if !WindowCapabilities::current().placement {
+        return None;
+    }
+    let handle = window_ext::raw_handle(window).ok()?;
+    // SAFETY: nobody can close the window as long as it is borrowed.
+    match unsafe { placement::placement(handle) } {
+        Ok(Placement { window, .. }) => Some((window.left, window.top)),
+        Err(error) => {
+            tracing::warn!(%error, "cannot tell where the tile is");
+            None
+        }
+    }
+}
+
+/// Moves the tile of the window of `cx` to a `corner` where it was before, and gives it the
+/// `size` that it had there.
+///
+/// It stays where it is if it would be on no screen there: one that has been unplugged, for
+/// example.
+pub(super) async fn bring_to(
+    corner: Option<(f64, f64)>,
+    size: Size<Pixels>,
+    cx: &mut AsyncWindowContext,
+) {
+    // First of all, because a logical pixel can be of another size on the screen there.
+    move_to(corner, size, cx);
+    cx.update(|window, _| {
+        if needs_resize(window.viewport_size(), size) {
+            window.resize(size);
+        }
+    })
+    .ok();
+    // Systems do that a little later, and it is up to them which corner stays.
+    cx.background_executor().timer(DRAG_CHECK_INTERVAL).await;
+    move_to(corner, size, cx);
+}
+
+/// Moves the window of `cx` to `corner`, where it is about to have this `size`.
+///
+/// Must run outside of updates; see [`placement`].
+fn move_to(corner: Option<(f64, f64)>, size: Size<Pixels>, cx: &mut AsyncWindowContext) {
+    let Some(corner) = corner else {
+        return;
+    };
+    let Ok(Ok(tile)) = cx.update(|window, _| window_ext::raw_handle(window)) else {
+        return;
+    };
+    // SAFETY: as in `gather_linked_tiles`.
+    if let Err(error) = unsafe { put_corner(tile, corner, size) } {
+        tracing::warn!(%error, "could not bring the tile back to where it was");
+    }
+}
+
+/// Moves `tile` to `corner`, unless its title could not be seen there.
+///
+/// Must run outside of updates; see [`placement`].
+///
+/// # Safety
+///
+/// As for [`placement::placement`].
+unsafe fn put_corner(
+    tile: RawWindowHandle,
+    corner: (f64, f64),
+    size: Size<Pixels>,
+) -> floret_platform::Result<()> {
+    // Twice, for the reason given in `gather_linked_tiles`.
+    for _ in 0..2 {
+        // SAFETY: forwarded from this function's own contract.
+        let Placement { logical_pixel, .. } = unsafe { placement::placement(tile) }?;
+        let title = ScreenRect {
+            left: corner.0,
+            top: corner.1,
+            width: f64::from(size.width) * logical_pixel,
+            height: f64::from(TITLE_BAR_HEIGHT_AT_100) * logical_pixel,
+        };
+        if placement::is_on_screen(title)? {
+            // SAFETY: as above.
+            unsafe { placement::move_window(tile, corner, false) }?;
+        }
     }
     Ok(())
 }

@@ -26,7 +26,7 @@ use super::{
     moved_to, remove_file, set_aside_corrupt, strip_bom, tile_groups, write_atomic,
 };
 use crate::error::{CoreError, Result};
-use crate::groups::{GroupLayout, LastMember, Side, TileGroups, place_outside};
+use crate::groups::{GroupLayout, LastMember, Side, TileGroups, TileWindows, place_outside};
 use crate::links::{self, NoteLink};
 use crate::model::{CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind};
 use crate::time::later_than;
@@ -821,6 +821,38 @@ impl FsNoteStore {
             notes.extend(self.leave_window_unlocked(last)?);
         }
         self.store_tiles_unlocked(&stored, groups, notes)
+    }
+
+    /// Puts notes back into the windows that they had: `to`, as long as each of them shares
+    /// its window with the same others as in `from`. Returns `None` if that is not so.
+    ///
+    /// The window with `anchor` in it stays where it is. The others open where they were.
+    pub fn restore_tile_windows(
+        &self,
+        from: &TileWindows,
+        to: &TileWindows,
+        anchor: NoteId,
+    ) -> Result<Option<TileChange>> {
+        let _guard = self.write_guard()?;
+        let stored = self.tile_groups_unlocked()?;
+        let notes: Result<Vec<_>> = from.notes().map(|id| self.load_unlocked(id)).collect();
+        let notes = match notes {
+            Err(CoreError::NoteNotFound(_)) => return Ok(None),
+            notes => notes?,
+        };
+        let now = TileWindows::of(&notes, &stored);
+        if !now.has_same_company_as(from) {
+            return Ok(None);
+        }
+        let windows = to.clone().with_place_of(anchor, now);
+        let mut groups = stored.clone();
+        groups.restore(&windows);
+        let mut changed = Vec::new();
+        for note in &notes {
+            changed.extend(self.edit_tile_unlocked(note.id, |note| windows.restore(note))?);
+        }
+        self.store_tiles_unlocked(&stored, groups, changed)
+            .map(Some)
     }
 
     /// The last step of a change that has stored `notes` already.
@@ -2324,6 +2356,67 @@ mod tests {
         assert!(store.tile_groups().expect("groups").is_empty());
         assert_eq!(ids.map(place), before);
         assert!(!store.close_tiles(&ids).expect("closed already").changed);
+    }
+
+    #[test]
+    fn tiles_go_back_to_the_windows_that_they_had() {
+        let (_dir, store) = store();
+        let [a, b, c]: [Note; 3] = std::array::from_fn(|index| {
+            let mut note = Note::new("note");
+            note.geometry.x = 1000. * index as f32;
+            note.tile_open = index < 2;
+            store.save(&note).expect("save");
+            note
+        });
+        let ids = [a.id, b.id, c.id];
+        let windows = || {
+            let notes = ids.map(|id| store.load(id).expect("load"));
+            TileWindows::of(&notes, &store.tile_groups().expect("groups"))
+        };
+        let place = |id| store.load(id).expect("load").geometry;
+        let before = windows();
+        store
+            .join_tiles(a.id, &[b.id, c.id], Some(GroupLayout::Tabs), Side::After)
+            .expect("join");
+        let after = windows();
+        // The window has been moved since then.
+        let moved = store.update_tile_groups(|groups| {
+            groups.of_mut(a.id).expect("the group").geometry.y = 500.;
+            Ok::<_, CoreError>(())
+        });
+        moved.expect("move");
+
+        let change = store
+            .restore_tile_windows(&after, &before, a.id)
+            .expect("restore")
+            .expect("nothing speaks against it");
+        assert!(change.changed && change.groups.is_empty());
+        let there = NoteGeometry {
+            y: 500.,
+            ..a.geometry
+        };
+        assert_eq!(place(a.id), there, "that is the one that stays");
+        assert_eq!(place(b.id), b.geometry);
+        let is_open = ids.map(|id| store.load(id).expect("load").tile_open);
+        assert_eq!(is_open, [true, true, false], "the last one was none before");
+
+        // And forth again. This time, the other one stays.
+        let change = store
+            .restore_tile_windows(&before, &after, b.id)
+            .expect("restore")
+            .expect("nothing speaks against it");
+        assert_eq!(members(&store), ids);
+        let window = change.groups.of(c.id).expect("the group").geometry;
+        assert_eq!((window.x, window.y), (b.geometry.x, b.geometry.y));
+
+        // Not if somebody has left, or is gone.
+        store.close_tiles(&[c.id]).expect("close");
+        let restored = store.restore_tile_windows(&after, &before, a.id);
+        assert_eq!(restored.expect("read"), None);
+        assert_eq!(members(&store), [a.id, b.id]);
+        store.delete(c.id, DeleteMode::Permanent).expect("delete");
+        let restored = store.restore_tile_windows(&after, &before, a.id);
+        assert_eq!(restored.expect("read"), None);
     }
 
     #[test]
