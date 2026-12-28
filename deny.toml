@@ -16,7 +16,13 @@ yanked = "deny"
 # Of crates that nobody looks after any more, only those that Floret names itself: it can
 # replace them, and cannot replace what GPUI is built with.
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    # One message can cut a program off from D-Bus. On the bus of the user's session, only
+    # their own programs can send it, and those could just as well end Floret. On the one of
+    # the system, GPUI only hears that the computer sleeps or saves power, which Floret does
+    # not use. zbus 5, which GPUI needs, has no corrected version.
+    "RUSTSEC-2026-0724",
+]
 
 [licenses]
 # The same licenses as in about.toml, which writes THIRD-PARTY-LICENSES.txt.
