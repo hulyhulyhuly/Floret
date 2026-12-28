@@ -94,12 +94,12 @@ pub(crate) fn open_in_slot_with<V: Render + 'static>(
         options.icon = crate::assets::brand_window_icon(cx.theme().is_dark());
     }
     let wanted = match options.window_bounds {
-        Some(WindowBounds::Windowed(bounds)) => Some(bounds.size),
+        Some(WindowBounds::Windowed(bounds)) => Some(bounds),
         _ => None,
     };
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
         if let Some(wanted) = wanted {
-            insist_on_size(wanted, window);
+            insist_on_size(wanted.size, window);
         }
         build(window, cx)
     });
@@ -111,6 +111,9 @@ pub(crate) fn open_in_slot_with<V: Render + 'static>(
                 None
             }
         };
+        if let (Some(handle), Some(wanted)) = (handle, wanted) {
+            window_place::insist_on_place(handle, wanted.origin, cx);
+        }
         cx.update(|cx| {
             state.update(cx, |state, cx| state.finish_open_window(slot, handle, cx));
             if let Some(handle) = handle

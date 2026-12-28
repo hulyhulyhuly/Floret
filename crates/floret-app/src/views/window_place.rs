@@ -2,8 +2,10 @@
 //! top of another one of their kind.
 
 use floret_core::model::NoteGeometry;
-use floret_platform::window_ext;
-use gpui_kit::{App, Bounds, DisplayId, Pixels, Window, point, px, size};
+use floret_platform::{placement, window_ext};
+use gpui_kit::{
+    AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Pixels, Point, Window, point, px, size,
+};
 
 use crate::theme::scaled_px;
 
@@ -12,6 +14,11 @@ use crate::theme::scaled_px;
 const CASCADE_STEP: f32 = 40.;
 /// How often it is moved before that is given up.
 const MAX_CASCADE_STEPS: u16 = 200;
+/// GPUI has to know how wide the frame of a new window is to put it in its place. On Windows,
+/// it takes the one that the window would have on the primary display.
+const MISJUDGES_FRAMES: bool = cfg!(target_os = "windows");
+/// More than that makes no difference.
+const WIDEST_FRAME: Pixels = px(20.);
 
 /// Where a window opens that had the bounds `saved`, and on which display. `None` if its
 /// title bar, which is `bar_height` tall and which it is dragged by, is on none any more (a
@@ -129,9 +136,59 @@ pub(crate) fn measure_frame(window: &Window) {
     }
 }
 
+/// Brings a new `window` to where it was `wanted`, if it has opened a little beside that: on
+/// a display with another scale than the primary one. It would be stored there, and move a
+/// little further with every start.
+///
+/// Must run outside of updates; see [`placement`].
+pub(crate) fn insist_on_place(window: AnyWindowHandle, wanted: Point<Pixels>, cx: &AsyncApp) {
+    if !MISJUDGES_FRAMES {
+        return;
+    }
+    let found = cx.update(|cx| {
+        window.update(cx, |_, window, _| {
+            measure_frame(window);
+            let offset = frame_error(wanted, window.window_bounds().get_bounds().origin)?;
+            Some((window_ext::raw_handle(window).ok()?, offset))
+        })
+    });
+    let Ok(Some((handle, offset))) = found else {
+        return;
+    };
+    // SAFETY: GPUI destroys windows only on this thread, inside updates, and nothing runs
+    // between taking the handle above and these calls, so the window is still alive.
+    let result = unsafe { placement::placement(handle) }.and_then(|now| {
+        let left = now.window.left + f64::from(offset.x) * now.logical_pixel;
+        let top = now.window.top + f64::from(offset.y) * now.logical_pixel;
+        // SAFETY: as above.
+        unsafe { placement::move_window(handle, (left, top), false) }
+    });
+    if let Err(error) = result {
+        tracing::debug!(%error, "cannot correct where a window has opened");
+    }
+}
+
+/// How far a window at `now` is from where it was `wanted`, if that can be because of its
+/// frame. One that is somewhere else was not to be seen where it was wanted.
+fn frame_error(wanted: Point<Pixels>, now: Point<Pixels>) -> Option<Point<Pixels>> {
+    let offset = wanted - now;
+    let distance = offset.x.abs().max(offset.y.abs());
+    (distance > px(0.5) && distance < WIDEST_FRAME).then_some(offset)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_window_that_has_just_missed_its_place_is_corrected() {
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        let wanted = at(-1492., 300.);
+        assert_eq!(frame_error(wanted, at(-1495., 299.)), Some(at(3., 1.)));
+        // As good as a display with 150 % can do it.
+        assert_eq!(frame_error(wanted, at(-1492.33, 300.)), None);
+        assert_eq!(frame_error(wanted, at(760., 440.)), None, "in the middle");
+    }
 
     #[test]
     fn a_window_comes_back_to_the_display_it_was_on() {
