@@ -3,18 +3,18 @@
 //! The board takes the place of the editor and the preview. A note that the user wants to
 //! see while it is there is shown by its card, or next to the board if it has none.
 
-use floret_core::model::{NoteId, ViewMode};
+use floret_core::model::NoteId;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
     ActiveTheme as _, ResizableState, Sizable as _, h_resizable, resizable_panel, v_flex,
 };
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, IntoElement as _,
-    ParentElement as _, Pixels, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Pixels, Styled as _, Subscription, Window, div,
 };
 
 use super::MainWindow;
-use crate::actions::{CloseNoteBesideBoard, NewNote, ShortcutId, ShowBoard};
+use crate::actions::{CloseNoteBesideBoard, ShortcutId, ShowBoard};
 use crate::assets::Lucide;
 use crate::text::{AppText, tr_app, tr_app_fmt};
 use crate::theme::ui_rems;
@@ -34,6 +34,18 @@ pub(super) struct BoardPane {
     shows_note: bool,
     split: Entity<ResizableState>,
     _events: Subscription,
+}
+
+impl BoardPane {
+    /// Whether the active note is shown next to the board.
+    pub const fn shows_note(&self) -> bool {
+        self.shows_note
+    }
+
+    pub fn add_new_note(&self, cx: &mut Context<MainWindow>) {
+        self.view
+            .update(cx, |board, cx| board.new_note_in_sight(cx));
+    }
 }
 
 impl MainWindow {
@@ -57,7 +69,7 @@ impl MainWindow {
             self.editor.update(cx, |editor, cx| editor.flush(cx));
             let is_open = self.app.update(cx, |state, cx| {
                 let is_open = state.open_board(None, cx);
-                state.set_shows_board(is_open);
+                state.set_shows_board(is_open, cx);
                 is_open
             });
             if !is_open {
@@ -86,7 +98,8 @@ impl MainWindow {
     pub(super) fn leave_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.board.take() {
             pane.view.update(cx, |board, cx| board.close(cx));
-            self.app.update(cx, |state, _| state.set_shows_board(false));
+            self.app
+                .update(cx, |state, cx| state.set_shows_board(false, cx));
             // What had the focus may be gone with it.
             window.focus(&self.focus_handle, cx);
             cx.notify();
@@ -123,7 +136,12 @@ impl MainWindow {
         }
     }
 
-    fn edit_beside_board(&mut self, note: NoteId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_beside_board(
+        &mut self,
+        note: NoteId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(pane) = &mut self.board {
             pane.shows_note = true;
             self.app
@@ -131,16 +149,6 @@ impl MainWindow {
             self.editor
                 .update(cx, |editor, cx| editor.focus(window, cx));
             cx.notify();
-        }
-    }
-
-    /// Puts the focus where the text of the active note is.
-    pub(super) fn focus_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.app.read(cx).view_mode() == ViewMode::Preview {
-            window.focus(&self.focus_handle, cx);
-        } else {
-            self.editor
-                .update(cx, |editor, cx| editor.focus(window, cx));
         }
     }
 
@@ -156,28 +164,24 @@ impl MainWindow {
     }
 
     /// Shows the active note if that was asked for from outside of this window.
-    pub(super) fn show_wanted_note(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn show_wanted_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.app.update(cx, |state, _| state.take_wanted_note()) {
             self.show_active_note(cx);
+            if self.board.is_none() {
+                self.focus_text(window, cx);
+            }
         }
     }
 
-    pub(super) fn add_to_board(&mut self, note: NoteId, cx: &mut Context<Self>) {
+    pub(super) fn add_to_board(&mut self, notes: &[NoteId], cx: &mut Context<Self>) {
         if let Some(pane) = &self.board {
             pane.view.update(cx, |board, cx| {
-                board.add_notes(&[note], cx);
-                board.show_note(note, cx);
+                board.add_notes(notes, cx);
+                if let [note] = notes {
+                    // It may have been there already.
+                    board.show_note(*note, cx);
+                }
             });
-        }
-    }
-
-    /// The key for a new note. On a board it gets a card.
-    pub(super) fn on_new_note(&mut self, _: &NewNote, _: &mut Window, cx: &mut Context<Self>) {
-        match &self.board {
-            Some(pane) => pane
-                .view
-                .update(cx, |board, cx| board.new_note_in_sight(cx)),
-            None => cx.propagate(),
         }
     }
 
@@ -220,14 +224,22 @@ impl MainWindow {
         let Some(note) = note.filter(|_| pane.shows_note) else {
             return Some(view.into_any_element());
         };
+        let rem = cx.theme().font_size;
+        let width = |at_100: f32| ui_rems(at_100).to_pixels(rem);
+        let room = self.workspace_width(window, cx);
+        let has_room = room >= width(MIN_BOARD_WIDTH + MIN_NOTE_WIDTH);
+        let room = if has_room {
+            let sizes = split.read(cx).sizes();
+            sizes.get(1).copied().unwrap_or_else(|| width(NOTE_WIDTH))
+        } else {
+            room
+        };
         let note = v_flex()
             .size_full()
             .min_w_0()
-            .child(self.render_note_header(&note, window, cx))
+            .child(self.render_note_header(&note, room, window, cx))
             .child(div().flex_1().min_h_0().child(self.editor.clone()));
-        let rem = cx.theme().font_size;
-        let width = |at_100: f32| ui_rems(at_100).to_pixels(rem);
-        if self.workspace_width(window, cx) < width(MIN_BOARD_WIDTH + MIN_NOTE_WIDTH) {
+        if !has_room {
             return Some(note.into_any_element());
         }
         let line = cx.theme().border;
@@ -253,13 +265,6 @@ impl MainWindow {
         Some(panes.into_any_element())
     }
 
-    /// How wide everything next to the list of notes is.
-    fn workspace_width(&self, window: &Window, cx: &Context<Self>) -> Pixels {
-        let sizes = self.layout.read(cx).sizes();
-        let list = sizes.first().filter(|_| self.sidebar_visible);
-        window.viewport_size().width - list.copied().unwrap_or(px(0.))
-    }
-
     /// Takes the note next to the board away again. For the header of that note.
     pub(super) fn close_beside_button(&self, cx: &mut Context<Self>) -> Option<Button> {
         self.board.as_ref()?;
@@ -272,7 +277,6 @@ impl MainWindow {
         Some(button)
     }
 
-    #[cfg(test)]
     pub(crate) fn board_view(&self) -> Option<&Entity<BoardView>> {
         self.board.as_ref().map(|pane| &pane.view)
     }
@@ -292,17 +296,17 @@ impl MainWindow {
 mod tests {
     use floret_core::config::AppConfig;
     use floret_core::storage::DeleteMode;
-    use gpui_kit::{Modifiers, TestAppContext, size};
+    use gpui_kit::{Modifiers, TestAppContext, px, size};
 
     use super::*;
-    use crate::actions::SetEditMode;
+    use crate::actions::{NewNote, SetEditMode};
     use crate::test_app::{bounds, click, close, resize, view};
     use crate::views::board::testing::Shown;
 
     /// Whether the board is drawn, and whether a note is.
     fn drawn(shown: &Shown, cx: &mut TestAppContext) -> (bool, bool) {
         let mut is_drawn = |selector| bounds(shown.window, selector, cx).is_some();
-        (is_drawn("board"), is_drawn("note-delete"))
+        (is_drawn("board"), is_drawn("note-more"))
     }
 
     fn click_row(shown: &Shown, index: usize, cx: &mut TestAppContext) {
@@ -336,10 +340,10 @@ mod tests {
         shown.click((100., 14.), Modifiers::none(), cx);
         shown.keys("enter", cx);
         assert_eq!(drawn(&shown, cx), (true, true));
-        for (width, has_room) in [(880., true), (760., false), (640., false)] {
+        for (width, has_room) in [(960., true), (760., false), (640., false)] {
             resize(shown.window, size(px(width), px(600.)), cx);
             assert_eq!(drawn(&shown, cx), (has_room, true), "{width}");
-            let last = bounds(shown.window, "note-delete", cx).expect("drawn");
+            let last = bounds(shown.window, "note-more", cx).expect("drawn");
             assert!(last.right() <= px(width), "{last:?} in {width}");
         }
         cx.simulate_input(shown.window, "Type ");

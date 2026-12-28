@@ -35,7 +35,7 @@ pub const CARD_SIZE: (f32, f32) = (260., 180.);
 /// The smallest size of a card or a frame, which still shows its title.
 pub const MIN_ITEM_SIZE: (f32, f32) = (96., 48.);
 /// The largest size of a card or a frame.
-const MAX_ITEM_SIZE: f32 = 20_000.;
+pub const MAX_ITEM_SIZE: f32 = 20_000.;
 /// How far from the middle of the board something can be. Beyond that, an `f32` is not
 /// exact enough to draw with.
 const MAX_DISTANCE: f32 = 1_000_000.;
@@ -248,6 +248,25 @@ pub struct Card {
     pub note: NoteId,
     #[serde(flatten)]
     pub area: Area,
+    /// The size that the card had before it became as large as its note. As long as there is
+    /// one, the card gets higher and lower with that. How high it is depends on the fonts of
+    /// the computer, so what is stored is only how high it was there the last time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_before: Option<(f32, f32)> = None,
+}
+
+impl Card {
+    fn sanitized(self) -> Self {
+        let size_before = self.size_before.map(|(width, height)| {
+            let area = Area::new(0., 0., width, height).sanitized();
+            (area.width, area.height)
+        });
+        Self {
+            note: self.note,
+            area: self.area.sanitized(),
+            size_before,
+        }
+    }
 }
 
 /// A rectangle behind the cards that says what those in it have in common.
@@ -370,10 +389,7 @@ impl Board {
         let new: Vec<_> = cards
             .into_iter()
             .filter(|card| known.insert(card.note))
-            .map(|card| Card {
-                area: card.area.sanitized(),
-                ..card
-            })
+            .map(Card::sanitized)
             .collect();
         if self.cards.len() + new.len() > MAX_ITEMS {
             return Err(CoreError::InvalidBoard("too many cards for one board"));
@@ -387,10 +403,45 @@ impl Board {
         self.cards.retain(|card| !notes.contains(&card.note));
     }
 
-    /// Moves a card, or changes its size.
+    fn card_mut(&mut self, note: NoteId) -> Option<&mut Card> {
+        self.cards.iter_mut().find(|card| card.note == note)
+    }
+
+    /// Moves a card, or changes its size. One that is as large as its note stays that, unlike
+    /// with [`Self::resize_card`].
     pub fn place_card(&mut self, note: NoteId, area: Area) {
-        if let Some(card) = self.cards.iter_mut().find(|card| card.note == note) {
+        if let Some(card) = self.card_mut(note) {
             card.area = area.sanitized();
+        }
+    }
+
+    /// Gives a card a size of its own, whether all of its note can be seen then or not.
+    pub fn resize_card(&mut self, note: NoteId, area: Area) {
+        self.place_card(note, area);
+        if let Some(card) = self.card_mut(note) {
+            card.size_before = None;
+        }
+    }
+
+    /// Makes a card as large as its note, for which it needs `area`.
+    pub fn show_whole_card(&mut self, note: NoteId, area: Area) {
+        if let Some(card) = self.card_mut(note) {
+            let size = (card.area.width, card.area.height);
+            card.size_before.get_or_insert(size);
+            card.area = area.sanitized();
+        }
+    }
+
+    /// Gives a card that is as large as its note the size back that it had before.
+    pub fn show_part_of_card(&mut self, note: NoteId) {
+        if let Some(card) = self.card_mut(note)
+            && let Some((width, height)) = card.size_before.take()
+        {
+            card.area = Area {
+                width,
+                height,
+                ..card.area
+            };
         }
     }
 
@@ -459,7 +510,7 @@ impl Board {
         self.cards.retain(|card| notes.insert(card.note));
         self.cards.truncate(MAX_ITEMS);
         for card in &mut self.cards {
-            card.area = card.area.sanitized();
+            *card = card.sanitized();
         }
         let mut ids = HashSet::new();
         self.frames.retain(|frame| ids.insert(frame.id));
@@ -507,6 +558,7 @@ mod tests {
         Card {
             note: NoteId::new(),
             area: Area::new(x, y, 200., 100.),
+            ..
         }
     }
 
@@ -604,6 +656,39 @@ mod tests {
         );
         board.place_card(NoteId::new(), Area::default());
         assert_eq!(board.cards().len(), 4);
+    }
+
+    #[test]
+    fn a_card_that_is_as_large_as_its_note_remembers_its_earlier_size() {
+        let card = card(10., 20.);
+        let note = card.note;
+        let mut board = board(&[card]);
+        let now = |board: &Board| *board.card(note).expect("there");
+        let whole = Area::new(10., 20., 300., 700.);
+        board.show_whole_card(note, whole);
+        assert_eq!(now(&board).area, whole);
+        // The note has become longer, and the card is somewhere else.
+        let longer = Area::new(50., 20., 300., 900.);
+        board.place_card(note, longer);
+        board.show_whole_card(note, longer);
+        assert_eq!(now(&board).size_before, Some((200., 100.)));
+
+        let json = serde_json::to_string(&board).expect("writes");
+        assert!(json.contains(r#""size_before":[200.0,100.0]"#), "{json}");
+        let read: Board = serde_json::from_str(&json).expect("reads");
+        assert_eq!(now(&read), now(&board));
+
+        board.show_part_of_card(note);
+        assert_eq!(now(&board).area, Area::new(50., 20., 200., 100.));
+        board.show_part_of_card(note);
+        assert_eq!(now(&board).area.width, 200., "nothing to go back to");
+        let json = serde_json::to_string(&board).expect("writes");
+        assert!(!json.contains("size_before"), "{json}");
+
+        // Somebody gives it another size, which it keeps.
+        board.show_whole_card(note, whole);
+        board.resize_card(note, Area::new(10., 20., 300., 400.));
+        assert_eq!(now(&board).size_before, None);
     }
 
     #[test]

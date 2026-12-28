@@ -12,6 +12,7 @@
 //! categories.json     category names, so empty categories persist
 //! tile_groups.json    which tiles share a window
 //! boards/<uuid>.json  where the cards of notes are on a board
+//! deleted/<title>/    a note on its way to the trash of the system, or back from there
 //! .seeded             marker: the first-run welcome note was handled
 //! .floret.lock        cross-process advisory lock; never holds data
 //! .floret-moved       marker: the library moved elsewhere (see below)
@@ -24,10 +25,13 @@
 
 mod app_dirs;
 mod boards;
+mod deleted;
+mod export;
 mod fs_store;
 mod history;
 mod migrate;
 mod relocate;
+mod seen;
 mod tile_groups;
 
 use std::collections::BTreeMap;
@@ -41,6 +45,7 @@ use serde_json::Value;
 
 pub use self::app_dirs::{AppDirs, OWN_FOLDER_NAME};
 pub use self::boards::ImportedBoard;
+pub use self::deleted::DeletedNote;
 pub use self::fs_store::{
     FsNoteStore, NoteListing, TileChange, UnreadableNote, WriterHold, is_safe_image_file_name,
     read_bounded,
@@ -64,6 +69,9 @@ pub const IMAGES_DIR_NAME: &str = "images";
 pub const HISTORY_DIR_NAME: &str = "history";
 /// Directory of boards, relative to the data directory; see [`crate::boards`].
 pub const BOARDS_DIR_NAME: &str = "boards";
+/// Where a note is for the moment in which the trash of the system takes it, and where
+/// that puts it back to, relative to the data directory. Usually not there.
+pub const DELETED_DIR_NAME: &str = "deleted";
 /// Category list, relative to the data directory.
 pub const CATEGORIES_FILE_NAME: &str = "categories.json";
 /// Which tiles share a window, relative to the data directory; see [`crate::groups`].
@@ -88,7 +96,7 @@ pub const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "s
 /// screenshot or photo, low enough that a stray paste or a hostile
 /// reference cannot exhaust memory.
 pub const MAX_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
-/// Largest Markdown/text file [`FsNoteStore::import_markdown_file`] reads.
+/// Largest Markdown/text file [`FsNoteStore::import_file`] reads.
 pub const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Prefix and suffix of the temp files [`write_atomic`] creates; anything
@@ -264,6 +272,32 @@ pub fn file_stem_for(title: &str) -> String {
     }
 }
 
+/// How many folders of the same name [`create_folder`] makes, one next to the other.
+const MAX_SAME_NAMES: usize = 1_000;
+
+/// Makes a folder in `into` that is named `name`, or `name 2` if there is one already.
+fn create_folder(into: &Path, name: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(into).map_err(|e| CoreError::io(into, e))?;
+    let mut last = None;
+    for number in 1..=MAX_SAME_NAMES {
+        let folder = into.join(numbered(name, number));
+        match std::fs::create_dir(&folder) {
+            Ok(()) => return Ok(folder),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => last = Some((folder, e)),
+            Err(e) => return Err(CoreError::io(&folder, e)),
+        }
+    }
+    let (folder, error) = last.unwrap_or_else(|| (into.to_owned(), ErrorKind::Other.into()));
+    Err(CoreError::io(folder, error))
+}
+
+fn numbered(name: &str, number: usize) -> String {
+    match number {
+        1 => name.to_owned(),
+        _ => format!("{name} {number}"),
+    }
+}
+
 /// Writes `bytes` to `path` atomically: readers observe either the old or the
 /// new content, never a torn file, even if the process dies mid-write.
 ///
@@ -324,12 +358,20 @@ fn sync_dir(dir: &Path) {
 pub fn remove_file(path: &Path, mode: DeleteMode) -> Result<()> {
     tracing::debug!(path = %path.display(), ?mode, "removing file");
     match mode {
-        DeleteMode::Trash => trash::delete(path).map_err(|source| CoreError::Trash {
-            path: path.to_owned(),
-            source,
-        }),
+        DeleteMode::Trash => move_to_trash(&[path.to_owned()]),
         DeleteMode::Permanent => std::fs::remove_file(path).map_err(|e| CoreError::io(path, e)),
     }
+}
+
+/// Moves files and folders to the trash of the system.
+fn move_to_trash(paths: &[PathBuf]) -> Result<()> {
+    let Some(first) = paths.first() else {
+        return Ok(());
+    };
+    trash::delete_all(paths).map_err(|source| CoreError::Trash {
+        path: first.clone(),
+        source,
+    })
 }
 
 /// Where the library in `data_dir` has gone, if it was moved; see

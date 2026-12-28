@@ -666,7 +666,7 @@ fn write_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "open_tile",
-            description: "Mark a note as shown on the desktop (optionally setting its window layer) and notify a running Floret app.",
+            description: "Mark a note as shown on the desktop (optionally setting its window layer) and notify a running Floret app. Notes that were closed together with it in one window come back, too.",
             input_schema: json!({
                 "type": "object",
                 "properties": {

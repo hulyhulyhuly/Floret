@@ -3,16 +3,21 @@
 use floret_core::markdown::TaskProgress;
 use floret_core::model::NoteColor;
 use floret_core::storage::IMAGE_EXTENSIONS;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, TitleBar, WindowExt as _, h_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Div, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Rems,
+    App, Context, Div, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Rems,
     SharedString, Styled as _, Window, div, img, px,
 };
 use jiff::civil::Date;
 use jiff::{Timestamp, ZonedDateTime};
 
 use crate::assets::Lucide;
+use crate::state::{FloretAppGlobal, Toast, ToastKind};
 use crate::text::{AppText, tr_app, tr_app_fmt};
 use crate::theme::{NotePalette, brand_mark_path, note_palette_for, ui_rems};
 use crate::views::TITLE_BAR_HEIGHT_AT_100;
@@ -88,6 +93,16 @@ pub(crate) fn title_bar_controls() -> Div {
         .debug_selector(|| "title-bar-controls".into())
 }
 
+/// The look of a button for something that is on or off. A selected ghost button can hardly
+/// be told from the others.
+pub(crate) fn toggle_look(button: Button, is_on: bool) -> Button {
+    if is_on {
+        button.primary().selected(true)
+    } else {
+        button.ghost()
+    }
+}
+
 /// A thin line between groups of [`title_bar_controls`] on note paper.
 pub(crate) fn title_bar_separator(palette: &NotePalette) -> Div {
     div()
@@ -100,17 +115,44 @@ pub(crate) fn title_bar_separator(palette: &NotePalette) -> Div {
 
 /// Shows an app toast in `window` (the main window has its own status-bar
 /// toasts; other windows use the component notification layer).
-pub(crate) fn show_window_toast(
-    message: SharedString,
-    is_error: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let notification = if is_error {
-        Notification::error(message)
-    } else {
-        Notification::success(message)
+pub(crate) fn show_window_toast(toast: Toast, window: &mut Window, cx: &mut App) {
+    let notification = match toast.kind {
+        ToastKind::Done => Notification::success(toast.message),
+        ToastKind::Hint => Notification::info(toast.message),
+        ToastKind::Error => Notification::error(toast.message),
     };
+    let layer = &cx.theme().notification;
+    let room = window.viewport_size().width - layer.margins.left - layer.margins.right;
+    let is_narrow = room < layer.width;
+    let notification = notification
+        .when_some(toast.action, |notification, action| {
+            let button = move |cx: &mut Context<Notification>| {
+                let on_click = cx.listener(move |notification, _, window, cx| {
+                    notification.dismiss(window, cx);
+                    let state = FloretAppGlobal::state(cx);
+                    state.update(cx, |state, cx| state.act(action, cx));
+                });
+                Button::new("toast-action")
+                    .label(tr_app(cx, action.label()))
+                    .on_click(on_click)
+            };
+            let notification = if is_narrow {
+                // Below the message, which needs all of the width.
+                notification.content(move |_, _, cx| {
+                    h_flex()
+                        .debug_selector(|| "toast-action".into())
+                        .pt_2()
+                        .child(button(cx).small())
+                        .into_any_element()
+                })
+            } else {
+                notification.action(move |_, _, cx| button(cx))
+            };
+            // One with a button would stay until somebody closes it.
+            notification.autohide(true)
+        })
+        // Most tiles are narrower than the layer, which ends at the right edge.
+        .when(is_narrow, |notification| notification.w(room).ml_auto());
     window.push_notification(notification, cx);
 }
 
@@ -273,6 +315,11 @@ pub(crate) fn markdown_save_dialog(
         .add_filter(tr_app(cx, AppText::TextFiles), &TEXT_EXTENSIONS)
 }
 
+/// A dialog to choose a folder in, to write something there.
+pub(crate) fn folder_dialog(window: &Window) -> rfd::AsyncFileDialog {
+    rfd::AsyncFileDialog::new().set_parent(window)
+}
+
 /// An "open image" dialog limited to the formats the store accepts.
 pub(crate) fn image_open_dialog(window: &Window, cx: &App) -> rfd::AsyncFileDialog {
     rfd::AsyncFileDialog::new()
@@ -310,9 +357,38 @@ pub(crate) fn export_file_name(title: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use gpui_kit::{TestAppContext, size};
     use jiff::civil::date;
 
     use super::*;
+    use crate::state::ToastAction;
+    use crate::test_app::{TestApp, bounds, resize};
+
+    #[gpui_kit::test]
+    fn a_message_fits_into_a_narrow_window(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["note"], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        for width in [200., 320.] {
+            resize(window, size(px(width), px(400.)), cx);
+            let toast = Toast {
+                message: "A message that needs more than one line there".into(),
+                kind: ToastKind::Done,
+                action: Some(ToastAction::UndoDelete),
+            };
+            window
+                .update(cx, |_, window, cx| show_window_toast(toast, window, cx))
+                .expect("the window");
+            app.wait(Duration::from_secs(1), cx);
+            // As wide as the message above it.
+            let place = bounds(window, "toast-action", cx).expect("drawn");
+            assert!(place.left() > px(0.), "{width}: {place:?}");
+            assert!(place.right() < px(width), "{width}: {place:?}");
+            assert!(place.size.width > px(width / 2.), "{width}: {place:?}");
+            app.wait(Duration::from_mins(1), cx);
+        }
+    }
 
     #[test]
     fn ages_are_told_as_people_tell_them() {

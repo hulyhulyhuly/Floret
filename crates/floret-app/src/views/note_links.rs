@@ -5,15 +5,16 @@
 //! goes to the other kind: from the main window to a tile and back.
 
 use floret_core::i18n::TextKey;
-use floret_core::links::{FoundNote, LinkDirection, LinkTarget};
+use floret_core::links::{FoundNote, LinkDirection, LinkTarget, tag_in_url};
 use floret_core::model::NoteId;
 use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::{App, ClickEvent, SharedString, Window};
+use gpui_kit::{App, ClickEvent, Context, SharedString, Window};
 
 use crate::assets::Lucide;
+use crate::open_board::LinkStep;
 use crate::state::{AppState, FloretAppGlobal, LinkChange};
-use crate::text::{AppText, tr, tr_app, tr_app_fmt};
+use crate::text::{AppText, tr_app, tr_app_fmt};
 use crate::views::tile::open_tile_window;
 use crate::views::tile_placement::open_tile_beside;
 
@@ -49,8 +50,7 @@ pub(crate) fn goes_elsewhere(event: &ClickEvent, cx: &App) -> bool {
     event.modifiers().secondary(cx)
 }
 
-/// Follows a link that was clicked in the text of the note `source`: to another note,
-/// or out of the app.
+/// Follows a link that was clicked in the text of the note `source`.
 pub(crate) fn follow_link(
     url: &str,
     source: Option<NoteId>,
@@ -59,7 +59,23 @@ pub(crate) fn follow_link(
     window: &Window,
     cx: &mut App,
 ) {
-    if !(event.standard_click() || event.is_middle_click()) {
+    if event.standard_click() || event.is_middle_click() {
+        go_to_url(url, source, place, goes_elsewhere(event, cx), window, cx);
+    }
+}
+
+/// Goes where a link in the text of the note `source` leads: to another note, to all that
+/// have a tag, or out of the app.
+pub(crate) fn go_to_url(
+    url: &str,
+    source: Option<NoteId>,
+    place: LinkPlace,
+    elsewhere: bool,
+    window: &Window,
+    cx: &mut App,
+) {
+    if let Some(tag) = tag_in_url(url) {
+        crate::commands::show_tag_in_main_window(&tag, cx);
         return;
     }
     let Some(target) = LinkTarget::from_url(url) else {
@@ -72,7 +88,7 @@ pub(crate) fn follow_link(
     });
     let message = match (found, &target) {
         (FoundNote::One(id), _) => {
-            go_to_note(id, place, goes_elsewhere(event, cx), window, cx);
+            go_to_note(id, place, elsewhere, window, cx);
             return;
         }
         (FoundNote::Several, LinkTarget::Title(title)) => {
@@ -88,23 +104,61 @@ pub(crate) fn follow_link(
 /// Links `source` to `target`, or takes that link back. `says_so` is for windows in which
 /// nothing else shows what has happened.
 pub(crate) fn toggle_link(source: NoteId, target: NoteId, says_so: bool, cx: &mut App) {
-    let untitled = tr(cx, TextKey::Untitled);
     let state = FloretAppGlobal::state(cx);
     state.update(cx, |state, cx| {
-        let text = match state.toggle_note_link(source, target, cx) {
-            Some(LinkChange::Made) if says_so => AppText::LinkedToNote,
-            Some(LinkChange::Removed) if says_so => AppText::LinkRemoved,
-            // Always, or else it looks as if the click had got lost.
-            Some(LinkChange::InText) => AppText::LinkIsInText,
-            _ => return,
-        };
-        let Some(target) = state.note(target) else {
-            return;
-        };
+        let change = state.toggle_note_link(source, target, cx);
+        tell_change(change, target, says_so, state, cx);
+    });
+}
+
+/// The same in the tile of `source`, which can take it back.
+pub(crate) fn toggle_tile_link(source: NoteId, target: NoteId, cx: &mut App) {
+    let state = FloretAppGlobal::state(cx);
+    state.update(cx, |state, cx| {
+        let change = state.toggle_tile_link(source, target, cx);
+        let shows_links = state.config().tile_links;
+        tell_change(change, target, !shows_links, state, cx);
+    });
+}
+
+/// Tells what has become of a link when a tile has taken a step back or forth.
+pub(crate) fn tell_link_step(LinkStep { after, .. }: &LinkStep, cx: &mut App) {
+    let [_, target] = after.notes;
+    let change = match &after.links {
+        [Some(_), _] => LinkChange::Made,
+        [None, _] => LinkChange::Removed,
+    };
+    let state = FloretAppGlobal::state(cx);
+    state.update(cx, |state, cx| {
+        let shows_links = state.config().tile_links;
+        tell_change(Some(change), target, !shows_links, state, cx);
+    });
+}
+
+fn tell_change(
+    change: Option<LinkChange>,
+    target: NoteId,
+    says_so: bool,
+    state: &mut AppState,
+    cx: &mut Context<AppState>,
+) {
+    let text = match change {
+        Some(LinkChange::Made) if says_so => AppText::LinkedToNote,
+        Some(LinkChange::Removed) if says_so => AppText::LinkRemoved,
+        // Always, or else it looks as if the click had got lost.
+        Some(LinkChange::InText) => AppText::LinkIsInText,
+        _ => return,
+    };
+    let untitled = state.locale().tr(TextKey::Untitled);
+    if let Some(target) = state.note(target) {
         let title = target.display_title(untitled);
         let message = state.text_fmt(text, &[("title", &title)]);
-        state.toast(message, false, cx);
-    });
+        if change == Some(LinkChange::InText) {
+            state.hint(message, cx);
+        } else {
+            state.toast(message, false, cx);
+        }
+    }
 }
 
 /// Which way a link goes, without words or color. Not a character: fonts that lack arrows

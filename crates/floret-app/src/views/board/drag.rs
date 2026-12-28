@@ -16,8 +16,10 @@ use gpui_kit::{
 };
 
 use super::scene::{Moves, Selection, Target};
+use super::spots::CardSpot;
 use super::viewport::Viewport;
-use super::{BoardView, DraggedNote, on_grid, snapped};
+use super::{BoardView, on_grid, snapped};
+use crate::views::dragged_notes::DraggedNotes;
 use crate::views::pointer_drag::{DRAG_DISTANCE, on_escape};
 
 /// By how much one notch of the wheel zooms, and how many lines Windows makes of it unless
@@ -34,6 +36,8 @@ pub(super) struct Drag {
     pressed_at: Point<Pixels>,
     place: (f32, f32),
     target: Target,
+    /// What a click there does something with.
+    spot: Option<CardSpot>,
     pub action: DragAction,
     /// Whether the pointer has gone far enough for more than a click.
     pub is_under_way: bool,
@@ -107,12 +111,18 @@ impl BoardView {
         self.store_moves(cx);
         let place = self.viewport(cx).to_board(event.position);
         let target = self.target_at(place);
+        let spot = self.spot_at(target, event.position, cx);
+        let used_spot = self.used_spot.take();
+        if event.click_count > 1 && used_spot.is_some() && used_spot != spot {
+            // The first click has already led somewhere else, which this one does not mean.
+            return;
+        }
         let adds = event.modifiers.shift || event.modifiers.secondary(cx);
         let action = if event.button == MouseButton::Middle {
             DragAction::Look(self.camera)
         } else if adds {
             self.add_to_selection(target, place, cx)
-        } else if event.click_count == 2 {
+        } else if event.click_count == 2 && spot.is_none() {
             self.drag = None;
             if target == Target::Board {
                 self.new_note(card_around(place), None, cx);
@@ -128,6 +138,7 @@ impl BoardView {
             pressed_at: event.position,
             place,
             target,
+            spot,
             action,
             is_under_way: false,
             escape: None,
@@ -277,7 +288,7 @@ impl BoardView {
     pub(super) fn on_released(
         &mut self,
         event: &MouseUpEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self
@@ -296,11 +307,15 @@ impl BoardView {
             if is_click {
                 // Also if it was one of several that are selected.
                 self.select(Selection::of(drag.target), cx);
+                if let Some(spot) = drag.spot {
+                    self.use_spot(spot, window, cx);
+                }
             }
             return;
         }
         match drag.action {
-            DragAction::Move(_) | DragAction::Resize(_) => self.store_moves(cx),
+            DragAction::Move(_) => self.store_moves(cx),
+            DragAction::Resize(_) => self.store_size(cx),
             DragAction::Link { from, side, to } => self.finish_link(from, side, to, cx),
             DragAction::Select { .. } => self.tell_active_note(cx),
             DragAction::Nothing | DragAction::Look(_) => {}
@@ -332,13 +347,16 @@ impl BoardView {
     fn look_under(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if self.drag.is_none() {
             let place = self.viewport(cx).to_board(position);
-            self.set_hover(self.target_at(place), cx);
+            let target = self.target_at(place);
+            let spot = self.spot_at(target, position, cx);
+            self.set_hover(target, spot, cx);
         }
     }
 
-    fn set_hover(&mut self, target: Target, cx: &mut Context<Self>) {
-        if self.hover != target {
+    fn set_hover(&mut self, target: Target, spot: Option<CardSpot>, cx: &mut Context<Self>) {
+        if self.hover != target || self.hovered_spot != spot {
             self.hover = target;
+            self.hovered_spot = spot;
             cx.notify();
         }
     }
@@ -402,15 +420,18 @@ impl BoardView {
         }
     }
 
-    fn on_note_dropped(
+    fn on_notes_dropped(
         &mut self,
-        dragged: &DraggedNote,
+        dragged: &DraggedNotes,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let place = self.viewport(cx).to_board(window.mouse_position());
         window.focus(&self.focus_handle, cx);
-        self.put_note(dragged.id, card_around(place), cx);
+        match dragged.ids[..] {
+            [note] => self.put_note(note, card_around(place), cx),
+            _ => self.add_notes_near(&dragged.ids, place, cx),
+        }
     }
 
     fn cursor(&self) -> CursorStyle {
@@ -420,7 +441,9 @@ impl BoardView {
                 DragAction::Select { .. } => return CursorStyle::Crosshair,
                 _ => drag.target,
             },
+            Some(Drag { spot: Some(_), .. }) => return CursorStyle::PointingHand,
             Some(drag) => drag.target,
+            None if self.hovered_spot.is_some() => return CursorStyle::PointingHand,
             None => self.hover,
         };
         match target {
@@ -451,13 +474,14 @@ impl BoardView {
             .on_mouse_move(cx.listener(Self::on_hovered))
             .on_hover(cx.listener(|this, is_over: &bool, _, cx| {
                 if !is_over && this.drag.is_none() {
-                    this.set_hover(Target::Board, cx);
+                    this.set_hover(Target::Board, None, cx);
                 }
             }))
             .on_scroll(cx.listener(Self::on_scrolled))
             .on_pinch(cx.listener(Self::on_pinched))
-            .drag_over::<DraggedNote>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-            .on_drop(cx.listener(Self::on_note_dropped))
+            .drag_over::<DraggedNotes>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+            .on_drop(cx.listener(Self::on_notes_dropped))
+            .on_drop(cx.listener(Self::on_files_dropped))
             .context_menu(move |menu, window, cx| match view.upgrade() {
                 Some(view) => super::menus::board_menu(menu, &view, window, cx),
                 None => menu,

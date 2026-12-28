@@ -2,15 +2,13 @@
 //! the desktop.
 //!
 //! A tile is floral note paper (optionally translucent, see
-//! `AppConfig::tile_opacity`) under a compact drag header: the live title,
-//! a task progress badge where it fits, the note's color ([`color_orb`]), the
-//! window layer toggles (always on top / pinned to the desktop), inline
-//! editing, "open in main window", roll-up / shade mode (double-clicking the
-//! title or pressing `ToggleTileShade`), and close. Titles and categories are
-//! changed in the main window. The body is rendered Markdown (tasks
-//! clickable) or plain text, both selectable, and switches to an inline editor
-//! on double click. If links between tiles are on, a strip for them follows, and a
-//! rolled-up tile has a badge instead ([`tile_links`](crate::views::tile_links)).
+//! `AppConfig::tile_opacity`) under a compact drag [`header`] with the live title and
+//! the tools there is room for; a right click has all of them ([`menu`]). A double click
+//! on the title rolls the tile up to that header. Titles and categories are changed in
+//! the main window. The body is rendered Markdown (tasks clickable) or plain text, both
+//! selectable, and switches to an inline editor on double click. It leaves out a title
+//! that can be read in the header. If the note has links, a strip for them follows, and
+//! a rolled-up tile has a badge instead ([`tile_links`](crate::views::tile_links)).
 //!
 //! Several notes can share the window, below each other or behind tabs; [`group`] is
 //! about that, [`docking`] and [`tab_drag`] are about dragging them together, in the
@@ -22,18 +20,25 @@
 //! activated, when its window is activated with nothing focused, and when
 //! the note is clicked.
 //!
-//! Lifecycle: geometry is saved shortly after every move or resize and again
-//! when the window closes or the app quits. A tile left squeezed below the
-//! unshaded minimum is rolled up or grown back once the resize has settled.
-//! Closing a window un-marks its tiles (`Note::tile_open`); quitting and hiding the
-//! notes keep it marked so it reopens at launch or when the notes are shown
+//! Lifecycle: geometry is saved once the window has come to rest after a move or a
+//! resize, which the user can take back then ([`history`]), and again when the window
+//! closes or the app quits. A tile left squeezed below the unshaded minimum is rolled up
+//! or grown back once the resize has settled. [`gathering`] brings those of linked notes
+//! together.
+//! Closing a window un-marks its tiles (`Note::tile_open`), and opening one of them
+//! brings the others back that closed with it. Quitting and hiding the notes keep them
+//! marked, so they reopen at launch or when the notes are shown
 //! ([`restore_tile_window`]).
 
 mod docking;
+mod gathering;
 mod group;
+mod header;
+mod history;
+mod menu;
 mod tab_drag;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -41,96 +46,62 @@ use std::time::Duration;
 
 use floret_core::config::step_tile_opacity;
 use floret_core::groups::{GroupLayout, TileGroup};
-use floret_core::i18n::TextKey;
 use floret_core::model::{Note, NoteGeometry, NoteId};
 use floret_platform::window_ext::{self, WindowCapabilities, WindowHints, WindowLayer};
 use gpui_kit::base::{Root, SelectableText};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, AsyncWindowContext, Bounds, Context, DisplayId,
-    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyContext, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, Size,
+    AnyElement, AnyView, App, AppContext as _, AsyncWindowContext, Context, Div, Entity,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyContext, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Rems, Render, ScrollHandle, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, point, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, px, rems, size,
 };
 
-use self::docking::{TileDocking, dock_after_drag};
+use self::docking::{CHECK_INTERVAL, TileDocking, dock_after_drag};
 use self::group::Card;
-pub(crate) use self::group::{stack_linked_tiles, stackable_tiles};
+pub(crate) use self::group::{linked_elsewhere, stackable_tiles};
+use self::header::tile_min_width;
+pub(crate) use self::menu::{fitted_menu, has_room_for_keys};
 use self::tab_drag::TileDrag;
 use crate::actions::{
     CloseWindow, CopyMarkdown, DecreaseTileOpacity, DeleteActiveNote, EditInPlace,
-    IncreaseTileOpacity, LinkToNote, OpenInMainWindow, SetNoteColor, ShortcutId, StopEditing,
-    TILE_CONTEXT, TILE_VIEW_CONTEXT, ToggleAlwaysOnTop, ToggleEditInPlace, TogglePinToDesktop,
+    IncreaseTileOpacity, LinkToNote, OpenInMainWindow, SetNoteColor, StopEditing, TILE_CONTEXT,
+    TILE_VIEW_CONTEXT, ToggleAlwaysAtBottom, ToggleAlwaysOnTop, ToggleEditInPlace,
     ToggleTileMarkdown, ToggleTileShade,
 };
-use crate::assets::Lucide;
 use crate::markdown_plugins::TaskToggleHandler;
-use crate::state::{
-    AppEvent, AppState, FloretAppGlobal, TileFrame, TileLayer, TileUnit, WindowSlot,
-};
-use crate::text::{AppText, tr, tr_app, tr_app_fmt};
-use crate::theme::{NotePalette, note_palette_for, note_text_size, scaled_px, ui_rems};
-use crate::views::color_orb::{PaletteSide, color_orb};
-use crate::views::color_palette::ColorTarget;
+use crate::state::{AppEvent, AppState, FloretAppGlobal, TileFrame, TileLayer, WindowSlot};
+use crate::text::{AppText, tr_app, tr_app_fmt};
+use crate::theme::{NotePalette, note_palette_for, note_text_size, scaled_px};
+use crate::tile_history::{TilePlace, TileUnit};
 use crate::views::command_palette::{CommandPaletteEvent, PaletteContent, PaletteOverlay};
 use crate::views::editor::NoteEditorPane;
-use crate::views::note_links::{LinkPlace, toggle_link};
-use crate::views::tile_links::{
-    LinkStrip, TileLinks, hover_listeners, link_arrow, link_frame, shows_links,
-};
-use crate::views::tile_placement::snap_after_drag;
-use crate::views::widgets::{
-    empty_state, show_window_toast, task_progress_badge, title_bar, title_bar_controls,
-    title_bar_row, title_bar_separator,
-};
+use crate::views::note_links::{LinkPlace, toggle_tile_link};
+use crate::views::tile_links::{LinkStrip, TileLinks, hover_listeners, link_frame};
+use crate::views::tile_placement::{opening_place, snap_after_drag};
+use crate::views::widgets::{empty_state, show_window_toast};
+use crate::views::window_place::window_geometry;
 use crate::views::{
-    TITLE_BAR_HEIGHT_AT_100, TITLE_BAR_START_PADDING, note_actions, open_in_slot_with,
-    title_bar_window_options,
+    TITLE_BAR_HEIGHT_AT_100, note_actions, open_in_slot_with, title_bar_window_options,
 };
 
-/// Geometry is written this long after the last move or resize.
-const GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(600);
+/// A window has come to rest this long after the last move or resize.
+const REST_DELAY: Duration = Duration::from_millis(600);
 /// The lowest unshaded tile at 100 % UI scale; see [`tile_min_width`].
 const TILE_MIN_HEIGHT: f32 = 120.;
-/// Outer `border_1()` on the tile root (1 px top + 1 px bottom), fixed pixels.
-const TILE_BORDER_VERTICAL: f32 = 2.;
-/// The header's own close button. macOS tiles close with the traffic
-/// lights (the title bar keeps them), so a second close button would only
-/// duplicate the red one.
-const SHOW_CLOSE_BUTTON: bool = !cfg!(target_os = "macos");
-/// The header's controls and the padding after them at 100 % UI scale: the
-/// color dot, a separator and a button each for the two layers, editing, the
-/// main window, rolling up and (see [`SHOW_CLOSE_BUTTON`]) closing. That of a
-/// stack has no more of them.
-const HEADER_CONTROLS_WIDTH: f32 = if SHOW_CLOSE_BUTTON { 165. } else { 143. };
-/// What even the narrowest tile leaves for its title, and to drag it by.
-const HEADER_MIN_TITLE_WIDTH: f32 = 23.;
-/// What the badges in the header take, and as much of the title as they should not
-/// displace.
-const TASK_BADGE_WIDTH: f32 = 45.;
-const LINK_BADGE_WIDTH: f32 = 36.;
-const BADGED_TITLE_WIDTH: f32 = 45.;
-
-/// The narrowest tile at `scale`: every control stays in the window. They grow
-/// with the UI scale, the padding before the title does not.
-fn tile_min_width(scale: f32) -> Pixels {
-    px(TITLE_BAR_START_PADDING) + scaled_px(HEADER_CONTROLS_WIDTH + HEADER_MIN_TITLE_WIDTH, scale)
-}
-
-/// Whether a tile this wide has room for badges of `badges_width` next to its title.
-/// Without them, its body still shows the tasks and the links themselves.
-fn has_room_for_badges(badges_width: f32, tile_width: Pixels, rem: Pixels) -> bool {
-    let content = ui_rems(HEADER_CONTROLS_WIDTH + BADGED_TITLE_WIDTH + badges_width);
-    tile_width >= px(TITLE_BAR_START_PADDING) + content.to_pixels(rem)
-}
+/// The space above and below the text of a note. The plus of a list at the end has to fit in
+/// below it.
+const PADDING_ABOVE: Rems = rems(0.5);
+const PADDING_BELOW: Rems = rems(0.75);
+/// Outer `border_1()` on the tile root (1 px at either side), fixed pixels.
+const TILE_BORDERS: f32 = 2.;
 
 /// The window height of a rolled-up tile at `scale`: the scaled header bar
 /// plus the 1 px top and bottom borders of the tile root.
 fn shaded_tile_height(scale: f32) -> Pixels {
-    scaled_px(TITLE_BAR_HEIGHT_AT_100, scale) + px(TILE_BORDER_VERTICAL)
+    scaled_px(TITLE_BAR_HEIGHT_AT_100, scale) + px(TILE_BORDERS)
 }
 
 /// The smallest unshaded tile at `scale`, so the header controls and body
@@ -180,7 +151,7 @@ fn fitted_tile_size(viewport: Size<Pixels>, shaded: bool, scale: f32) -> Size<Pi
 
 /// Whether `current` differs enough from `target` to justify a window resize
 /// (ignoring sub-pixel rounding on fractional DPI displays).
-fn needs_resize(current: Size<Pixels>, target: Size<Pixels>) -> bool {
+pub(super) fn needs_resize(current: Size<Pixels>, target: Size<Pixels>) -> bool {
     (f32::from(current.width) - f32::from(target.width)).abs() > 1.
         || (f32::from(current.height) - f32::from(target.height)).abs() > 1.
 }
@@ -299,38 +270,46 @@ fn open_tile(note_id: NoteId, activate: bool, cx: &mut App) {
         let config = state.config();
         (frame, *first, config.tile_opacity, config.ui_scale)
     };
-    let geometry = frame.geometry.sanitized();
+    if activate {
+        state.update(cx, |state, cx| state.offer_autostart(cx));
+    }
+    // The same for all notes that share the window.
+    let slot = WindowSlot::Tile(first);
     let shaded = frame.shaded;
-    let initial_size = tile_window_size(geometry, shaded, scale);
-    let min_size = tile_window_min_size(scale);
-    let header_height = scaled_px(TITLE_BAR_HEIGHT_AT_100, scale);
-    let (bounds, display_id) = tile_place(geometry, initial_size, header_height, cx);
+    let Some((bounds, display_id)) = opening_place(note_id, activate, cx) else {
+        return;
+    };
+    let geometry = NoteGeometry {
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        ..frame.geometry
+    };
+    if geometry != frame.geometry && state.read(cx).windows.is_free(slot) {
+        // At once and not when the window is there: the next tile, which may open right
+        // after this one, is to make way for it.
+        state.update(cx, |state, cx| {
+            state.update_tile_geometry(note_id, geometry, cx);
+        });
+    }
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id,
-        window_min_size: Some(min_size),
+        window_min_size: Some(tile_window_min_size(scale)),
         window_background: background_appearance(opacity),
         ..title_bar_window_options(scale)
     };
-    open_in_slot_with(
-        // The same for all notes that share the window.
-        WindowSlot::Tile(first),
-        options,
-        activate,
-        cx,
-        move |window, cx| {
-            cx.new(|cx| {
-                TileView::new(
-                    note_id,
-                    is_translucent(opacity),
-                    shaded,
-                    activate,
-                    window,
-                    cx,
-                )
-            })
-        },
-    );
+    open_in_slot_with(slot, options, activate, cx, move |window, cx| {
+        cx.new(|cx| {
+            TileView::new(
+                note_id,
+                is_translucent(opacity),
+                shaded,
+                activate,
+                window,
+                cx,
+            )
+        })
+    });
 }
 
 /// Closes the tile of `note_id` (from another window) and remembers that it
@@ -370,71 +349,19 @@ fn tile_view(root: AnyView, cx: &App) -> Option<Entity<TileView>> {
     root.read(cx).view().clone().downcast().ok()
 }
 
-/// Where a tile opens, and on which display: where it was, or centered on the primary
-/// display when that is on no display any more (a monitor was unplugged).
-fn tile_place(
-    geometry: NoteGeometry,
-    tile_size: Size<Pixels>,
-    header_height: Pixels,
-    cx: &App,
-) -> (Bounds<Pixels>, Option<DisplayId>) {
-    let saved = Bounds::new(point(px(geometry.x), px(geometry.y)), tile_size);
-    let displays = cx.displays();
-    if displays.is_empty() {
-        return (saved, None);
-    }
-    let areas: Vec<_> = displays.iter().map(|display| display.bounds()).collect();
-    match place_on_display(saved, header_height, &areas) {
-        Some((index, bounds)) => (bounds, Some(displays[index].id())),
-        None => (Bounds::centered(None, tile_size, cx), None),
-    }
-}
-
-/// Which of `displays` a tile with the bounds `saved` belongs to, and its bounds there.
-/// `None` if its header (`header_height` tall), which it is dragged by, is on none.
-///
-/// GPUI wants to know the display, and that the center of the window is on it.
-/// Otherwise, it opens a large window in the middle of the primary display. So a tile
-/// that hangs over the edge by more than half comes back a little further in.
-fn place_on_display(
-    saved: Bounds<Pixels>,
-    header_height: Pixels,
-    displays: &[Bounds<Pixels>],
-) -> Option<(usize, Bounds<Pixels>)> {
-    let header = Bounds::new(saved.origin, size(saved.size.width, header_height));
-    let with_header = displays
-        .iter()
-        .position(|display| display.intersects(&header))?;
-    let center = saved.center();
-    let index = displays
-        .iter()
-        .position(|display| display.contains(&center))
-        .unwrap_or(with_header);
-    let display = displays[index];
-    // Off the very edge, which rounding to the pixels of the screen could cross.
-    let margin = point(px(1.), px(1.));
-    let inside = center
-        .max(&(display.origin + margin))
-        .min(&(display.bottom_right() - margin));
-    let bounds = Bounds::new(saved.origin + (inside - center), saved.size);
-    Some((index, bounds))
-}
-
-/// A window's current bounds in the form tiles persist them.
-///
-/// Uses the restorable bounds, the counterpart of
-/// `WindowOptions::window_bounds`. `Window::bounds` is not: on Windows a
-/// window with a custom title bar reports its client origin there, a few
-/// pixels above where the same bounds would place it, so a tile would creep
-/// upwards on every launch. Restorable bounds also skip maximization.
-pub(crate) fn window_geometry(window: &Window) -> NoteGeometry {
-    let bounds = window.window_bounds().get_bounds();
-    NoteGeometry {
-        x: f32::from(bounds.origin.x),
-        y: f32::from(bounds.origin.y),
-        width: f32::from(bounds.size.width),
-        height: f32::from(bounds.size.height),
-    }
+/// Calls `act` with the window that shows the tile of `id`, if there is one.
+fn with_tile<R>(
+    id: NoteId,
+    cx: &mut App,
+    act: impl FnOnce(&mut TileView, &mut Window, &mut Context<TileView>) -> R,
+) -> Option<R> {
+    let state = FloretAppGlobal::state(cx).read(cx);
+    let window = *state.windows.tile_windows.get(&id)?;
+    let result = window.update(cx, |root, window, cx| {
+        let tile = tile_view(root, cx)?;
+        Some(tile.update(cx, |tile, cx| act(tile, window, cx)))
+    });
+    result.ok()?
 }
 
 fn is_translucent(opacity: f32) -> bool {
@@ -494,10 +421,16 @@ pub struct TileView {
     /// The tab or the header that the mouse button is held on.
     drag: Option<TileDrag>,
     pub(super) link_strip: Entity<LinkStrip>,
-    /// Bounds not yet written, and what they are those of; flushed by the timer, on
-    /// close and on quit.
+    /// Bounds not yet written, and what they are those of; flushed once the window has
+    /// come to rest, on close and on quit.
     pending_geometry: Option<(TileUnit, NoteGeometry)>,
-    save_geometry: Option<Task<()>>,
+    /// Waits until the window has come to rest.
+    settling: Option<Task<()>>,
+    /// Where it has done that the last time. `None` if whatever has moved or resized it
+    /// since then was not the user.
+    rest: Option<TilePlace>,
+    /// Brings the window back to where it was.
+    going_back: Option<Task<()>>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -584,7 +517,9 @@ impl TileView {
             drag: None,
             link_strip: cx.new(|cx| LinkStrip::new(note_id, window, cx)),
             pending_geometry: None,
-            save_geometry: None,
+            settling: None,
+            rest: None,
+            going_back: None,
             focus_handle,
             _subscriptions: subscriptions,
         };
@@ -592,6 +527,7 @@ impl TileView {
         this.restyle_root(window, cx);
         // In case the opacity setting changed while the window was opening.
         this.sync_opacity(window, cx);
+        this.wait_for_rest(window, cx);
         this
     }
 
@@ -679,6 +615,7 @@ impl TileView {
             }
         });
         self.pending_geometry = None;
+        self.rest = None;
         self.scroll_to_front(cx);
     }
 
@@ -822,14 +759,17 @@ impl TileView {
         match event {
             AppEvent::ConfigChanged => {
                 self.sync_opacity(window, cx);
-                self.fit_min_size(window, cx);
+                if self.fit_min_size(window, cx) {
+                    self.rest = None;
+                    self.wait_for_rest(window, cx);
+                }
                 // Locale changes rename "Untitled".
                 self.window_title.clear();
                 self.sync_window(window, cx);
                 cx.notify();
             }
-            AppEvent::Toast { message, is_error } if window.is_window_active() => {
-                show_window_toast(message.clone(), *is_error, window, cx);
+            AppEvent::Toast(toast) if window.is_window_active() => {
+                show_window_toast(toast.clone(), window, cx);
             }
             _ => {}
         }
@@ -839,14 +779,16 @@ impl TileView {
     /// scaled header height, while unshaded tiles grow to at least the scaled
     /// minimum size. The OS minimum is fixed when the window opens, so after
     /// zooming in a small tile could otherwise leave its header controls out
-    /// of reach.
-    fn fit_min_size(&self, window: &mut Window, cx: &App) {
+    /// of reach. Returns whether the window gets another size.
+    fn fit_min_size(&self, window: &mut Window, cx: &App) -> bool {
         let scale = self.app.read(cx).config().ui_scale;
         let viewport = window.viewport_size();
         let fitted = fitted_tile_size(viewport, self.is_shaded(cx), scale);
-        if needs_resize(viewport, fitted) {
+        let is_unfit = needs_resize(viewport, fitted);
+        if is_unfit {
             window.resize(fitted);
         }
+        is_unfit
     }
 
     // ----- Geometry ------------------------------------------------------
@@ -864,44 +806,54 @@ impl TileView {
             }
         }
         let geometry = persistable_geometry(&frame, raw, self.pending_unshade_height, scale);
-        let collapsed = !frame.shaded
-            && self.pending_unshade_height.is_none()
-            && is_collapsed(raw.height, scale);
         self.pending_geometry = (frame.geometry != geometry).then_some((frame.unit, geometry));
-        if self.pending_geometry.is_none() && !collapsed {
-            self.save_geometry = None;
-            return;
-        }
-        // Restarted by every change, so it runs once a drag has come to rest.
-        self.save_geometry = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(GEOMETRY_SAVE_DELAY).await;
-            this.update_in(cx, |this, window, cx| {
-                this.flush_geometry(cx);
-                this.enforce_min_size(window, cx);
-            })
-            .ok();
+        self.wait_for_rest(window, cx);
+    }
+
+    /// Calls [`Self::on_rest`] once the window has not moved for a while and the user has let
+    /// go of it. Begins anew with every call.
+    fn wait_for_rest(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.settling = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut rested = Duration::ZERO;
+            while rested < REST_DELAY {
+                cx.background_executor().timer(CHECK_INTERVAL).await;
+                // Also after that: a tile that is let go may still line up with others.
+                rested = if history::is_held() {
+                    Duration::ZERO
+                } else {
+                    rested + CHECK_INTERVAL
+                };
+            }
+            this.update_in(cx, Self::on_rest).ok();
         }));
+    }
+
+    fn on_rest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_geometry(cx);
+        if self.enforce_min_size(window, cx) {
+            self.rest_here(window, cx);
+        }
     }
 
     /// Rolls up or grows back a tile the user resized below its minimum. The
     /// OS lets them: it only knows the size of a rolled-up tile, at the UI scale
     /// the tile was opened with. Only called once the bounds have settled, so it
-    /// does not fight the drag.
-    fn enforce_min_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// does not fight the drag. Returns whether they are final, and not those of a
+    /// tile that is about to grow back.
+    fn enforce_min_size(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.pending_unshade_height.is_some() {
-            return;
+            return true;
         }
         let scale = self.app.read(cx).config().ui_scale;
         let height = window_geometry(window).height;
         if !self.is_shaded(cx) && reads_as_rolled_up(height, scale) {
-            self.set_shaded(true, window, cx);
-        } else {
-            self.fit_min_size(window, cx);
+            self.shade(true, window, cx);
+            return true;
         }
+        !self.fit_min_size(window, cx)
     }
 
     fn flush_geometry(&mut self, cx: &mut App) {
-        self.save_geometry = None;
         let Some((unit, geometry)) = self.pending_geometry.take() else {
             return;
         };
@@ -917,11 +869,12 @@ impl TileView {
         });
     }
 
-    /// Writes the bounds of the window now. What becomes of a window that notes join or
-    /// leave starts out from those that are stored.
+    /// Writes the bounds of the window now, before something else is done to it. What
+    /// becomes of a window that notes join or leave starts out from those that are stored.
     fn save_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_bounds_changed(window, cx);
         self.flush_geometry(cx);
+        self.rest_here(window, cx);
     }
 
     /// The user closed the window: keep its last position and edits, and
@@ -969,10 +922,16 @@ impl TileView {
         // latest unshaded height, and unshading records any move or width
         // change made while rolled up (preserving its stored unshaded height).
         self.save_bounds(window, cx);
+        self.shade(shaded, window, cx);
+    }
+
+    /// [`Self::set_shaded`] for bounds that are stored already.
+    fn shade(&mut self, shaded: bool, window: &mut Window, cx: &mut Context<Self>) {
         let note_id = self.note_id;
         self.app
             .update(cx, |state, cx| state.set_tile_shaded(note_id, shaded, cx));
         self.sync_window(window, cx);
+        self.rest_here(window, cx);
     }
 
     fn toggle_shaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1046,9 +1005,40 @@ impl TileView {
             && event.button == MouseButton::Left
             && event.click_count == 2
             && self.editor.is_none()
+            && !self.is_on_spot(note_id, event, window, cx)
         {
             self.start_editing(window, cx);
+            // The text that is gone now would select a word, and take the focus for that.
+            cx.stop_propagation();
         }
+    }
+
+    /// Whether a click there does something in the text, such as to open a section. Whoever
+    /// clicks there twice wants that, and not to write.
+    fn is_on_spot(
+        &self,
+        note_id: NoteId,
+        click: &MouseDownEvent,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        let is_rendered = self.app.read(cx).config().tile_render_markdown;
+        let card = self.cards.get(&note_id).filter(|_| is_rendered);
+        card.is_some_and(|card| {
+            let (text, view) = (card.text.prepared(), card.view.read(cx));
+            let spot = text.spot_at(view, click.position, window.rem_size());
+            spot.is_some() || card.adder.read(cx).is_hit(click, window)
+        })
+    }
+
+    /// Whether the user is writing something here, so that keys are not shortcuts.
+    fn is_writing(&self, cx: &App) -> bool {
+        self.editor.is_some()
+            || self.palette.is_some()
+            || self
+                .cards
+                .values()
+                .any(|card| card.adder.read(cx).is_open())
     }
 
     /// Lets the user choose a note to do something with.
@@ -1087,10 +1077,7 @@ impl TileView {
             return;
         };
         match content {
-            Some(PaletteContent::LinksOf(source)) => {
-                let has_strip = self.app.read(cx).config().tile_links;
-                toggle_link(source, chosen, !has_strip, cx);
-            }
+            Some(PaletteContent::LinksOf(source)) => toggle_tile_link(source, chosen, cx),
             Some(PaletteContent::JoinTile(host)) => self.join(host, chosen, window, cx),
             Some(PaletteContent::NotesAndCommands | PaletteContent::BoardNotes) | None => {}
         }
@@ -1111,6 +1098,12 @@ impl TileView {
             .update(cx, |state, cx| state.set_tile_layer(note_id, layer, cx));
     }
 
+    /// Tells why nothing happens.
+    fn hint(&self, text: AppText, cx: &mut Context<Self>) {
+        let message = tr_app(cx, text);
+        self.app.update(cx, |state, cx| state.hint(message, cx));
+    }
+
     /// Applies `toggle` to the note's layer if this desktop supports
     /// `supported`, and explains why nothing happens otherwise.
     fn toggle_layer(
@@ -1120,15 +1113,32 @@ impl TileView {
         cx: &mut Context<Self>,
     ) {
         if !supported {
-            let message = tr_app(cx, AppText::TileLayersUnavailable);
-            self.app
-                .update(cx, |state, cx| state.toast(message, false, cx));
+            self.hint(AppText::TileLayersUnavailable, cx);
             return;
         }
         let Some(frame) = self.app.read(cx).tile_frame(self.note_id) else {
             return;
         };
         self.set_layer(toggle(frame.layer), cx);
+    }
+
+    fn toggle_on_top(&mut self, cx: &mut Context<Self>) {
+        let supported = self.capabilities.always_on_top;
+        self.toggle_layer(supported, TileLayer::toggle_on_top, cx);
+    }
+
+    fn toggle_at_bottom(&mut self, cx: &mut Context<Self>) {
+        let supported = self.capabilities.desktop_layer;
+        self.toggle_layer(supported, TileLayer::toggle_desktop, cx);
+    }
+
+    /// Whether the window ends with a strip for links: if one of its notes has any. It is the
+    /// same for all of them, so that nothing moves when another one comes to the front.
+    /// Without it, the handle to make the first link is in the header.
+    fn shows_strip(&self, cx: &App) -> bool {
+        let state = self.app.read(cx);
+        let mut notes = self.contents.notes.iter();
+        state.config().tile_links && notes.any(|id| !state.linked_with(*id).is_empty())
     }
 
     // ----- Keyboard actions ----------------------------------------------
@@ -1179,18 +1189,16 @@ impl TileView {
     }
 
     fn on_toggle_on_top(&mut self, _: &ToggleAlwaysOnTop, _: &mut Window, cx: &mut Context<Self>) {
-        let supported = self.capabilities.always_on_top;
-        self.toggle_layer(supported, TileLayer::toggle_on_top, cx);
+        self.toggle_on_top(cx);
     }
 
     fn on_toggle_desktop(
         &mut self,
-        _: &TogglePinToDesktop,
+        _: &ToggleAlwaysAtBottom,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let supported = self.capabilities.desktop_layer;
-        self.toggle_layer(supported, TileLayer::toggle_desktop, cx);
+        self.toggle_at_bottom(cx);
     }
 
     fn on_copy(&mut self, _: &CopyMarkdown, _: &mut Window, cx: &mut Context<Self>) {
@@ -1205,7 +1213,7 @@ impl TileView {
     }
 
     fn on_delete(&mut self, _: &DeleteActiveNote, window: &mut Window, cx: &mut Context<Self>) {
-        note_actions::confirm_delete_note(self.note_id, window, cx);
+        note_actions::confirm_delete_notes(vec![self.note_id], window, cx);
     }
 
     fn on_set_color(&mut self, action: &SetNoteColor, _: &mut Window, cx: &mut Context<Self>) {
@@ -1247,207 +1255,6 @@ impl TileView {
 
     // ----- Rendering -----------------------------------------------------
 
-    /// The buttons for the layer of the window, as far as this desktop has layers.
-    fn layer_tools(&self, layer: TileLayer, cx: &mut Context<Self>) -> Vec<Button> {
-        let mut tools = Vec::new();
-        if self.capabilities.always_on_top {
-            let hint = ShortcutId::TileOnTop.hint(tr(cx, TextKey::AlwaysOnTop), cx);
-            tools.push(
-                tool("tile-on-top", Lucide::BringToFront, hint)
-                    .selected(layer == TileLayer::AlwaysOnTop)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_layer(layer.toggle_on_top(), cx);
-                    })),
-            );
-        }
-        if self.capabilities.desktop_layer {
-            let hint = ShortcutId::TileDesktop.hint(tr_app(cx, AppText::PinToDesktop), cx);
-            tools.push(
-                tool("tile-desktop", Lucide::SendToBack, hint)
-                    .selected(layer == TileLayer::Desktop)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_layer(layer.toggle_desktop(), cx);
-                    })),
-            );
-        }
-        tools
-    }
-
-    /// The buttons to edit a note here and in the main window.
-    fn note_tools(&self, note_id: NoteId, cx: &mut Context<Self>) -> [Button; 2] {
-        let is_edited = self.is_edited(note_id);
-        let (icon, hint) = if is_edited {
-            let text = tr_app(cx, AppText::DoneEditing);
-            (Lucide::Check, ShortcutId::TileStopEditing.hint(text, cx))
-        } else {
-            let text = tr_app(cx, AppText::EditInPlace);
-            (Lucide::SquarePen, ShortcutId::TileToggleEdit.hint(text, cx))
-        };
-        let edit = tool("tile-edit", icon, hint)
-            .selected(is_edited)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.bring_to_front(note_id, window, cx);
-                this.toggle_editing(window, cx);
-            }));
-        let hint = ShortcutId::TileOpenMain.hint(tr_app(cx, AppText::OpenInMainWindow), cx);
-        let open_main = tool("tile-open-main", Lucide::AppWindow, hint)
-            .on_click(cx.listener(move |this, _, _, cx| this.open_in_main(note_id, cx)));
-        [edit, open_main]
-    }
-
-    /// The buttons that roll the window up and close it.
-    fn window_tools(&self, shaded: bool, cx: &mut Context<Self>) -> Vec<Button> {
-        let (icon, text) = if shaded {
-            (Lucide::ChevronDown, AppText::ExpandTile)
-        } else {
-            (Lucide::ChevronUp, AppText::RollUpTile)
-        };
-        let hint = ShortcutId::TileShade.hint(tr_app(cx, text), cx);
-        let shade = tool("tile-shade", icon, hint)
-            .selected(shaded)
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_shaded(window, cx)));
-        let mut tools = vec![shade];
-        if SHOW_CLOSE_BUTTON {
-            let hint = if self.contents.layout.is_some() {
-                ShortcutId::TileCloseAll.hint(tr_app(cx, AppText::CloseAllTiles), cx)
-            } else {
-                ShortcutId::TileClose.hint(tr(cx, TextKey::CloseTile), cx)
-            };
-            tools.push(
-                tool("tile-close", Lucide::Close, hint)
-                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
-            );
-        }
-        tools
-    }
-
-    fn render_header(
-        &self,
-        note: &Note,
-        frame: &TileFrame,
-        palette: &NotePalette,
-        opacity: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let note_id = note.id;
-        let shaded = frame.shaded;
-        let has_links = self.app.read(cx).config().tile_links;
-        let is_stack = self.contents.layout == Some(GroupLayout::Stack);
-        // The title is that of all notes, so nothing next to it is about just one.
-        let is_about_all = group::names_all(self.contents.layout, shaded);
-
-        let (width, rem) = (window.viewport_size().width, window.rem_size());
-        let mut badges_width = 0.;
-        let mut has_room = |badge_width: f32| {
-            let fits = has_room_for_badges(badges_width + badge_width, width, rem);
-            if fits {
-                badges_width += badge_width;
-            }
-            fits
-        };
-        let progress = self
-            .cards
-            .get(&note_id)
-            .map(|card| card.progress)
-            .filter(|progress| progress.has_tasks() && !is_about_all && has_room(TASK_BADGE_WIDTH));
-        let show_links = shaded && has_links && has_room(LINK_BADGE_WIDTH);
-        let (link_badge, links) = if show_links {
-            self.link_strip.update(cx, |strip, cx| {
-                (strip.render_badge(cx), strip.render_over_title(cx))
-            })
-        } else {
-            (None, None)
-        };
-
-        let title = h_flex()
-            .id("tile-title")
-            .debug_selector(|| "tile-title".into())
-            .flex_1()
-            .min_w_0()
-            .gap_1()
-            .text_sm()
-            .font_semibold()
-            .text_color(palette.accent)
-            .when(has_links, |this| shows_links(this, note_id, cx))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    if event.click_count == 2 {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        this.toggle_shaded(window, cx);
-                    }
-                }),
-            )
-            .when_some(
-                link_arrow(note, cx).filter(|_| !is_about_all),
-                |this, arrow| this.child(Icon::new(arrow).small()),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(&self.window_title)),
-            );
-
-        let controls = title_bar_controls().gap_0p5();
-        let controls = if is_stack {
-            controls.children(self.group_tools(GroupLayout::Stack, cx))
-        } else {
-            let palette_side = if shaded {
-                PaletteSide::OverTitle
-            } else {
-                PaletteSide::Below
-            };
-            let target = ColorTarget::Note(note_id);
-            let keys = ShortcutId::TileColor;
-            controls.child(color_orb(
-                target,
-                note.color,
-                keys,
-                palette_side,
-                window,
-                cx,
-            ))
-        };
-        let controls = controls
-            .child(title_bar_separator(palette))
-            .children(self.layer_tools(frame.layer, cx))
-            .when(!is_stack, |this| {
-                this.children(self.note_tools(note_id, cx))
-            })
-            .children(self.window_tools(shaded, cx));
-
-        // A touch more opaque than the paper so the header reads as a band.
-        let header_bg = palette.header_bg.opacity((opacity + 0.15).min(1.0));
-        let has_tabs = self.contents.layout == Some(GroupLayout::Tabs);
-        title_bar()
-            .window_controls(false)
-            // The tabs belong to it, and end with a line.
-            .when(shaded || has_tabs, |this| this.border_b_0())
-            .bg(header_bg)
-            .border_color(palette.border)
-            .text_color(palette.foreground)
-            .child(
-                title_bar_row()
-                    .pr_1p5()
-                    .gap_1p5()
-                    .map(|this| match links {
-                        // Occluded, or else the system takes the clicks for the title bar.
-                        Some(links) => this.child(links.occlude().text_xs()),
-                        None => this.child(self.with_menu(title, note_id, shaded, cx)),
-                    })
-                    .when_some(progress, |this, progress| {
-                        this.child(task_progress_badge(progress, palette, true, cx))
-                    })
-                    .when_some(link_badge, |this, badge| {
-                        this.child(div().occlude().text_color(palette.accent).child(badge))
-                    })
-                    .child(controls),
-            )
-    }
-
     fn render_body(&self, note: &Note, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(editor) = self.editor.as_ref().filter(|_| self.is_edited(note.id)) {
             return div()
@@ -1469,7 +1276,7 @@ impl TileView {
             let note_id = note.id;
             // The text the clicked checkbox belongs to; see
             // `AppState::toggle_task_checkbox`.
-            let shown = Arc::clone(card.text.source());
+            let shown = Arc::clone(&card.body);
             let on_toggle: TaskToggleHandler = Arc::new(move |task_index, _, cx| {
                 let state = FloretAppGlobal::state(cx);
                 let shown = shown.to_string();
@@ -1477,15 +1284,35 @@ impl TileView {
                     state.toggle_task_checkbox(note_id, task_index, shown, cx);
                 });
             });
-            card.text
-                .view_in(&card.view, LinkPlace::Tile, Some(on_toggle), window, cx)
+            let prepared = card.text.prepared();
+            let room = card.adder.update(cx, |adder, cx| {
+                adder.set_text(note_id, prepared, window, cx);
+                adder.room_below(PADDING_BELOW)
+            });
+            let text = card
+                .text
+                .view_in(
+                    &card.view,
+                    LinkPlace::Tile,
+                    Some(Arc::clone(&on_toggle)),
+                    window,
+                    cx,
+                )
                 .scrollable(true)
                 .size_full()
                 .px_3()
-                .py_2()
-                .text_size(font_size)
+                .pt(PADDING_ABOVE)
+                .pb(room)
+                .text_size(font_size);
+            div()
+                .relative()
+                .size_full()
+                .child(prepared.with_room_for_tasks(text, &card.view, on_toggle))
+                .child(card.adder.clone())
                 .into_any_element()
         } else {
+            card.adder
+                .update(cx, |adder, cx| adder.put_away(window, cx));
             div()
                 .id("tile-text")
                 .size_full()
@@ -1497,6 +1324,27 @@ impl TileView {
                 .child(SelectableText::new("tile-text-body", note.body.clone()))
                 .into_any_element()
         }
+    }
+
+    /// The place for the text of a note, with what a click there does. While it is edited,
+    /// that is up to the editor.
+    fn text_area(
+        &self,
+        id: &'static str,
+        note_id: NoteId,
+        cx: &mut Context<Self>,
+        fill: impl FnOnce(Stateful<Div>, &mut Context<Self>) -> Stateful<Div>,
+    ) -> AnyElement {
+        let area = fill(div().id(id).flex_1().min_h_0(), cx);
+        if self.is_edited(note_id) {
+            return area.into_any_element();
+        }
+        let area = area.capture_any_mouse_down(cx.listener(
+            move |this, event: &MouseDownEvent, window, cx| {
+                this.on_body_mouse_down(note_id, event, window, cx);
+            },
+        ));
+        self.with_menu(area, note_id, false, cx)
     }
 
     /// Everything below the title bar: the note, on its own or behind its tab, or a stack.
@@ -1523,28 +1371,12 @@ impl TileView {
             .when(has_tabs, |this| {
                 this.child(self.render_tabs(notes, palette, opacity, cx))
             })
-            .child(
-                div()
-                    .id("tile-body")
-                    .debug_selector(|| "tile-body".into())
-                    .flex_1()
-                    .min_h_0()
-                    .when(self.editor.is_none(), |this| {
-                        this.capture_any_mouse_down(cx.listener(
-                            move |this, event: &MouseDownEvent, window, cx| {
-                                this.on_body_mouse_down(note_id, event, window, cx);
-                            },
-                        ))
-                    })
-                    .child(self.render_body(front, window, cx)),
-            )
+            .child(self.text_area("tile-body", note_id, cx, |this, cx| {
+                this.debug_selector(|| "tile-body".into())
+                    .child(self.render_body(front, window, cx))
+            }))
             .into_any_element()
     }
-}
-
-/// A button in a header.
-fn tool(id: &'static str, icon: Lucide, tooltip: SharedString) -> Button {
-    Button::new(id).icon(icon).ghost().xsmall().tooltip(tooltip)
 }
 
 impl Render for TileView {
@@ -1572,7 +1404,7 @@ impl Render for TileView {
         let has_links = self.app.read(cx).config().tile_links;
         let mut key_context = KeyContext::default();
         key_context.add(TILE_CONTEXT);
-        if self.editor.is_none() && self.palette.is_none() {
+        if !self.is_writing(cx) {
             key_context.add(TILE_VIEW_CONTEXT);
         }
 
@@ -1586,7 +1418,19 @@ impl Render for TileView {
                 .when(is_stack, |this| this.bg(paper))
                 .child(element)
         };
-        let header = self.render_header(note, &frame, &palette, opacity, window, cx);
+        let plan = self.plan_header(note, &frame, window, cx);
+        let header = self.render_header(note, &frame, &plan, opacity, window, cx);
+        if !frame.shaded {
+            for note in &notes {
+                let has_title = match self.contents.layout {
+                    Some(GroupLayout::Stack) => self.plan_card_header(note, window, cx).shows_title,
+                    // Of the others, just the one in front is shown.
+                    _ if note.id != self.note_id => continue,
+                    _ => plan.shows_title,
+                };
+                self.refresh_text(note, has_title, cx);
+            }
+        }
 
         v_flex()
             .id("tile")
@@ -1598,6 +1442,8 @@ impl Render for TileView {
             .on_action(cx.listener(Self::on_close))
             .on_action(cx.listener(Self::on_open_in_main))
             .on_action(cx.listener(Self::on_toggle_shade))
+            .on_action(cx.listener(Self::on_undo))
+            .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_toggle_on_top))
             .on_action(cx.listener(Self::on_toggle_desktop))
             .on_action(cx.listener(Self::on_copy))
@@ -1607,6 +1453,8 @@ impl Render for TileView {
             .on_action(cx.listener(Self::on_less_opaque))
             .on_action(cx.listener(Self::on_toggle_markdown))
             .on_action(cx.listener(Self::on_link_to_note))
+            .on_action(cx.listener(Self::on_gather))
+            .on_action(cx.listener(Self::on_stack_linked))
             .on_action(cx.listener(Self::on_join))
             .on_action(cx.listener(Self::on_detach))
             .on_action(cx.listener(Self::on_toggle_layout))
@@ -1625,6 +1473,7 @@ impl Render for TileView {
                 this.capture_any_mouse_down(cx.listener(
                     |this, event: &MouseDownEvent, window, cx| {
                         if event.button == MouseButton::Left {
+                            this.before_drag(window, cx);
                             snap_after_drag(this.note_id, window, cx);
                             dock_after_drag(this.note_id, window, cx);
                         }
@@ -1635,7 +1484,7 @@ impl Render for TileView {
             .when(!frame.shaded, |this| {
                 this.child(self.render_content(&notes, note, &palette, opacity, window, cx))
             })
-            .when(has_links && !frame.shaded, |this| {
+            .when(!frame.shaded && self.shows_strip(cx), |this| {
                 this.child(on_paper(self.link_strip.clone().into_any_element()))
             })
             .when(has_links, |this| {
@@ -1668,29 +1517,13 @@ fn step_opacity(steps: i32, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{TestAppContext, point};
 
     use super::*;
-    use crate::test_app::{TestApp, bounds, click, grant_resize, resize};
-
-    #[gpui_kit::test]
-    fn every_header_control_stays_in_the_window(cx: &mut TestAppContext) {
-        let title = "A title that goes on and on. ".repeat(10);
-        let app = TestApp::start(&[&format!("{title}\n- [ ] a task")], cx);
-        let window = app.open_tile(app.notes[0], cx);
-        let min = tile_unshaded_min_size(1.0);
-        for width in [min.width, px(260.), px(320.), px(500.)] {
-            resize(window, size(width, min.height), cx);
-            let controls = bounds(window, "title-bar-controls", cx).expect("drawn");
-            assert!(
-                controls.left() >= px(0.) && controls.right() <= width,
-                "{controls:?} in {width:?}"
-            );
-            // Counted by hand, so easily forgotten when a button is added. The
-            // row ends 6 px before the window does.
-            assert!(controls.size.width + px(6.) <= px(HEADER_CONTROLS_WIDTH));
-        }
-    }
+    use crate::test_app::{
+        TestApp, bounds, click, double_click, grant_resize, point_at, press, resize, view,
+    };
+    use crate::views::TITLE_BAR_START_PADDING;
 
     #[gpui_kit::test]
     fn a_tile_dragged_below_its_minimum_grows_back(cx: &mut TestAppContext) {
@@ -1700,14 +1533,14 @@ mod tests {
         // The OS only knows the minimum from when the tile opened.
         let os_min_width = tile_min_width(1.);
         resize(window, size(os_min_width, px(150.)), cx);
-        app.wait(GEOMETRY_SAVE_DELAY, cx);
+        app.wait(REST_DELAY, cx);
         assert_eq!(grant_resize(window, cx), tile_unshaded_min_size(1.5));
 
         cx.dispatch_action(window, ToggleTileShade);
         cx.run_until_parked();
         let rolled_up = grant_resize(window, cx);
         resize(window, size(os_min_width, rolled_up.height), cx);
-        app.wait(GEOMETRY_SAVE_DELAY, cx);
+        app.wait(REST_DELAY, cx);
         assert_eq!(grant_resize(window, cx), rolled_up);
     }
 
@@ -1729,38 +1562,49 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_tile_comes_back_to_the_display_it_was_on() {
-        let bounds =
-            |x, y, width, height| Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
-        // The primary one, and another on its left.
-        let displays = [
-            bounds(0., 0., 2560., 1700.),
-            bounds(-1920., 0., 1920., 1080.),
-        ];
-        let place = |saved| place_on_display(saved, px(34.), &displays);
+    #[gpui_kit::test]
+    fn a_section_on_a_tile_opens_with_a_click(cx: &mut TestAppContext) {
+        let body = "text\n\n> [!tip]- More\n> inside\n\ntext";
+        let app = TestApp::start(&[body], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        let shows_inside = |cx: &mut TestAppContext| {
+            view::<TileView>(window, cx).read_with(cx, |tile, cx| {
+                let text = tile.cards[&app.notes[0]].view.read(cx).rendered_text();
+                text.as_str().contains("inside")
+            })
+        };
+        let heading = |cx: &mut TestAppContext| {
+            let heading = bounds(window, "section-0", cx).expect("on display");
+            heading.center()
+        };
+        assert!(!shows_inside(cx));
+        let at = heading(cx);
+        click(window, at, cx);
+        assert!(shows_inside(cx));
+        // Whoever closes it again at once does not want to write.
+        let at = heading(cx);
+        double_click(window, at, cx);
+        let is_edited = |cx: &mut TestAppContext| {
+            view::<TileView>(window, cx).read_with(cx, |tile, _| tile.editor.is_some())
+        };
+        assert!(!is_edited(cx));
+        assert_eq!(app.body_on_disk(app.notes[0]), body);
+    }
 
-        for (index, saved) in [
-            (0, bounds(100., 100., 320., 240.)),
-            (1, bounds(-1500., 200., 320., 240.)),
-            // Over the edge between the two, most of it on the left or on the right.
-            (1, bounds(-200., 200., 320., 240.)),
-            (0, bounds(-100., 200., 320., 240.)),
-            // A bit of it is below the screen.
-            (0, bounds(100., 1600., 320., 180.)),
-        ] {
-            assert_eq!(place(saved), Some((index, saved)), "{saved:?}");
-        }
-
-        // More than half of it is below the screen, or beside it.
-        let low = bounds(100., 1650., 320., 240.);
-        assert_eq!(place(low), Some((0, bounds(100., 1579., 320., 240.))));
-        let left = bounds(-2200., 100., 320., 240.);
-        assert_eq!(place(left), Some((1, bounds(-2079., 100., 320., 240.))));
-
-        // On a monitor that is gone, or with a header that cannot be reached.
-        assert_eq!(place(bounds(3000., 100., 320., 240.)), None);
-        assert_eq!(place(bounds(100., -100., 320., 240.)), None);
+    #[gpui_kit::test]
+    fn a_double_click_lets_one_type(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["some text"], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        resize(window, size(px(320.), px(240.)), cx);
+        let body = bounds(window, "tile-body", cx).expect("drawn");
+        double_click(window, body.center(), cx);
+        let tile = view::<TileView>(window, cx);
+        assert!(tile.read_with(cx, |tile, _| tile.is_editing()));
+        cx.simulate_input(window, "typed ");
+        cx.simulate_keystrokes(window, "escape");
+        cx.run_until_parked();
+        assert_eq!(app.body_on_disk(app.notes[0]), "typed some text");
+        assert!(!tile.read_with(cx, |tile, _| tile.is_editing()));
     }
 
     #[test]
@@ -1779,18 +1623,106 @@ mod tests {
         );
     }
 
-    #[test]
-    fn badges_need_room_beside_the_title() {
-        let min = tile_min_width(1.0);
-        let has_room = |width, rem| has_room_for_badges(TASK_BADGE_WIDTH, width, px(rem));
-        assert!(!has_room(min, 16.));
-        assert!(has_room(px(320.), 16.));
-        // Bigger text needs a wider tile.
-        assert!(!has_room(px(320.), 24.));
-        // Beside the traffic lights of macOS, both badges need a wider tile than at first.
-        let both = TASK_BADGE_WIDTH + LINK_BADGE_WIDTH;
-        let at_first = NoteGeometry::default().width + TITLE_BAR_START_PADDING - 12.;
-        assert!(has_room_for_badges(both, px(at_first), px(16.)));
+    #[gpui_kit::test]
+    fn the_text_leaves_out_a_title_that_can_be_read_above_it(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["# Trip\n\n- [ ] pack\n- [ ] go"], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        let tile = view::<TileView>(window, cx);
+        let shown = |cx: &mut TestAppContext| {
+            let source = |tile: &TileView| tile.cards[&app.notes[0]].text.source().to_string();
+            tile.read_with(cx, |tile, _| source(tile))
+        };
+        assert_eq!(shown(cx), "\n- [ ] pack\n- [ ] go");
+        // The boxes are still those of the whole text.
+        app.state.update(cx, |state, cx| {
+            let body = state.note(app.notes[0]).expect("the note").body.clone();
+            state.toggle_task_checkbox(app.notes[0], 1, body, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            app.body_on_disk(app.notes[0]),
+            "# Trip\n\n- [ ] pack\n- [x] go"
+        );
+        assert_eq!(shown(cx), "\n- [ ] pack\n- [x] go");
+
+        // Not if the user has given the note another title,
+        app.state.update(cx, |state, cx| {
+            state.update_note_title(app.notes[0], Some("Summer"), cx);
+        });
+        cx.run_until_parked();
+        assert!(shown(cx).starts_with("# Trip"));
+        // or if only a part of it can be read there.
+        let long = "Trip to the mountains and then on to the sea";
+        let body = format!("# {long}\n\npack");
+        app.state.update(cx, |state, cx| {
+            state.update_note_title(app.notes[0], None, cx);
+            state
+                .update_note_body(app.notes[0], &body, cx)
+                .expect("saved");
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), body);
+        resize(window, size(px(1500.), px(300.)), cx);
+        assert_eq!(shown(cx), "\npack");
+    }
+
+    #[gpui_kit::test]
+    fn a_long_list_can_be_continued_in_a_low_tile(cx: &mut TestAppContext) {
+        let tasks = |count: usize| (0..count).map(|n| format!("- [ ] task {n}\n"));
+        let app = TestApp::start(&[&tasks(30).collect::<String>()], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        resize(window, size(px(300.), px(200.)), cx);
+        let tile = view::<TileView>(window, cx);
+        tile.update(cx, |tile, cx| {
+            let view = tile.cards[&app.notes[0]].view.read(cx);
+            view.list_state().scroll_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // The list is the end of the note, so everything below belongs to it.
+        point_at(window, point(px(150.), px(190.)), cx);
+        cx.run_until_parked();
+        let plus = bounds(window, "add-task", cx).expect("there is a plus");
+        // Twice, as if to edit the note.
+        double_click(window, plus.center(), cx);
+        cx.run_until_parked();
+        assert!(tile.read_with(cx, |tile, _| tile.editor.is_none()));
+        for count in 31..=33 {
+            let line = bounds(window, "new-task", cx).expect("the line");
+            assert!(line.bottom() < px(200.), "it is in sight: {line:?}");
+            double_click(window, line.center(), cx);
+            assert!(tile.read_with(cx, |tile, _| tile.editor.is_none()));
+            cx.simulate_input(window, &format!("task {}", count - 1));
+            press(window, "enter", cx);
+            cx.run_until_parked();
+            assert_eq!(
+                app.body_on_disk(app.notes[0]),
+                tasks(count).collect::<String>()
+            );
+        }
+        // Only the line, and not the tile as well.
+        press(window, "escape", cx);
+        cx.run_until_parked();
+        assert!(bounds(window, "new-task", cx).is_none());
+        assert!(tile.read_with(cx, |tile, _| tile.editor.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_task_is_kept_if_the_tile_shows_something_else(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["- [ ] one"], cx);
+        let window = app.open_tile(app.notes[0], cx);
+        point_at(window, point(px(100.), px(80.)), cx);
+        cx.run_until_parked();
+        let plus = bounds(window, "add-task", cx).expect("there is a plus");
+        click(window, plus.center(), cx);
+        cx.simulate_input(window, "two");
+        cx.dispatch_action(window, ToggleTileMarkdown);
+        cx.run_until_parked();
+        assert_eq!(app.body_on_disk(app.notes[0]), "- [ ] one\n- [ ] two");
+        // And the keys are those of the tile again.
+        press(window, "enter", cx);
+        let tile = view::<TileView>(window, cx);
+        assert!(tile.read_with(cx, |tile, _| tile.editor.is_some()));
     }
 
     #[test]

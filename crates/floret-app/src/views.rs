@@ -6,10 +6,12 @@
 
 pub mod about;
 mod board;
+mod clipboard;
 pub(crate) mod color_editor;
 pub(crate) mod color_orb;
 pub(crate) mod color_palette;
 pub mod command_palette;
+mod dragged_notes;
 pub mod editor;
 pub(crate) mod font_picker;
 pub mod history;
@@ -22,13 +24,20 @@ pub mod notepad;
 mod pointer_drag;
 pub mod preview;
 pub(crate) mod question;
+mod roving;
+mod row_text;
 pub mod settings;
 pub mod shortcuts;
+pub(crate) mod task_adder;
+pub(crate) mod text_prompt;
 pub mod tile;
 pub(crate) mod tile_links;
 pub(crate) mod tile_placement;
 pub(crate) mod updates;
 pub(crate) mod widgets;
+mod window_place;
+
+use std::time::Duration;
 
 use gpui_kit::base::Root;
 use gpui_kit::component::{ActiveTheme as _, TitleBar};
@@ -39,6 +48,11 @@ use gpui_kit::{
 
 use crate::state::{FloretAppGlobal, WindowSlot};
 use crate::theme::{current_ui_scale, scaled_px};
+
+/// Typing would lag behind if a text of more bytes than this was read for every key. It is
+/// read when the typing pauses.
+const LONG_TEXT: usize = 16 * 1024;
+const TYPING_PAUSE: Duration = Duration::from_millis(200);
 
 /// Opens a window into `slot`, or focuses the one already there.
 ///
@@ -79,10 +93,13 @@ pub(crate) fn open_in_slot_with<V: Render + 'static>(
     if options.icon.is_none() {
         options.icon = crate::assets::brand_window_icon(cx.theme().is_dark());
     }
-    let wanted = options.window_bounds.map(|bounds| bounds.get_bounds().size);
+    let wanted = match options.window_bounds {
+        Some(WindowBounds::Windowed(bounds)) => Some(bounds),
+        _ => None,
+    };
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
         if let Some(wanted) = wanted {
-            insist_on_size(wanted, window);
+            insist_on_size(wanted.size, window);
         }
         build(window, cx)
     });
@@ -94,6 +111,9 @@ pub(crate) fn open_in_slot_with<V: Render + 'static>(
                 None
             }
         };
+        if let (Some(handle), Some(wanted)) = (handle, wanted) {
+            window_place::insist_on_place(handle, wanted.origin, cx);
+        }
         cx.update(|cx| {
             state.update(cx, |state, cx| state.finish_open_window(slot, handle, cx));
             if let Some(handle) = handle
@@ -113,6 +133,7 @@ pub(crate) fn open_in_slot_with<V: Render + 'static>(
 fn insist_on_size(wanted: Size<Pixels>, window: &mut Window) {
     let difference = window.viewport_size() - wanted;
     if difference.width.abs() > px(1.) || difference.height.abs() > px(1.) {
+        window_place::measure_frame(window);
         window.resize(wanted);
     }
 }

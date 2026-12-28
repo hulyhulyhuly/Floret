@@ -31,12 +31,12 @@
 //! at the bottom hold the default keys to them on every desktop OS.
 
 use floret_core::boards::CardSide;
-use floret_core::i18n::TextKey;
+use floret_core::i18n::{Locale, TextKey};
 use floret_core::markdown::FormatAction;
 use floret_core::model::NoteColor;
 use gpui_kit::{Action, App};
 
-use crate::text::{AppText, tr, tr_app};
+use crate::text::{AppText, active_locale, tr, tr_app};
 
 gpui_kit::actions!(
     floret,
@@ -88,8 +88,12 @@ gpui_kit::actions!(
         StopEditing,
         /// Roll a desktop tile up to its header bar, or expand it again.
         ToggleTileShade,
+        /// Take back what was done to a tile last: it was moved, resized, linked or put
+        /// together with others.
+        UndoTileChange,
+        RedoTileChange,
         ToggleAlwaysOnTop,
-        TogglePinToDesktop,
+        ToggleAlwaysAtBottom,
         IncreaseTileOpacity,
         DecreaseTileOpacity,
         /// Switch tiles between rendered Markdown and source text.
@@ -105,6 +109,10 @@ gpui_kit::actions!(
         OpenCommandPalette,
         /// Choose a note to link the window's note to, or to take the link back.
         LinkToNote,
+        /// Put the tiles of the linked notes next to this one.
+        GatherLinkedTiles,
+        /// Put the tiles of the linked notes into this window, below each other.
+        StackLinkedTiles,
         /// Choose a note whose tile is to share the window.
         JoinTile,
         /// Give the tile in front a window of its own again.
@@ -127,6 +135,8 @@ gpui_kit::actions!(
         CloseNoteBesideBoard,
         /// Choose notes to put on the board.
         AddNotesToBoard,
+        /// Make a note of what is on the clipboard, and put it on the board.
+        PasteOnBoard,
         /// Edit the note of the card that is selected, or name the frame or the link.
         OpenSelection,
         /// Take what is selected off the board, or remove the link.
@@ -178,6 +188,8 @@ pub const TILE_VIEW_CONTEXT: &str = "FloretTileView";
 pub const QUICK_NOTE_CONTEXT: &str = "FloretQuickNote";
 /// Key context of the board in the main window.
 pub const BOARD_CONTEXT: &str = "FloretBoard";
+/// Key context of the settings window's root element.
+pub const SETTINGS_CONTEXT: &str = "FloretSettings";
 
 /// Where a shortcut applies: a key context, or the whole app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -189,6 +201,7 @@ pub enum Scope {
     QuickNote,
     Editor,
     Board,
+    Settings,
 }
 
 impl Scope {
@@ -201,6 +214,7 @@ impl Scope {
             Self::QuickNote => Some(QUICK_NOTE_CONTEXT),
             Self::Editor => Some(EDITOR_CONTEXT),
             Self::Board => Some(BOARD_CONTEXT),
+            Self::Settings => Some(SETTINGS_CONTEXT),
         }
     }
 
@@ -221,6 +235,7 @@ impl Scope {
                 )
                 // The note that is edited is beside the board, not on it.
                 | (Self::Board, Self::Board | Self::Main)
+                | (Self::Settings, Self::Settings)
         )
     }
 
@@ -231,7 +246,7 @@ impl Scope {
 
     pub const fn group(self) -> ShortcutGroup {
         match self {
-            Self::App => ShortcutGroup::Application,
+            Self::App | Self::Settings => ShortcutGroup::Application,
             Self::Main => ShortcutGroup::MainWindow,
             Self::Tile | Self::TileView => ShortcutGroup::Tile,
             Self::QuickNote => ShortcutGroup::QuickNote,
@@ -285,11 +300,15 @@ pub enum ShortcutLabel {
 }
 
 impl ShortcutLabel {
-    pub fn text(self, cx: &App) -> &'static str {
+    pub fn get(self, locale: Locale) -> &'static str {
         match self {
-            Self::Core(key) => tr(cx, key),
-            Self::Local(key) => tr_app(cx, key),
+            Self::Core(key) => locale.tr(key),
+            Self::Local(key) => key.get(locale),
         }
+    }
+
+    pub fn text(self, cx: &App) -> &'static str {
+        self.get(active_locale(cx))
     }
 }
 
@@ -392,6 +411,9 @@ fn set_color(index: usize) -> Box<dyn Action> {
     Box::new(SetNoteColor(NoteColor::PRESETS[index]))
 }
 
+/// The first one is usual on macOS and Linux, and the second one on Windows.
+const REDO_KEYS: &[&str; 2] = &["secondary-shift-z", "secondary-y"];
+
 /// The arrow keys, and where they lead.
 const ARROW_KEYS: &[&str; 4] = &["up", "right", "down", "left"];
 const FAR_ARROW_KEYS: &[&str; 4] = &["shift-up", "shift-right", "shift-down", "shift-left"];
@@ -461,7 +483,8 @@ shortcut_table! {
     MainSplitMode => Shortcut::new(Scope::Main, Core(TextKey::ModeSplit), &["secondary-2"], unit::<SetSplitMode>),
     MainPreviewMode => Shortcut::new(Scope::Main, Core(TextKey::ModePreview), &["secondary-3"], unit::<SetPreviewMode>),
     MainBoard => Shortcut::new(Scope::Main, Local(AppText::ShowBoard), &["secondary-4"], unit::<ShowBoard>).for_boards(),
-    MainSearch => Shortcut::new(Scope::Main, Local(AppText::SearchNotes), &["secondary-f"], unit::<FocusSearch>),
+    // The settings have a search, too.
+    MainSearch => Shortcut::new(Scope::Main, Local(AppText::SearchNotes), &["secondary-f"], unit::<FocusSearch>).also_in(Scope::Settings),
     MainPreviousNote => Shortcut::new(Scope::Main, Local(AppText::PreviousNote), &["alt-up"], unit::<SelectPreviousNote>),
     MainNextNote => Shortcut::new(Scope::Main, Local(AppText::NextNote), &["alt-down"], unit::<SelectNextNote>),
     MainEditTitle => Shortcut::new(Scope::Main, Local(AppText::EditTitle), &["f2"], unit::<FocusTitle>),
@@ -483,13 +506,18 @@ shortcut_table! {
     TileStopEditing => Shortcut::new(Scope::Tile, Local(AppText::DoneEditing), &["escape"], unit::<StopEditing>),
     TileOpenMain => Shortcut::new(Scope::Tile, Local(AppText::OpenInMainWindow), &["secondary-enter"], unit::<OpenInMainWindow>),
     TileShade => Shortcut::new(Scope::Tile, Local(AppText::ToggleTileShade), &["secondary-shift-s"], unit::<ToggleTileShade>),
+    TileUndo => Shortcut::new(Scope::TileView, Local(AppText::UndoTileChange), &["secondary-z"], unit::<UndoTileChange>),
+    TileRedo => Shortcut::new(Scope::TileView, Local(AppText::RedoTileChange), REDO_KEYS, unit::<RedoTileChange>),
     TileOnTop => Shortcut::new(Scope::Tile, Core(TextKey::AlwaysOnTop), &["secondary-shift-p"], unit::<ToggleAlwaysOnTop>),
-    TileDesktop => Shortcut::new(Scope::Tile, Local(AppText::PinToDesktop), &["secondary-shift-d"], unit::<TogglePinToDesktop>),
+    TileDesktop => Shortcut::new(Scope::Tile, Local(AppText::AlwaysAtBottom), &["secondary-shift-d"], unit::<ToggleAlwaysAtBottom>),
     TileMoreOpaque => Shortcut::new(Scope::Tile, Local(AppText::IncreaseOpacity), &["secondary-alt-="], unit::<IncreaseTileOpacity>),
     TileLessOpaque => Shortcut::new(Scope::Tile, Local(AppText::DecreaseOpacity), &["secondary-alt--"], unit::<DecreaseTileOpacity>),
     TileMarkdown => Shortcut::new(Scope::Tile, Core(TextKey::TileRenderMarkdown), &["secondary-shift-m"], unit::<ToggleTileMarkdown>),
     TileCopy => Shortcut::new(Scope::Tile, Core(TextKey::CopyMarkdown), &["secondary-shift-c"], unit::<CopyMarkdown>),
     TileLink => Shortcut::new(Scope::Tile, Local(AppText::LinkToNote), &["secondary-l"], unit::<LinkToNote>),
+    // In an editor, these two write a list of tasks and a block of code.
+    TileGather => Shortcut::new(Scope::TileView, Local(AppText::GatherTiles), &["secondary-shift-l"], unit::<GatherLinkedTiles>),
+    TileStack => Shortcut::new(Scope::TileView, Local(AppText::StackLinkedTiles), &["secondary-shift-k"], unit::<StackLinkedTiles>),
     TileColor => Shortcut::new(Scope::Tile, Local(AppText::NoteColorSeries), COLOR_KEYS, set_color).series(),
     TileDelete => Shortcut::new(Scope::Tile, Core(TextKey::DeleteNote), &["secondary-shift-backspace"], unit::<DeleteActiveNote>),
     TileClose => Shortcut::new(Scope::Tile, Core(TextKey::CloseTile), &["secondary-w"], unit::<CloseWindow>),
@@ -508,6 +536,7 @@ shortcut_table! {
     QuickNoteOpenMain => Shortcut::new(Scope::QuickNote, Local(AppText::OpenInMainWindow), &["secondary-shift-o"], unit::<OpenInMainWindow>),
     QuickNoteCopy => Shortcut::new(Scope::QuickNote, Core(TextKey::CopyMarkdown), &["secondary-shift-c"], unit::<CopyMarkdown>),
     QuickNoteColor => Shortcut::new(Scope::QuickNote, Local(AppText::NoteColorSeries), COLOR_KEYS, set_color).series(),
+    QuickNoteDiscard => Shortcut::new(Scope::QuickNote, Local(AppText::DiscardNote), &["secondary-shift-backspace"], unit::<DeleteActiveNote>),
 
     // Markdown editor, wherever it is hosted.
     // Also while the focus is on the list of notes.
@@ -529,6 +558,7 @@ shortcut_table! {
     // The board.
     BoardOpen => Shortcut::new(Scope::Board, Local(AppText::EditCard), &["enter"], unit::<OpenSelection>),
     BoardAdd => Shortcut::new(Scope::Board, Local(AppText::AddNotesToBoard), &["a"], unit::<AddNotesToBoard>),
+    BoardPaste => Shortcut::new(Scope::Board, Local(AppText::PasteOnBoard), &["secondary-v"], unit::<PasteOnBoard>),
     BoardNext => Shortcut::new(Scope::Board, Local(AppText::NextCard), &["tab"], unit::<SelectNextCard>),
     BoardPrevious => Shortcut::new(Scope::Board, Local(AppText::PreviousCard), &["shift-tab"], unit::<SelectPreviousCard>),
     BoardMove => Shortcut::new(Scope::Board, Local(AppText::MoveCards), ARROW_KEYS, |index| Box::new(MoveSelection { towards: ARROWS[index], is_far: false })).series(),
@@ -537,8 +567,8 @@ shortcut_table! {
     BoardRemove => Shortcut::new(Scope::Board, Local(AppText::RemoveFromBoard), &["delete", "backspace"], unit::<RemoveSelection>),
     BoardSelectAll => Shortcut::new(Scope::Board, Local(AppText::SelectAllCards), &["secondary-a"], unit::<SelectAll>),
     BoardClear => Shortcut::new(Scope::Board, Local(AppText::ClearSelection), &["escape"], unit::<ClearSelection>),
-    BoardUndo => Shortcut::new(Scope::Board, Local(AppText::UndoBoard), &["secondary-z"], unit::<UndoBoardChange>),
-    BoardRedo => Shortcut::new(Scope::Board, Local(AppText::RedoBoard), &["secondary-shift-z", "secondary-y"], unit::<RedoBoardChange>),
+    BoardUndo => Shortcut::new(Scope::Board, Local(AppText::Undo), &["secondary-z"], unit::<UndoBoardChange>),
+    BoardRedo => Shortcut::new(Scope::Board, Local(AppText::RedoBoard), REDO_KEYS, unit::<RedoBoardChange>),
     BoardMagnify => Shortcut::new(Scope::Board, Local(AppText::BoardZoomIn), &["+", "="], unit::<MagnifyBoard>),
     BoardShrink => Shortcut::new(Scope::Board, Local(AppText::BoardZoomOut), &["-"], unit::<ShrinkBoard>),
     BoardNaturalSize => Shortcut::new(Scope::Board, Local(AppText::BoardNaturalSize), &["0"], unit::<NaturalBoardSize>),
@@ -618,7 +648,7 @@ mod tests {
 
     #[test]
     fn scopes_that_overlap_do_so_both_ways() {
-        const SCOPES: [Scope; 7] = [
+        const SCOPES: [Scope; 8] = [
             Scope::App,
             Scope::Main,
             Scope::Tile,
@@ -626,6 +656,7 @@ mod tests {
             Scope::QuickNote,
             Scope::Editor,
             Scope::Board,
+            Scope::Settings,
         ];
         for a in SCOPES {
             assert!(a.overlaps(a) && a.overlaps(Scope::App), "{a:?}");
@@ -645,14 +676,17 @@ mod tests {
             MainCommandPalette MainEditMode MainSplitMode MainPreviewMode MainBoard MainSearch
             MainPreviousNote MainNextNote MainEditTitle MainSidebar MainPin MainTile MainCopy
             MainLink MainColor MainImport MainExport MainDelete MainClose MainCloseBeside
-            TileEdit TileToggleEdit TileStopEditing TileOpenMain TileShade TileOnTop TileDesktop
-            TileMoreOpaque TileLessOpaque TileMarkdown TileCopy TileLink TileColor TileDelete
+            TileEdit TileToggleEdit TileStopEditing TileOpenMain TileShade TileUndo TileRedo
+            TileOnTop TileDesktop
+            TileMoreOpaque TileLessOpaque TileMarkdown TileCopy TileLink TileGather TileStack
+            TileColor TileDelete
             TileClose TileJoin TileDetach TileLayout TileNext TilePrevious TileMoveBackward
             TileMoveForward TileCloseAll
             QuickNoteClose QuickNoteTile QuickNoteOpenMain QuickNoteCopy QuickNoteColor
+            QuickNoteDiscard
             EditorSave Bold Italic Strikethrough InlineCode Link Heading BulletList OrderedList
             TaskList Blockquote CodeBlock InsertImage PasteImage
-            BoardOpen BoardAdd BoardNext BoardPrevious BoardMove BoardMoveFar BoardFrame
+            BoardOpen BoardAdd BoardPaste BoardNext BoardPrevious BoardMove BoardMoveFar BoardFrame
             BoardRemove BoardSelectAll BoardClear BoardUndo BoardRedo BoardMagnify BoardShrink
             BoardNaturalSize BoardFit";
         let mut expected: Vec<&str> = NAMES.split_whitespace().collect();

@@ -4,12 +4,21 @@
 //! excerpts and task indices derived here agree with what the note renderer
 //! shows.
 
+mod callouts;
 mod format;
+mod line_breaks;
+mod lines;
+mod tasks;
+mod typing;
 
 use markdown::ParseOptions;
 use markdown::mdast::{ListItem, Node};
 
-pub use self::format::{FormatAction, apply_format};
+pub use self::callouts::{CalloutMarker, callout_marker};
+pub use self::format::{FormatAction, apply_format, heading_level};
+pub use self::line_breaks::{HARD_BREAK, soft_breaks};
+pub use self::tasks::{add_task, clear_done_tasks, untick_tasks};
+pub use self::typing::{CellStep, ItemMove, continue_line, move_item, step_cell};
 use crate::links;
 
 /// Maximum characters of a derived note title, excluding the ellipsis.
@@ -31,11 +40,29 @@ pub fn parse(source: &str) -> Option<Node> {
     markdown::to_mdast(source, &parse_options()).ok()
 }
 
+/// Whether `position` is in code, in a block of it or within a line.
+pub(crate) fn is_in_code(source: &str, position: usize) -> bool {
+    fn walk(node: &Node, position: usize) -> bool {
+        let is_here = node
+            .position()
+            .is_none_or(|at| (at.start.offset..=at.end.offset).contains(&position));
+        let mut children = node.children().into_iter().flatten();
+        is_here
+            && (matches!(node, Node::Code(_) | Node::InlineCode(_))
+                || children.any(|child| walk(child, position)))
+    }
+    parse(source).is_some_and(|root| walk(&root, position))
+}
+
 /// Derives a display title: the first line of the first block with visible
 /// text, stripped of Markdown syntax and truncated to [`TITLE_MAX_CHARS`].
 pub fn derive_title(source: &str) -> Option<String> {
-    let root = parse(source)?;
-    leaf_block_texts(&root).into_iter().find_map(|text| {
+    title_of(&parse(source)?)
+}
+
+/// [`derive_title`] of what `root` was parsed from.
+pub(crate) fn title_of(root: &Node) -> Option<String> {
+    leaf_block_texts(root).into_iter().find_map(|text| {
         let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
         Some(truncate_chars(line, TITLE_MAX_CHARS))
     })
@@ -235,8 +262,21 @@ pub(crate) fn text_source(source: &str, start: usize, end: usize) -> &str {
 fn leaf_block_texts(root: &Node) -> Vec<String> {
     fn walk(node: &Node, out: &mut Vec<String>) {
         match node {
+            Node::Blockquote(quote) => {
+                let first = out.len();
+                for child in &quote.children {
+                    walk(child, out);
+                }
+                // Nobody sees the marker that makes a callout of a quote, only its title.
+                if matches!(quote.children.first(), Some(Node::Paragraph(_)))
+                    && let Some(text) = out.get(first)
+                    && let Some(rest) = without_callout_marker(text)
+                {
+                    let rest = Some(rest).filter(|rest| !rest.trim().is_empty());
+                    out.splice(first..=first, rest);
+                }
+            }
             Node::Root(_)
-            | Node::Blockquote(_)
             | Node::List(_)
             | Node::ListItem(_)
             | Node::FootnoteDefinition(_)
@@ -270,6 +310,13 @@ fn leaf_block_texts(root: &Node) -> Vec<String> {
     let mut out = Vec::new();
     walk(root, &mut out);
     out
+}
+
+/// The first paragraph of a callout with only the title on its first line, or `None` if the
+/// quote is an ordinary one.
+fn without_callout_marker(text: &str) -> Option<String> {
+    let (line, rest) = text.split_once('\n').unwrap_or((text, ""));
+    Some(format!("{}\n{rest}", callout_marker(line)?.title))
 }
 
 /// Visible text of phrasing content. Unlike `Node::to_string`, inline HTML
@@ -584,6 +631,24 @@ mod tests {
         let src = "# Title\n\nFirst   line\nsecond\n\n- a\n- b";
         assert_eq!(excerpt(src, 100), "Title First line second a b");
         assert_eq!(excerpt(src, 5), "Title…");
+    }
+
+    #[test]
+    fn the_marker_of_a_callout_is_not_part_of_the_text() {
+        let alert = "> [!NOTE]\n> Mind the **gap**.\n\nMore";
+        assert_eq!(derive_title(alert).as_deref(), Some("Mind the gap."));
+        assert_eq!(excerpt(alert, 50), "Mind the gap. More");
+        assert_eq!(word_count(alert), 4);
+        let folded = "- [ ] Pack\n\n  > [!tip]- What *not* to take\n  > - Skis\n";
+        assert_eq!(excerpt(folded, 50), "Pack What not to take Skis");
+        for (quote, text) in [
+            ("> [!NOTE]", ""),
+            ("> [!NOTE]\n>\n> text", "text"),
+            ("> [note] text", "[note] text"),
+            ("[!NOTE]", "[!NOTE]"),
+        ] {
+            assert_eq!(excerpt(quote, 50), text, "{quote}");
+        }
     }
 
     #[test]

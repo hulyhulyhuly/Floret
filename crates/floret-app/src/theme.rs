@@ -165,6 +165,11 @@ pub fn ui_rems(px_at_100: f32) -> Rems {
     rems(px_at_100 / BASE_REM)
 }
 
+/// What [`ui_rems`] makes `length` of, if the text size is `rem`.
+pub fn px_at_100(length: Pixels, rem: Pixels) -> f32 {
+    length / rem * BASE_REM
+}
+
 /// `px_at_100` at `scale`, in pixels: for the few sizes needed outside a
 /// window's layout, such as the bounds a window is opened with.
 pub fn scaled_px(px_at_100: f32, scale: f32) -> Pixels {
@@ -185,6 +190,12 @@ pub fn current_ui_scale(cx: &App) -> f32 {
 /// default heading sizes, which are relative to the body text.
 pub fn note_text_size(config: &AppConfig) -> Pixels {
     px(f32::from(config.font_size) * sanitize_ui_scale(config.ui_scale))
+}
+
+/// What is behind a word that somebody is looking for; stronger behind the one they are at.
+pub fn match_color(is_current: bool, cx: &App) -> Hsla {
+    let strength = if is_current { 0.6 } else { 0.28 };
+    cx.theme().warning.opacity(strength)
 }
 
 // ----- Fonts -----------------------------------------------------------------

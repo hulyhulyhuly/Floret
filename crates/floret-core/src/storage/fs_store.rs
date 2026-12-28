@@ -1,30 +1,32 @@
 //! Local-first filesystem note store.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, TryLockError};
 use std::io::{ErrorKind, Read as _};
+use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::nonpoison::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::seen::{NoteStamp, SeenNotes, files_in};
 use super::{
     CATEGORIES_FILE_NAME, DeleteMode, HISTORY_DIR_NAME, IMAGE_EXTENSIONS, IMAGES_DIR_NAME,
     LOCK_FILE_NAME, MAX_IMAGE_BYTES, MAX_IMPORT_BYTES, META_DIR_NAME, MOVED_MARKER_FILE_NAME,
     NOTES_DIR_NAME, NoteStore, NoteVersion, SEEDED_MARKER_FILE_NAME, TILE_GROUPS_FILE_NAME,
-    deserialize_leniently, history, is_temp_file_name, json_keeping_unknown_fields, moved_to,
-    remove_file, set_aside_corrupt, strip_bom, tile_groups, write_atomic,
+    deserialize_leniently, history, is_temp_file_name, json_keeping_unknown_fields, move_to_trash,
+    moved_to, remove_file, set_aside_corrupt, strip_bom, tile_groups, write_atomic,
 };
 use crate::error::{CoreError, Result};
-use crate::groups::{GroupLayout, LastMember, Side, TileGroups, place_outside};
-use crate::i18n::{Locale, TextKey};
+use crate::groups::{GroupLayout, LastMember, Side, TileGroups, TileWindows, place_outside};
 use crate::links::{self, NoteLink};
 use crate::model::{CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind};
 use crate::time::later_than;
@@ -34,7 +36,12 @@ const META_SCHEMA_VERSION: u32 = 1;
 /// Temp files older than this are leftovers of a crashed write, never an
 /// in-flight one, and are removed when the store is opened.
 const STALE_TEMP_FILE_AGE: Duration = Duration::from_hours(1);
-/// File extensions accepted by [`FsNoteStore::import_markdown_file`].
+/// How many threads read notes at once. Most of the time they wait for a virus scanner,
+/// which wants to see every file once after the computer has started.
+const MAX_READERS: usize = 8;
+/// Fewer notes than this are not worth another thread.
+const NOTES_PER_READER: usize = 32;
+/// Extensions of the text files that [`FsNoteStore::import_file`] accepts.
 const IMPORT_EXTENSIONS: [&str; 3] = ["md", "markdown", "txt"];
 /// How long an operation waits for another process to release the data
 /// folder lock before failing with [`CoreError::DataDirLocked`]. Operations
@@ -226,6 +233,10 @@ impl NoteListing {
 /// unreadable one, loads with metadata synthesized from file times, and
 /// stray files in the notes directory are skipped with a warning. A note
 /// edited by another program loads with that edit's time as `updated_at`.
+///
+/// To list all notes, a store only reads those whose files are not what they were
+/// when it did so before (see [`Self::reread`] for what that can miss). Whatever is
+/// about a single note always reads its files.
 #[derive(Debug)]
 pub struct FsNoteStore {
     root: PathBuf,
@@ -242,6 +253,8 @@ pub struct FsNoteStore {
     /// The text this instance last wrote to each note, to recognize its own
     /// consecutive saves. Updated only while `lock` is held for writing.
     own_edits: Mutex<HashMap<NoteId, OwnEdit>>,
+    /// Always taken after `lock`.
+    seen: Mutex<SeenNotes>,
 }
 
 /// One note's run of consecutive saves by one store.
@@ -265,6 +278,7 @@ impl FsNoteStore {
             session_images: Mutex::default(),
             history_interval: Duration::ZERO,
             own_edits: Mutex::default(),
+            seen: Mutex::default(),
         };
         let dirs = [
             store.root.clone(),
@@ -278,6 +292,7 @@ impl FsNoteStore {
         for dir in &dirs {
             sweep_stale_temp_files(dir);
         }
+        store.look_for_deleted_notes();
         Ok(store)
     }
 
@@ -328,6 +343,17 @@ impl FsNoteStore {
 
     fn corrupt_meta_path(&self, id: NoteId) -> PathBuf {
         self.meta_dir().join(format!("{id}.json.corrupt"))
+    }
+
+    /// Where everything is that belongs to a note, if there is any of it. The text comes
+    /// last: only with it, there is a note.
+    pub(super) fn files_of(&self, id: NoteId) -> [PathBuf; 4] {
+        [
+            self.meta_path(id),
+            self.corrupt_meta_path(id),
+            self.history_path(id),
+            self.note_path(id),
+        ]
     }
 
     fn categories_file(&self) -> PathBuf {
@@ -407,20 +433,65 @@ impl FsNoteStore {
     /// Every note, with the ones that exist but could not be read kept apart
     /// instead of left out as in [`NoteStore::list`].
     pub fn list_all(&self) -> Result<NoteListing> {
+        self.look_for_deleted_notes();
         let _guard = self.read_guard()?;
+        let looked_at = SystemTime::now();
+        let files = self.note_files_unlocked()?;
+        let mut seen = self.seen.lock();
+        seen.keep_only(&files);
         let mut listing = NoteListing::default();
-        for id in self.note_ids_unlocked()? {
-            match self.load_unlocked(id) {
-                Ok(note) => listing.notes.push(note),
+        let mut changed = Vec::new();
+        for (&id, &stamp) in &files {
+            match seen.get(id, stamp) {
+                Some(note) => listing.notes.push(note.clone()),
+                None => changed.push(id),
+            }
+        }
+        for (id, note) in changed.iter().zip(self.load_each_unlocked(&changed)) {
+            match note {
+                Ok(note) => {
+                    seen.remember(&note, files[id], looked_at);
+                    listing.notes.push(note);
+                }
                 // Deleted by another program since the directory was read.
                 Err(CoreError::NoteNotFound(_)) => {}
                 Err(error) => {
                     tracing::warn!(%id, %error, "skipping unreadable note");
-                    listing.unreadable.push(UnreadableNote { id, error });
+                    listing.unreadable.push(UnreadableNote { id: *id, error });
                 }
             }
         }
+        listing.notes.sort_unstable_by_key(|note| note.id);
         Ok(listing)
+    }
+
+    /// Has the next listing read the notes with files at `paths`, whatever these look like.
+    ///
+    /// Another content of a file is only noticed by the time it was written, or by its
+    /// size. That is what every backup relies on, but a program can set the time, and a
+    /// server may answer with what it knew some seconds ago. So whoever is told by the
+    /// system that a file has changed passes that on.
+    pub fn reread<P: AsRef<Path>>(&self, paths: impl IntoIterator<Item = P>) {
+        let mut seen = self.seen.lock();
+        for path in paths {
+            let stem = path.as_ref().file_stem().and_then(OsStr::to_str);
+            if let Some(id) = stem.and_then(|stem| stem.parse().ok()) {
+                seen.forget(id);
+            }
+        }
+    }
+
+    /// [`Self::reread`] for all notes.
+    pub fn reread_all(&self) {
+        self.seen.lock().forget_all();
+    }
+
+    /// Takes notes back that somebody has restored from the trash. That it fails is no
+    /// reason not to show the others.
+    fn look_for_deleted_notes(&self) {
+        if let Err(error) = self.take_back_deleted() {
+            tracing::warn!(%error, "cannot look for notes from the trash");
+        }
     }
 
     // ----- Atomic updates ----------------------------------------------
@@ -516,11 +587,17 @@ impl FsNoteStore {
         if note.body == version.body {
             return Ok((note, false));
         }
-        self.own_edits.lock().remove(&id);
+        self.keep_next_version(id);
         note.set_body(version.body);
         let category = normalize_category(&note.category)?;
         self.write_note_unlocked(&note, category.as_ref())?;
         Ok((self.load_unlocked(id)?, true))
+    }
+
+    /// Has the text that the next change to note `id` replaces kept in any case, and not only
+    /// if the last version is old enough. For changes that take away more than typing does.
+    pub fn keep_next_version(&self, id: NoteId) {
+        self.own_edits.lock().remove(&id);
     }
 
     fn ensure_note_exists_unlocked(&self, id: NoteId) -> Result<()> {
@@ -632,31 +709,42 @@ impl FsNoteStore {
         Ok((groups, result))
     }
 
-    /// Makes a tile of `id`. With a layer ([`Note::kind`] and [`Note::always_on_top`]),
-    /// it moves there, and so does the window that it shares with others. Returns the
-    /// note, and whether anything has changed.
-    pub fn open_tile(&self, id: NoteId, layer: Option<(NoteKind, bool)>) -> Result<(Note, bool)> {
+    /// Makes a tile of `id`. If its window was closed as a whole, the others come back
+    /// with it; see [`TileGroups::reopen`]. With a layer ([`Note::kind`] and
+    /// [`Note::always_on_top`]), it moves there, and so does the window that it shares
+    /// with others.
+    pub fn open_tile(&self, id: NoteId, layer: Option<(NoteKind, bool)>) -> Result<TileChange> {
         let _guard = self.write_guard()?;
-        let (note, mut is_changed) = self.update_note_unlocked::<CoreError>(id, |note| {
-            let before = note.clone();
+        let stored = self.tile_groups_unlocked()?;
+        let mut groups = stored.clone();
+        let opened = self.edit_tile_unlocked(id, |note| {
             note.tile_open = true;
             if let Some((kind, on_top)) = layer {
                 note.kind = kind;
                 note.always_on_top = on_top;
             }
-            Ok(*note != before)
         })?;
-        if let Some((kind, on_top)) = layer {
-            let stored = self.tile_groups_unlocked()?;
-            let mut groups = stored.clone();
-            if let Some(group) = groups.of_mut(id) {
-                group.kind = kind;
-                group.always_on_top = on_top;
+        let mut notes = Vec::from_iter(opened);
+        for other in groups.reopen(id) {
+            if other == id {
+                continue;
             }
-            is_changed |= groups != stored;
-            self.write_tile_groups_unlocked(&stored, &groups)?;
+            match self.edit_tile_unlocked(other, |note| note.tile_open = true) {
+                Ok(opened) => notes.extend(opened),
+                // The others can do without one that cannot be read right now.
+                Err(error) => {
+                    tracing::warn!(id = %other, %error, "a note stays out of its window");
+                    groups.leave(other);
+                }
+            }
         }
-        Ok((note, is_changed))
+        if let Some((kind, on_top)) = layer
+            && let Some(group) = groups.of_mut(id)
+        {
+            group.kind = kind;
+            group.always_on_top = on_top;
+        }
+        self.store_tiles_unlocked(&stored, groups, notes)
     }
 
     /// Puts the tiles of `guests` into the window of `host`, next to that one; see
@@ -713,22 +801,58 @@ impl FsNoteStore {
         self.store_tiles_unlocked(&stored, groups, notes)
     }
 
-    /// Closes the tiles of `ids`. They leave the windows they share with others.
+    /// Closes the tiles of `ids`. They leave the windows they share with others, and
+    /// windows without others are remembered; see [`TileGroups::close`].
     pub fn close_tiles(&self, ids: &[NoteId]) -> Result<TileChange> {
         let _guard = self.write_guard()?;
         let stored = self.tile_groups_unlocked()?;
         let mut groups = stored.clone();
-        let left_over: Vec<_> = ids.iter().filter_map(|id| groups.leave(*id)).collect();
+        let left_over = groups.close(ids);
         let mut notes = Vec::new();
         for id in ids {
-            notes.extend(self.edit_tile_unlocked(*id, |note| note.tile_open = false)?);
-        }
-        for last in left_over {
-            if !ids.contains(&last.note) {
-                notes.extend(self.leave_window_unlocked(last)?);
+            match self.edit_tile_unlocked(*id, |note| note.tile_open = false) {
+                Ok(closed) => notes.extend(closed),
+                // One that is gone has no tile. It must not keep the others open.
+                Err(CoreError::NoteNotFound(_)) => {}
+                Err(error) => return Err(error),
             }
         }
+        for last in left_over {
+            notes.extend(self.leave_window_unlocked(last)?);
+        }
         self.store_tiles_unlocked(&stored, groups, notes)
+    }
+
+    /// Puts notes back into the windows that they had: `to`, as long as each of them shares
+    /// its window with the same others as in `from`. Returns `None` if that is not so.
+    ///
+    /// The window with `anchor` in it stays where it is. The others open where they were.
+    pub fn restore_tile_windows(
+        &self,
+        from: &TileWindows,
+        to: &TileWindows,
+        anchor: NoteId,
+    ) -> Result<Option<TileChange>> {
+        let _guard = self.write_guard()?;
+        let stored = self.tile_groups_unlocked()?;
+        let notes: Result<Vec<_>> = from.notes().map(|id| self.load_unlocked(id)).collect();
+        let notes = match notes {
+            Err(CoreError::NoteNotFound(_)) => return Ok(None),
+            notes => notes?,
+        };
+        let now = TileWindows::of(&notes, &stored);
+        if !now.has_same_company_as(from) {
+            return Ok(None);
+        }
+        let windows = to.clone().with_place_of(anchor, now);
+        let mut groups = stored.clone();
+        groups.restore(&windows);
+        let mut changed = Vec::new();
+        for note in &notes {
+            changed.extend(self.edit_tile_unlocked(note.id, |note| windows.restore(note))?);
+        }
+        self.store_tiles_unlocked(&stored, groups, changed)
+            .map(Some)
     }
 
     /// The last step of a change that has stored `notes` already.
@@ -766,14 +890,30 @@ impl FsNoteStore {
 
     // ----- Import / export ---------------------------------------------
 
-    /// Imports a `.md`, `.markdown` or `.txt` file as a new note in
-    /// `category` (`""` for uncategorized). The content is kept verbatim
+    /// Imports a file as a new note in `category` (`""` for uncategorized).
+    ///
+    /// The content of a `.md`, `.markdown` or `.txt` file is kept verbatim
     /// apart from a UTF-8 byte-order mark. If the content yields no title,
     /// the file name becomes the title override. Files over
-    /// [`MAX_IMPORT_BYTES`] fail with [`CoreError::TooLarge`].
-    pub fn import_markdown_file(&self, path: &Path, category: &str) -> Result<Note> {
+    /// [`MAX_IMPORT_BYTES`] fail with [`CoreError::TooLarge`]. Images come along if they are
+    /// where [`Self::export_notes`] puts them.
+    ///
+    /// An image becomes a note that shows it, named after the file.
+    pub fn import_file(&self, path: &Path, category: &str) -> Result<Note> {
         let category = normalize_category(category)?;
-        let mut note = note_from_file(path)?;
+        let extension = path.extension().and_then(OsStr::to_str);
+        let image = extension.and_then(|ext| normalize_image_extension(ext).ok());
+        let mut note = if let Some(ext) = image {
+            let bytes = read_bounded(path, "image", MAX_IMAGE_BYTES)?;
+            let image = self.save_image_bytes(&bytes, ext)?;
+            named_after(path, Note::new(format!("![]({image})")))
+        } else {
+            let note = note_from_file(path)?;
+            if let Some(folder) = path.parent() {
+                self.take_images(&note.body, folder);
+            }
+            note
+        };
         note.category = category
             .as_ref()
             .map_or_default(|name| name.as_str().to_owned());
@@ -925,18 +1065,18 @@ impl FsNoteStore {
 
     // ----- First run ---------------------------------------------------
 
-    /// Creates the localized welcome note on first run: only when the store
-    /// has no notes and has never been seeded. The `.seeded` marker is
-    /// written either way, so deleting every note later never brings the
-    /// welcome note back.
-    pub fn seed_welcome_note_if_empty(&self, locale: Locale) -> Result<Option<Note>> {
+    /// Creates the welcome note on first run: only when the store has no
+    /// notes and has never been seeded. The `.seeded` marker is written
+    /// either way, so deleting every note later never brings the welcome
+    /// note back.
+    pub fn seed_welcome_note_if_empty(&self, body: &str) -> Result<Option<Note>> {
         let _guard = self.write_guard()?;
         let marker = self.seeded_marker();
         if marker.try_exists().map_err(|e| CoreError::io(&marker, e))? {
             return Ok(None);
         }
         let seeded = if self.note_ids_unlocked()?.is_empty() {
-            let note = Note::new(locale.tr(TextKey::WelcomeNoteBody));
+            let note = Note::new(body);
             self.write_note_unlocked(&note, None)?;
             Some(note)
         } else {
@@ -951,32 +1091,30 @@ impl FsNoteStore {
 
     // ----- Internals (callers hold a `read_guard` or `write_guard`) ------
 
-    /// Ids of well-formed note files, sorted. Anything else in the notes
-    /// directory is skipped with a warning.
-    fn note_ids_unlocked(&self) -> Result<Vec<NoteId>> {
+    /// Every note by its files, without opening them. Anything else in the
+    /// notes directory is skipped with a warning.
+    fn note_files_unlocked(&self) -> Result<BTreeMap<NoteId, NoteStamp>> {
+        let metas: HashMap<_, _> = files_in(&self.meta_dir())?
+            .into_iter()
+            .filter_map(|(name, stamp)| Some((note_id_from_file_name(&name, ".json")?, stamp?)))
+            .collect();
         let dir = self.notes_dir();
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(CoreError::io(&dir, e)),
-        };
-        let mut ids = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|e| CoreError::io(&dir, e))?;
-            let path = entry.path();
-            let name = entry.file_name();
-            match note_id_from_file_name(&name) {
-                Some(id) if path.is_file() => ids.push(id),
-                _ if name.to_str().is_some_and(is_temp_file_name) => {
-                    tracing::warn!(path = %path.display(), "ignoring leftover temporary file");
-                }
-                _ => {
-                    tracing::warn!(path = %path.display(), "ignoring unexpected entry in notes directory");
-                }
+        let mut files = BTreeMap::new();
+        for (name, stamp) in files_in(&dir)? {
+            if let (Some(id), Some(body)) = (note_id_from_file_name(&name, ".md"), stamp) {
+                let meta = metas.get(&id).copied();
+                files.insert(id, NoteStamp { body, meta });
+            } else if name.to_str().is_some_and(is_temp_file_name) {
+                tracing::warn!(path = %dir.join(name).display(), "ignoring leftover temporary file");
+            } else {
+                tracing::warn!(path = %dir.join(name).display(), "ignoring unexpected entry in notes directory");
             }
         }
-        ids.sort_unstable();
-        Ok(ids)
+        Ok(files)
+    }
+
+    fn note_ids_unlocked(&self) -> Result<Vec<NoteId>> {
+        Ok(self.note_files_unlocked()?.into_keys().collect())
     }
 
     fn read_body_unlocked(&self, id: NoteId) -> Result<String> {
@@ -1009,7 +1147,7 @@ impl FsNoteStore {
         }
     }
 
-    fn load_unlocked(&self, id: NoteId) -> Result<Note> {
+    pub(super) fn load_unlocked(&self, id: NoteId) -> Result<Note> {
         let body = self.read_body_unlocked(id)?;
         let meta = self.read_meta_unlocked(id)?;
         let times = FileTimes::of(&self.note_path(id));
@@ -1034,6 +1172,36 @@ impl FsNoteStore {
             links: links::sanitized(meta.links, id),
             created_at: meta.created_at.unwrap_or(times.created),
             updated_at,
+        })
+    }
+
+    /// [`Self::load_unlocked`] for many notes, in the same order.
+    fn load_each_unlocked(&self, ids: &[NoteId]) -> Vec<Result<Note>> {
+        let load =
+            |ids: &[NoteId]| -> Vec<_> { ids.iter().map(|id| self.load_unlocked(*id)).collect() };
+        let readers = thread::available_parallelism()
+            .map_or(1, NonZeroUsize::get)
+            .min(MAX_READERS);
+        let share = ids.len().div_ceil(readers).max(NOTES_PER_READER);
+        if ids.len() <= share {
+            return load(ids);
+        }
+        thread::scope(|scope| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "all readers start before the first one is waited for"
+            )]
+            let readers: Vec<_> = ids
+                .chunks(share)
+                .map(|ids| scope.spawn(move || load(ids)))
+                .collect();
+            readers
+                .into_iter()
+                .flat_map(|reader| match reader.join() {
+                    Ok(notes) => notes,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                })
+                .collect()
         })
     }
 
@@ -1162,14 +1330,18 @@ impl FsNoteStore {
 
     fn categories_unlocked(&self) -> Result<Vec<CategoryName>> {
         let mut names = self.read_category_file_unlocked()?;
-        let mut used: Vec<CategoryName> = self
-            .metas_unlocked()?
-            .iter()
-            .filter_map(|(id, meta)| meta.valid_category(*id))
-            .filter(|name| !names.contains(name))
-            .collect();
-        used.sort();
-        used.dedup();
+        let files = self.note_files_unlocked()?;
+        let seen = self.seen.lock();
+        let mut used = BTreeSet::new();
+        for (id, stamp) in files {
+            let category = match seen.get(id, stamp) {
+                Some(note) => CategoryName::new(&note.category).ok(),
+                None => self
+                    .read_meta_unlocked(id)?
+                    .and_then(|meta| meta.valid_category(id)),
+            };
+            used.extend(category.filter(|name| !names.contains(name)));
+        }
         names.extend(used);
         Ok(names)
     }
@@ -1208,61 +1380,73 @@ impl FsNoteStore {
 
     fn tile_groups_unlocked(&self) -> Result<TileGroups> {
         let stored = tile_groups::read(&self.tile_groups_file())?;
-        Ok(TileGroups::from_stored(stored, |id| {
-            self.is_tile_unlocked(id)
-        }))
+        Ok(stored.put_right(|id, is_open| self.has_tile_unlocked(id, is_open)))
     }
 
     fn write_tile_groups_unlocked(&self, stored: &TileGroups, groups: &TileGroups) -> Result<()> {
         if groups == stored {
             return Ok(());
         }
-        tile_groups::write(&self.tile_groups_file(), groups.as_slice())
+        tile_groups::write(&self.tile_groups_file(), groups)
     }
 
-    /// Whether `id` is a note that is open as a tile. One that cannot be read right now
-    /// (locked by another program, say) counts as what it was.
-    fn is_tile_unlocked(&self, id: NoteId) -> bool {
+    /// Whether `id` is a note whose tile is open, or closed, as `is_open` says. One that
+    /// cannot be read right now (locked by another program, say) counts as what it was.
+    fn has_tile_unlocked(&self, id: NoteId, is_open: bool) -> bool {
         let exists = self.note_path(id).try_exists().unwrap_or(true);
         exists
-            && self
-                .read_meta_unlocked(id)
-                .map_or(true, |meta| meta.is_some_and(|meta| meta.tile_open))
+            && self.read_meta_unlocked(id).map_or(true, |meta| {
+                meta.is_some_and(|meta| meta.tile_open) == is_open
+            })
     }
 
     pub(super) fn delete_unlocked(&self, id: NoteId, mode: DeleteMode) -> Result<()> {
-        let note_path = self.note_path(id);
-        let meta_path = self.meta_path(id);
-        let exists = note_path
-            .try_exists()
-            .map_err(|e| CoreError::io(&note_path, e))?;
-        if !exists {
-            if let Err(error) = remove_if_exists(&meta_path) {
-                tracing::warn!(path = %meta_path.display(), %error, "could not remove orphaned sidecar");
-            }
-            return Err(CoreError::NoteNotFound(id));
+        let result = self.ensure_note_exists_unlocked(id);
+        if matches!(result, Err(CoreError::NoteNotFound(_)))
+            && let Err(error) = remove_if_exists(&self.meta_path(id))
+        {
+            tracing::warn!(%id, %error, "could not remove an orphaned sidecar");
         }
-        // Read before the note is gone, and with it its place in a group.
+        result?;
+        self.delete_all_unlocked(&[id], mode)
+    }
+
+    /// Deletes notes, which have to exist.
+    pub(super) fn delete_all_unlocked(&self, ids: &[NoteId], mode: DeleteMode) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        // Read before the notes are gone, and with them their places in groups.
         let groups = self.tile_groups_unlocked();
-        remove_file(&note_path, mode)?;
+        match mode {
+            DeleteMode::Trash => self.trash_notes_unlocked(ids, move_to_trash)?,
+            DeleteMode::Permanent => {
+                let mut paths = ids.iter().map(|id| self.note_path(*id));
+                paths.try_for_each(|path| remove_file(&path, mode))?;
+            }
+        }
         // The history goes with the note: whoever deletes a text for good
         // must not find older copies of it later.
-        for path in [meta_path, self.corrupt_meta_path(id), self.history_path(id)] {
+        for path in ids.iter().flat_map(|id| self.files_of(*id)) {
             if let Err(error) = remove_if_exists(&path) {
                 tracing::warn!(path = %path.display(), %error, "note deleted but a file belonging to it could not be removed");
             }
         }
-        self.own_edits.lock().remove(&id);
-        // A file that still names the note does no harm; see `tile_groups_unlocked`.
+        self.own_edits.lock().retain(|id, _| !ids.contains(id));
+        // A file that still names the notes does no harm; see `tile_groups_unlocked`.
         let left = groups.and_then(|stored| {
             let mut groups = stored.clone();
-            if let Some(last) = groups.leave(id) {
-                self.leave_window_unlocked(last)?;
+            for id in ids {
+                if let Some(last) = groups.leave(*id)
+                    && !ids.contains(&last.note)
+                {
+                    self.leave_window_unlocked(last)?;
+                }
             }
             self.write_tile_groups_unlocked(&stored, &groups)
         });
         if let Err(error) = left {
-            tracing::warn!(%id, %error, "note deleted but still named in the tile groups");
+            tracing::warn!(%error, "notes deleted but still named in the tile groups");
         }
         Ok(())
     }
@@ -1332,8 +1516,8 @@ impl NoteStore for FsNoteStore {
         self.write_note_unlocked(note, category.as_ref())
     }
 
-    /// Removes the note file according to `mode`, and its sidecar and history
-    /// permanently (a note restored from the trash self-heals without them).
+    /// Removes a note with its sidecar and its history. From the trash, all of it can come
+    /// back; see [`FsNoteStore::take_back_deleted`].
     fn delete(&self, id: NoteId, mode: DeleteMode) -> Result<()> {
         let _guard = self.write_guard()?;
         self.delete_unlocked(id, mode)
@@ -1429,7 +1613,7 @@ impl DataDirLockFile {
         }
 
         let (sender, receiver) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
+        thread::Builder::new()
             .name("floret-data-lock".to_owned())
             .spawn(move || {
                 let locked = match mode {
@@ -1573,10 +1757,11 @@ fn decode_body(path: &Path, bytes: Vec<u8>) -> Result<String> {
     Ok(text)
 }
 
+/// The note that the file called `name` belongs to, if that ends in `extension`.
 /// Only the canonical lowercase, hyphenated UUID maps back to the same file
 /// name, so other spellings are not treated as notes.
-fn note_id_from_file_name(name: &OsStr) -> Option<NoteId> {
-    let stem = name.to_str()?.strip_suffix(".md")?;
+pub(super) fn note_id_from_file_name(name: &OsStr, extension: &str) -> Option<NoteId> {
+    let stem = name.to_str()?.strip_suffix(extension)?;
     let id: NoteId = stem.parse().ok()?;
     (id.to_string() == stem).then_some(id)
 }
@@ -1651,7 +1836,7 @@ fn check_size(what: &'static str, size: u64, limit: u64) -> Result<()> {
 }
 
 /// The note that a `.md`, `.markdown` or `.txt` file becomes; see
-/// [`FsNoteStore::import_markdown_file`].
+/// [`FsNoteStore::import_file`].
 pub(super) fn note_from_file(path: &Path) -> Result<Note> {
     let supported = path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
         IMPORT_EXTENSIONS
@@ -1662,14 +1847,18 @@ pub(super) fn note_from_file(path: &Path) -> Result<Note> {
         return Err(CoreError::UnsupportedImportFile(path.to_owned()));
     }
     let bytes = read_bounded(path, "imported file", MAX_IMPORT_BYTES)?;
-    let mut note = Note::new(decode_body(path, bytes)?);
+    Ok(named_after(path, Note::new(decode_body(path, bytes)?)))
+}
+
+/// Gives a note that has no title by itself the name of the file it was made of.
+fn named_after(path: &Path, mut note: Note) -> Note {
     if note.title().is_none() {
         note.title_override = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().trim().to_owned())
             .filter(|stem| !stem.is_empty());
     }
-    Ok(note)
+    note
 }
 
 /// Reads at most `limit` bytes of `path`, failing with
@@ -2166,6 +2355,108 @@ mod tests {
         assert_eq!(is_open(), [false; 3]);
         assert!(store.tile_groups().expect("groups").is_empty());
         assert_eq!(ids.map(place), before);
+        assert!(!store.close_tiles(&ids).expect("closed already").changed);
+    }
+
+    #[test]
+    fn tiles_go_back_to_the_windows_that_they_had() {
+        let (_dir, store) = store();
+        let [a, b, c]: [Note; 3] = std::array::from_fn(|index| {
+            let mut note = Note::new("note");
+            note.geometry.x = 1000. * index as f32;
+            note.tile_open = index < 2;
+            store.save(&note).expect("save");
+            note
+        });
+        let ids = [a.id, b.id, c.id];
+        let windows = || {
+            let notes = ids.map(|id| store.load(id).expect("load"));
+            TileWindows::of(&notes, &store.tile_groups().expect("groups"))
+        };
+        let place = |id| store.load(id).expect("load").geometry;
+        let before = windows();
+        store
+            .join_tiles(a.id, &[b.id, c.id], Some(GroupLayout::Tabs), Side::After)
+            .expect("join");
+        let after = windows();
+        // The window has been moved since then.
+        let moved = store.update_tile_groups(|groups| {
+            groups.of_mut(a.id).expect("the group").geometry.y = 500.;
+            Ok::<_, CoreError>(())
+        });
+        moved.expect("move");
+
+        let change = store
+            .restore_tile_windows(&after, &before, a.id)
+            .expect("restore")
+            .expect("nothing speaks against it");
+        assert!(change.changed && change.groups.is_empty());
+        let there = NoteGeometry {
+            y: 500.,
+            ..a.geometry
+        };
+        assert_eq!(place(a.id), there, "that is the one that stays");
+        assert_eq!(place(b.id), b.geometry);
+        let is_open = ids.map(|id| store.load(id).expect("load").tile_open);
+        assert_eq!(is_open, [true, true, false], "the last one was none before");
+
+        // And forth again. This time, the other one stays.
+        let change = store
+            .restore_tile_windows(&before, &after, b.id)
+            .expect("restore")
+            .expect("nothing speaks against it");
+        assert_eq!(members(&store), ids);
+        let window = change.groups.of(c.id).expect("the group").geometry;
+        assert_eq!((window.x, window.y), (b.geometry.x, b.geometry.y));
+
+        // Not if somebody has left, or is gone.
+        store.close_tiles(&[c.id]).expect("close");
+        let restored = store.restore_tile_windows(&after, &before, a.id);
+        assert_eq!(restored.expect("read"), None);
+        assert_eq!(members(&store), [a.id, b.id]);
+        store.delete(c.id, DeleteMode::Permanent).expect("delete");
+        let restored = store.restore_tile_windows(&after, &before, a.id);
+        assert_eq!(restored.expect("read"), None);
+    }
+
+    #[test]
+    fn a_closed_window_comes_back_with_the_notes_that_are_still_there() {
+        let (_dir, store) = store();
+        let tiles: [Note; 4] = std::array::from_fn(|_| saved_tile(&store));
+        let [a, b, c, d] = tiles.each_ref().map(|note| note.id);
+        join(&store, &tiles[0], &[&tiles[1], &tiles[2], &tiles[3]]);
+        store.close_tiles(&[a, b, c, d]).expect("close");
+        let is_open = |id| store.load(id).expect("load").tile_open;
+        store
+            .delete(d, DeleteMode::Permanent)
+            .expect("delete one of them");
+
+        let on_top = (NoteKind::Sticky, true);
+        let opened = store.open_tile(b, Some(on_top)).expect("open");
+        assert_eq!(opened.notes.len(), 3);
+        assert_eq!([a, b, c].map(is_open), [true; 3]);
+        assert_eq!(members(&store), [a, b, c]);
+        let window = opened.groups.of(a).expect("the window");
+        assert_eq!(window.front(), b);
+        assert!(window.always_on_top);
+        assert_eq!(store.tile_groups().expect("groups"), opened.groups);
+
+        // One that cannot be read now does not keep the others away.
+        store.close_tiles(&[a, b, c]).expect("close");
+        std::fs::write(store.note_path(c), [0xff, 0xfe, 0xfd]).expect("write");
+        store.open_tile(a, None).expect("open");
+        assert_eq!([a, b].map(is_open), [true; 2]);
+        assert_eq!(members(&store), [a, b]);
+    }
+
+    #[test]
+    fn a_window_closes_also_if_a_note_in_it_is_gone() {
+        let (_dir, store) = store();
+        let [here, gone] = std::array::from_fn(|_| saved_tile(&store));
+        std::fs::remove_file(store.note_path(gone.id)).expect("remove");
+        let closed = store.close_tiles(&[gone.id, here.id]).expect("close");
+        assert_eq!(closed.notes.len(), 1);
+        assert!(!store.load(here.id).expect("load").tile_open);
     }
 
     #[test]
@@ -2174,19 +2465,20 @@ mod tests {
         let note = Note::new("alone");
         store.save(&note).expect("save");
         let on_top = (NoteKind::Sticky, true);
-        let (opened, is_changed) = store.open_tile(note.id, Some(on_top)).expect("open");
-        assert!(is_changed && opened.tile_open && opened.always_on_top);
+        let opened = store.open_tile(note.id, Some(on_top)).expect("open");
+        assert!(opened.changed);
+        assert!(opened.notes[0].tile_open && opened.notes[0].always_on_top);
         for layer in [None, Some(on_top)] {
-            let (_, is_changed) = store.open_tile(note.id, layer).expect("open");
-            assert!(!is_changed, "{layer:?}");
+            let opened = store.open_tile(note.id, layer).expect("open");
+            assert!(!opened.changed, "{layer:?}");
         }
 
         let other = saved_tile(&store);
         join(&store, &other, &[&note]);
         let desktop = (NoteKind::Tile, false);
         for expected in [true, false] {
-            let (_, is_changed) = store.open_tile(note.id, Some(desktop)).expect("open");
-            assert_eq!(is_changed, expected);
+            let opened = store.open_tile(note.id, Some(desktop)).expect("open");
+            assert_eq!(opened.changed, expected);
             let groups = store.tile_groups().expect("groups");
             let window = groups.of(other.id).expect("a group");
             assert_eq!((window.kind, window.always_on_top), desktop);
@@ -2353,6 +2645,117 @@ mod tests {
             .into_notes_with(&[good.id])
             .expect("readable");
         assert_eq!(notes, store.list().expect("list"));
+    }
+
+    /// Sets the time of all files of `note` to long ago, when nobody writes to them any more.
+    fn let_settle(store: &FsNoteStore, note: &Note) {
+        for file in [store.note_path(note.id), store.meta_path(note.id)] {
+            set_mtime(&file, SystemTime::now() - Duration::from_hours(1));
+        }
+    }
+
+    /// Writes as many bytes as are there already, and sets the time back.
+    fn write_unnoticed(path: &Path, content: &str) {
+        let before = std::fs::metadata(path).expect("metadata");
+        assert_eq!(before.len(), content.len() as u64);
+        std::fs::write(path, content).expect("write");
+        set_mtime(path, before.modified().expect("time"));
+    }
+
+    #[test]
+    fn a_listing_reads_only_the_notes_whose_files_have_changed() {
+        let (_dir, store) = store();
+        let note = Note::new("one");
+        store.save(&note).expect("save");
+        let_settle(&store, &note);
+        let path = store.note_path(note.id);
+        let listed = || store.list().expect("list")[0].body.clone();
+        assert_eq!(listed(), "one");
+
+        write_unnoticed(&path, "two");
+        assert_eq!(
+            listed(),
+            "one",
+            "nothing tells that the file is another one"
+        );
+        assert_eq!(store.load(note.id).expect("load").body, "two");
+        store.reread([&path]);
+        assert_eq!(listed(), "two");
+        write_unnoticed(&path, "six");
+        store.reread_all();
+        assert_eq!(listed(), "six");
+
+        std::fs::write(&path, "three").expect("write");
+        assert_eq!(listed(), "three");
+        set_mtime(&path, SystemTime::UNIX_EPOCH);
+        assert_eq!(listed(), "three");
+        store
+            .delete(note.id, DeleteMode::Permanent)
+            .expect("delete");
+        assert_eq!(store.list().expect("list"), []);
+        std::fs::write(&path, "fours").expect("write");
+        set_mtime(&path, SystemTime::UNIX_EPOCH);
+        assert_eq!(listed(), "fours", "a deleted note is not remembered");
+    }
+
+    #[test]
+    fn a_listing_does_not_rely_on_a_file_that_was_just_written() {
+        let (_dir, store) = store();
+        let note = Note::new("one");
+        store.save(&note).expect("save");
+        assert_eq!(store.list().expect("list")[0].body, "one");
+        // The second time within what the clock of the file system can tell apart.
+        write_unnoticed(&store.note_path(note.id), "two");
+        assert_eq!(store.list().expect("list")[0].body, "two");
+    }
+
+    #[test]
+    fn a_listing_notices_sidecars_that_come_change_and_go() {
+        let (_dir, store) = store();
+        let mut note = note_in("body", "Work");
+        store.save(&note).expect("save");
+        let_settle(&store, &note);
+        assert_eq!(store.list().expect("list"), [note.clone()]);
+        std::fs::remove_file(store.categories_file()).expect("remove");
+        assert_eq!(
+            category_names(&store),
+            ["Work"],
+            "from a note that is known"
+        );
+
+        note.category = "Home".to_owned();
+        store.save(&note).expect("save");
+        std::fs::remove_file(store.categories_file()).expect("remove");
+        assert_eq!(category_names(&store), ["Home"], "from one that is not");
+        assert_eq!(store.list().expect("list"), [note.clone()]);
+
+        std::fs::remove_file(store.meta_path(note.id)).expect("remove");
+        assert_eq!(store.list().expect("list")[0].category, "");
+        assert_eq!(category_names(&store), [""; 0]);
+    }
+
+    #[test]
+    fn many_notes_are_listed_in_order_whoever_reads_them() {
+        let (_dir, store) = store();
+        let bodies = (0..=NOTES_PER_READER * 3).map(|index| format!("note {index}"));
+        let mut notes: Vec<Note> = bodies.map(Note::new).collect();
+        notes.sort_by_key(|note| note.id);
+        for note in &notes {
+            store.save(note).expect("save");
+        }
+        let broken = notes.remove(NOTES_PER_READER + 1);
+        std::fs::write(store.note_path(broken.id), b"\xff\xfe").expect("write");
+        notes
+            .iter()
+            .step_by(2)
+            .for_each(|note| let_settle(&store, note));
+
+        for _ in 0..2 {
+            let listing = store.list_all().expect("list");
+            assert_eq!(listing.notes, notes);
+            assert_eq!(listing.unreadable.len(), 1);
+            assert_eq!(listing.unreadable[0].id, broken.id);
+        }
     }
 
     #[test]
@@ -2623,7 +3026,7 @@ mod tests {
         let (dir, store) = store();
         let src = dir.path().join("Shopping List.MD");
         std::fs::write(&src, "\u{feff}# Groceries\r\n\r\n- [ ] eggs\r\n").expect("write");
-        let note = store.import_markdown_file(&src, " Home ").expect("import");
+        let note = store.import_file(&src, " Home ").expect("import");
         assert_eq!(note.body, "# Groceries\r\n\r\n- [ ] eggs\r\n");
         assert_eq!(note.category, "Home");
         assert_eq!(note.title_override, None, "body already has a title");
@@ -2636,43 +3039,56 @@ mod tests {
         let (dir, store) = store();
         let src = dir.path().join("empty idea.txt");
         std::fs::write(&src, "").expect("write");
-        let note = store.import_markdown_file(&src, "").expect("import");
+        let note = store.import_file(&src, "").expect("import");
         assert_eq!(note.display_title("Untitled"), "empty idea");
         assert_eq!(note.category, "");
     }
 
     #[test]
+    fn an_imported_image_becomes_a_note_that_shows_it() {
+        let (dir, store) = store();
+        let photo = dir.path().join("Summer.JPG");
+        std::fs::write(&photo, b"jpg").expect("write");
+        let note = store.import_file(&photo, "Home").expect("import");
+        assert_eq!(note.display_title(""), "Summer");
+        assert_eq!(note.category, "Home");
+        let images = crate::markdown::extract_local_images(&note.body);
+        let [image] = &images[..] else {
+            panic!("one image: {:?}", note.body);
+        };
+        let stored = store.resolve_image_path(image).expect("in the store");
+        assert_eq!(std::fs::read(stored).expect("read"), b"jpg");
+    }
+
+    #[test]
     fn import_rejects_unsupported_or_undecodable_files() {
         let (dir, store) = store();
-        let png = dir.path().join("x.png");
-        std::fs::write(&png, "x").expect("write");
+        let archive = dir.path().join("x.zip");
+        std::fs::write(&archive, "x").expect("write");
         assert_matches!(
-            store.import_markdown_file(&png, ""),
-            Err(CoreError::UnsupportedImportFile(p)) if p == png
+            store.import_file(&archive, ""),
+            Err(CoreError::UnsupportedImportFile(p)) if p == archive
         );
         let no_ext = dir.path().join("README");
         assert_matches!(
-            store.import_markdown_file(&no_ext, ""),
+            store.import_file(&no_ext, ""),
             Err(CoreError::UnsupportedImportFile(_))
         );
 
         let binary = dir.path().join("bad.md");
         std::fs::write(&binary, [0xff, 0xfe, 0xfd]).expect("write");
-        assert_matches!(
-            store.import_markdown_file(&binary, ""),
-            Err(CoreError::Io { .. })
-        );
+        assert_matches!(store.import_file(&binary, ""), Err(CoreError::Io { .. }));
         let missing = dir.path().join("missing.md");
         assert!(
             store
-                .import_markdown_file(&missing, "")
+                .import_file(&missing, "")
                 .expect_err("missing")
                 .is_not_found()
         );
         let src = dir.path().join("ok.md");
         std::fs::write(&src, "ok").expect("write");
         assert_matches!(
-            store.import_markdown_file(&src, "a\\b"),
+            store.import_file(&src, "a\\b"),
             Err(CoreError::InvalidCategory(_))
         );
         assert!(
@@ -2689,7 +3105,7 @@ mod tests {
             .and_then(|file| file.set_len(MAX_IMPORT_BYTES + 1))
             .expect("sparse file");
         assert_matches!(
-            store.import_markdown_file(&huge, ""),
+            store.import_file(&huge, ""),
             Err(CoreError::TooLarge { size, limit, .. })
                 if size == MAX_IMPORT_BYTES + 1 && limit == MAX_IMPORT_BYTES
         );
@@ -2753,7 +3169,7 @@ mod tests {
         let original = "# Title\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
         let src = dir.path().join("in.md");
         std::fs::write(&src, original).expect("write");
-        let note = store.import_markdown_file(&src, "").expect("import");
+        let note = store.import_file(&src, "").expect("import");
         let dest = dir.path().join("out.md");
         store.export_markdown_file(note.id, &dest).expect("export");
         assert_eq!(std::fs::read_to_string(dest).expect("read"), original);
@@ -3237,7 +3653,7 @@ mod tests {
         let cleaner = {
             let store = Arc::clone(&store);
             let stop = Arc::clone(&stop);
-            std::thread::spawn(move || {
+            thread::spawn(move || {
                 let mut runs = 0;
                 while !stop.load(Ordering::Relaxed) || runs == 0 {
                     store
@@ -3252,7 +3668,7 @@ mod tests {
         let pasters: Vec<_> = (0..4)
             .map(|_| {
                 let store = Arc::clone(&store);
-                std::thread::spawn(move || {
+                thread::spawn(move || {
                     (0..25)
                         .map(|_| store.save_image_bytes(b"img", "png").expect("paste"))
                         .collect::<Vec<_>>()
@@ -3279,33 +3695,22 @@ mod tests {
     fn seed_welcome_note_only_once() {
         let (_dir, store) = store();
         let welcome = store
-            .seed_welcome_note_if_empty(Locale::TraditionalChinese)
+            .seed_welcome_note_if_empty("# Welcome")
             .expect("seed")
             .expect("first run seeds");
-        assert_eq!(
-            welcome.body,
-            Locale::TraditionalChinese.tr(TextKey::WelcomeNoteBody)
-        );
-        assert_eq!(
-            welcome.display_title(""),
-            Locale::TraditionalChinese.tr(TextKey::WelcomeNoteTitle)
-        );
+        assert_eq!(welcome.body, "# Welcome");
         assert_eq!(store.list().expect("list"), vec![welcome.clone()]);
         assert!(store.seeded_marker().exists());
 
         assert_eq!(
-            store
-                .seed_welcome_note_if_empty(Locale::English)
-                .expect("seed"),
+            store.seed_welcome_note_if_empty("# Welcome").expect("seed"),
             None
         );
         store
             .delete(welcome.id, DeleteMode::Permanent)
             .expect("delete");
         assert_eq!(
-            store
-                .seed_welcome_note_if_empty(Locale::English)
-                .expect("seed"),
+            store.seed_welcome_note_if_empty("# Welcome").expect("seed"),
             None,
             "deleting every note must not re-create the welcome note"
         );
@@ -3317,9 +3722,7 @@ mod tests {
         let (_dir, store) = store();
         store.save(&Note::new("existing")).expect("save");
         assert_eq!(
-            store
-                .seed_welcome_note_if_empty(Locale::English)
-                .expect("seed"),
+            store.seed_welcome_note_if_empty("# Welcome").expect("seed"),
             None
         );
         assert!(store.seeded_marker().exists());
@@ -3379,7 +3782,7 @@ mod tests {
         let writers: Vec<_> = (0..4)
             .map(|t| {
                 let store = Arc::clone(&store);
-                std::thread::spawn(move || {
+                thread::spawn(move || {
                     for i in 0..15 {
                         let note = note_in(&format!("thread {t} note {i}"), &format!("Cat {t}"));
                         store.save(&note).expect("save");
@@ -3416,7 +3819,7 @@ mod tests {
             .enumerate()
             .flat_map(|(s, store)| (0..THREADS_PER_STORE).map(move |t| (s, t, Arc::clone(store))))
             .map(|(s, t, store)| {
-                std::thread::spawn(move || {
+                thread::spawn(move || {
                     for i in 0..ROUNDS {
                         let tag = format!("S{s}T{t}R{i}");
                         store.create_category(&tag).expect("create category");
@@ -3520,8 +3923,8 @@ mod tests {
             .open(&lock_path)
             .expect("open lock file");
         other.lock().expect("exclusive lock elsewhere");
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
             other.unlock().expect("unlock");
         });
         let started = Instant::now();
@@ -3613,20 +4016,12 @@ mod tests {
             !is_windows_reserved_name("𠀀.png"),
             "non-ASCII stems do not panic"
         );
-        assert_eq!(note_id_from_file_name(OsStr::new("x.md")), None);
+        let note_of = |name: &str| note_id_from_file_name(OsStr::new(name), ".md");
+        assert_eq!(note_of("x.md"), None);
         let id = NoteId::new();
-        assert_eq!(
-            note_id_from_file_name(OsStr::new(&format!("{id}.md"))),
-            Some(id)
-        );
-        assert_eq!(
-            note_id_from_file_name(OsStr::new(&format!("{id}.json"))),
-            None
-        );
-        assert_eq!(
-            note_id_from_file_name(OsStr::new(&format!("{}.md", id.as_uuid().simple()))),
-            None
-        );
+        assert_eq!(note_of(&format!("{id}.md")), Some(id));
+        assert_eq!(note_of(&format!("{id}.json")), None);
+        assert_eq!(note_of(&format!("{}.md", id.as_uuid().simple())), None);
     }
 
     #[test]

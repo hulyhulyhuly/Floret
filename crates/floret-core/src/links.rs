@@ -18,7 +18,10 @@ use serde::{Deserialize, Serialize};
 
 pub use self::graph::{FoundNote, LinkDirection, LinkGraph, LinkOrigin, LinkedNote, LinkedPair};
 pub(crate) use self::text::without_brackets;
-pub use self::text::{LinkTarget, markdown_link, with_plain_links};
+pub use self::text::{
+    LinkTarget, OpenLink, link_to, markdown_link, open_link, plain_links, tag_in_url, titles_in,
+    wiki_link,
+};
 use crate::error::{CoreError, Result};
 use crate::model::{Note, NoteId};
 
@@ -74,7 +77,25 @@ impl Note {
     }
 
     pub fn is_linked_to(&self, target: NoteId) -> bool {
-        self.links.iter().any(|link| link.target == target)
+        self.link_with(target).is_some()
+    }
+
+    /// The link to `target`, if there is one.
+    pub fn link_with(&self, target: NoteId) -> Option<&NoteLink> {
+        self.links.iter().find(|link| link.target == target)
+    }
+
+    /// Has the link to `target` be what [`Self::link_with`] has returned earlier. Returns
+    /// whether that changed anything, which it does not if there is no room for the link.
+    pub fn restore_link(&mut self, target: NoteId, link: Option<&NoteLink>) -> bool {
+        let Some(link) = link else {
+            return self.unlink_from(target);
+        };
+        if self.link_with(target) == Some(link) {
+            return false;
+        }
+        let label = link.label.as_deref().unwrap_or_default();
+        self.link_to(target, Some(label)).unwrap_or(false)
     }
 
     /// Drops the links to notes that `is_gone` says do not exist. Nobody sees these, so
@@ -146,6 +167,24 @@ mod tests {
         assert!(note.unlink_from(target));
         assert!(!note.unlink_from(target));
         assert!(note.links.is_empty());
+    }
+
+    #[test]
+    fn a_link_can_be_put_back() {
+        let mut notes = notes(2);
+        let target = notes[1].id;
+        let note = &mut notes[0];
+        assert!(!note.restore_link(target, None), "there was none");
+        note.link_to(target, Some("next")).expect("linked");
+        let labelled = note.link_with(target).cloned();
+        note.link_to(target, Some("")).expect("label removed");
+        let plain = note.link_with(target).cloned();
+
+        for earlier in [labelled, None, plain] {
+            assert!(note.restore_link(target, earlier.as_ref()));
+            assert_eq!(note.link_with(target), earlier.as_ref());
+            assert!(!note.restore_link(target, earlier.as_ref()));
+        }
     }
 
     #[test]

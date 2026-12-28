@@ -1,5 +1,7 @@
 //! What the tests of windows with several tiles have in common.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use floret_core::groups::{GroupLayout, Side};
@@ -7,7 +9,7 @@ use floret_core::model::NoteId;
 use gpui_kit::{Action, AnyWindowHandle, TestAppContext, px, size};
 
 use super::TileView;
-use crate::state::TileFrame;
+use crate::state::{AppEvent, TileFrame};
 use crate::test_app::{TestApp, bounds, click, resize, view};
 
 /// The app with a note for each body, the tiles of all of them in one window, and
@@ -41,7 +43,7 @@ pub(super) fn join(
 }
 
 /// Which notes have a tile in each window that is open, in their order.
-pub(super) fn windows(app: &TestApp, cx: &TestAppContext) -> Vec<Vec<usize>> {
+pub(crate) fn windows(app: &TestApp, cx: &TestAppContext) -> Vec<Vec<usize>> {
     app.state.read_with(cx, |state, _| {
         let index_of = |id: &NoteId| app.notes.iter().position(|note| note == id);
         let handles = state.windows.tile_handles();
@@ -83,7 +85,22 @@ pub(super) fn click_on(window: AnyWindowHandle, selector: &'static str, cx: &mut
     cx.run_until_parked();
 }
 
-pub(super) fn act(window: AnyWindowHandle, action: impl Action, cx: &mut TestAppContext) {
+pub(crate) fn act(window: AnyWindowHandle, action: impl Action, cx: &mut TestAppContext) {
     cx.dispatch_action(window, action);
     cx.run_until_parked();
+}
+
+/// All that the app tells the user from now on.
+pub(crate) fn messages(app: &TestApp, cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
+    let messages = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&messages);
+    cx.update(|cx| {
+        cx.subscribe(&app.state, move |_, event: &AppEvent, _| {
+            if let AppEvent::Toast(toast) = event {
+                heard.borrow_mut().push(toast.message.to_string());
+            }
+        })
+        .detach();
+    });
+    messages
 }

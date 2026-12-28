@@ -1195,6 +1195,43 @@ fn mcp_subcommand_forwards_live_ipc_and_reports_app_not_running() {
     rx.try_recv().unwrap_err();
 }
 
+#[test]
+fn a_new_note_takes_the_text_that_is_piped_in() {
+    let home = tempfile::tempdir().expect("home");
+    let home = home.path().to_str().expect("utf8 path");
+    let base = ["--home", home, "--no-notify", "--json", "note", "create"];
+    let body_of = |args: &[&str], stdin: Option<&str>| {
+        let created = json_stdout(&run_cli(&[&base[..], args].concat(), stdin));
+        created["note"]["body"].as_str().expect("a body").to_owned()
+    };
+    assert_eq!(body_of(&[], Some("# From a pipe\n")), "# From a pipe\n");
+    assert_eq!(body_of(&["--title", "Named"], Some("text")), "text");
+    assert_eq!(body_of(&["--body", "given"], Some("text")), "given");
+    assert_eq!(body_of(&["--title", "Empty"], Some("")), "");
+    assert_eq!(body_of(&["--title", "Empty"], None), "");
+
+    // A program that starts this one may leave the pipe open and never write to it.
+    let start = |args: &[&str]| {
+        let mut child = Command::new(bin())
+            .args([&base[..], args].concat())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn floret-cli");
+        let pipe = child.stdin.take().expect("stdin");
+        (child, pipe)
+    };
+    let (titled, titled_pipe) = start(&["--title", "Silence"]);
+    let (bare, bare_pipe) = start(&["--pinned"]);
+    let created = json_stdout(&titled.wait_with_output().expect("wait"));
+    assert_eq!(created["note"]["body"], "");
+    let refused = bare.wait_with_output().expect("wait");
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(stderr_str(&refused).contains("--stdin"));
+    drop((titled_pipe, bare_pipe));
+}
+
 /// Starts `floret-cli mcp` with a piped stderr and `RUST_LOG` set to `filter`.
 /// Settings and notes are those under `home`, never the developer's own.
 fn spawn_mcp(home: &Path, filter: Option<&str>) -> Child {

@@ -5,22 +5,27 @@
 //! type is GPUI-free so its rules are unit-tested without a window system;
 //! [`crate::state::AppState`] wraps it and turns changes into events.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use floret_core::boards::{Board, BoardId, Camera};
-use floret_core::groups::{GroupLayout, Side, TileGroup, TileGroups};
+use floret_core::groups::{GroupLayout, Side, TileGroup, TileGroups, TileWindows};
 use floret_core::links::{FoundNote, LinkGraph, LinkTarget, LinkedNote, LinkedPair};
+use floret_core::markdown::toggle_task_checkbox;
 use floret_core::model::{
     CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, display_order,
 };
-use floret_core::search::{SearchQuery, collect_tags};
-use floret_core::storage::{DeleteMode, FsNoteStore, ImportedBoard, NoteStore as _, TileChange};
+use floret_core::search::{NoteDigest, SearchQuery, count_tags};
+use floret_core::storage::{
+    DeleteMode, DeletedNote, FsNoteStore, ImportedBoard, NoteStore as _, TileChange,
+};
 use floret_core::{CoreError, Result};
 use jiff::Timestamp;
 
-use crate::open_board::{HistoryStep, OpenBoard};
+use crate::open_board::{HistoryStep, LinkStep, OpenBoard, Step, StoredLinks};
 use crate::pending::PendingChanges;
+use crate::tile_history::{GatheredTile, TileHistory, TilePlace, TileStand, TileStep, TileUnit};
 
 /// Sidebar category selection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -55,20 +60,50 @@ impl CategoryFilter {
     }
 }
 
+/// What a search finds, and how much of it there is where.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// The notes in the selected category, in sidebar order.
+    pub ids: Vec<NoteId>,
+    /// Of all that fit the search, how many are in each category, which is `""` for those
+    /// that are in none.
+    by_category: HashMap<String, usize>,
+    /// How many of `ids` have a tag, by its name in lower case.
+    by_tag: HashMap<String, usize>,
+}
+
+impl Found {
+    /// How many notes there would be if `filter` was the selected category.
+    pub fn count_in(&self, filter: &CategoryFilter) -> usize {
+        match filter.as_query() {
+            None => self.by_category.values().sum(),
+            Some(name) => self.by_category.get(name).copied().unwrap_or_default(),
+        }
+    }
+
+    /// How many of the notes have the tag `name`.
+    pub fn count_with_tag(&self, name: &str) -> usize {
+        let key = name.to_lowercase();
+        self.by_tag.get(&key).copied().unwrap_or_default()
+    }
+}
+
 /// Write-through cache of every note and category.
 pub struct NoteLibrary {
     store: Arc<FsNoteStore>,
     /// Always sorted by [`display_order`].
     notes: Vec<Note>,
     categories: Vec<CategoryName>,
-    /// Cached `(tag, count)` pairs across every note, sorted by count
-    /// descending and then tag name ascending.
-    tags: Vec<(String, usize)>,
+    /// What was read out of each of `notes`.
+    digests: HashMap<NoteId, NoteDigest>,
+    /// Every tag, the most common ones first.
+    tags: Vec<String>,
     /// The links between `notes`, also those in their texts.
     links: LinkGraph,
     /// Which tiles share a window. What is in front there may be newer than on disk; see
     /// [`Self::bring_to_front`].
     groups: TileGroups,
+    tile_history: TileHistory,
     /// The board that the main window shows, if it shows one. The others are only read
     /// when somebody asks for them.
     open_board: Option<OpenBoard>,
@@ -88,9 +123,11 @@ impl NoteLibrary {
             store: Arc::new(store),
             notes: Vec::new(),
             categories: Vec::new(),
+            digests: HashMap::new(),
             tags: Vec::new(),
             links: LinkGraph::default(),
             groups: TileGroups::default(),
+            tile_history: TileHistory::default(),
             open_board: None,
             read_only: false,
             pending: PendingChanges::default(),
@@ -134,7 +171,7 @@ impl NoteLibrary {
         self.categories = categories;
         self.groups = groups;
         if changed {
-            self.refresh_tags();
+            self.refresh_digests();
             self.refresh_links();
         }
         Ok(self.reload_board() || changed)
@@ -154,24 +191,49 @@ impl NoteLibrary {
         &self.categories
     }
 
-    /// Tags used across every note with their note counts, sorted by count
-    /// descending and then tag name ascending.
-    pub fn tags(&self) -> Vec<(String, usize)> {
-        self.tags.clone()
+    /// Every tag there is, the most common ones first.
+    pub fn tags(&self) -> &[String] {
+        &self.tags
     }
 
     pub fn note(&self, id: NoteId) -> Option<&Note> {
         self.notes.iter().find(|note| note.id == id)
     }
 
-    /// Ids of the notes matching `query` in `filter`, in sidebar order.
-    pub fn search_ids(&self, query: &str, filter: &CategoryFilter) -> Vec<NoteId> {
-        let parsed = SearchQuery::parse(query);
-        self.notes
-            .iter()
-            .filter(|note| filter.matches(note) && parsed.matches(note, &self.links))
-            .map(|note| note.id)
-            .collect()
+    /// What was read out of a note.
+    pub fn digest(&self, id: NoteId) -> Option<&NoteDigest> {
+        self.digests.get(&id)
+    }
+
+    /// Finds the notes that match `query`, and among them those in `filter`.
+    pub fn search(&self, query: &str, filter: &CategoryFilter) -> Found {
+        let query = SearchQuery::parse(query);
+        let mut found = Found::default();
+        let notes = self.notes.iter().filter_map(|note| {
+            let digest = self.digest(note.id)?;
+            let is_found = query.matches_digest(note, digest, &self.links);
+            is_found.then_some((note, digest))
+        });
+        for (note, digest) in notes {
+            match found.by_category.get_mut(&note.category) {
+                Some(count) => *count += 1,
+                None => {
+                    found.by_category.insert(note.category.clone(), 1);
+                }
+            }
+            if filter.matches(note) {
+                found.ids.push(note.id);
+                for key in digest.tag_keys() {
+                    match found.by_tag.get_mut(key) {
+                        Some(count) => *count += 1,
+                        None => {
+                            found.by_tag.insert(key.clone(), 1);
+                        }
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// Every note that is linked with `id`, as seen from there.
@@ -189,28 +251,35 @@ impl NoteLibrary {
         self.links.version()
     }
 
-    /// How many notes `filter` shows when nothing is searched.
-    pub fn count(&self, filter: &CategoryFilter) -> usize {
-        self.notes
-            .iter()
-            .filter(|note| filter.matches(note))
-            .count()
-    }
-
     // ----- Notes ---------------------------------------------------------
 
     /// Creates and persists a note.
     pub fn create_note(&mut self, body: &str, category: &str, color: NoteColor) -> Result<Note> {
-        self.ensure_writable()?;
         let mut note = Note::new(body);
         note.category = normalized_category(category)?;
         note.color = color;
+        self.add_note(note)
+    }
+
+    /// Makes a note with the text, the category and the color of another one, and with
+    /// another title. The tile and the links are only those of the first one.
+    pub fn duplicate_note(&mut self, id: NoteId, title: &str) -> Result<Note> {
+        let original = self.require(id)?;
+        let mut note = Note::new(original.body.clone());
+        note.title_override = Some(title.to_owned());
+        note.category.clone_from(&original.category);
+        note.color = original.color;
+        self.add_note(note)
+    }
+
+    fn add_note(&mut self, note: Note) -> Result<Note> {
+        self.ensure_writable()?;
         self.store.save(&note)?;
         if !note.category.is_empty() {
             self.refresh_categories()?;
         }
         self.insert_sorted(note.clone());
-        self.refresh_tags();
+        self.refresh_digests();
         self.refresh_links();
         Ok(note)
     }
@@ -256,28 +325,24 @@ impl NoteLibrary {
         })
     }
 
-    pub fn set_color(&mut self, id: NoteId, color: NoteColor) -> Result<bool> {
-        self.modify(id, |note| replace(&mut note.color, color))
+    pub fn color_notes(&mut self, ids: &[NoteId], color: NoteColor) -> Result<bool> {
+        self.modify_each(ids, |note| replace(&mut note.color, color))
     }
 
-    /// Files the note under `category` (`""` for uncategorized). Filing is
-    /// not an edit, so `updated_at` is kept.
-    pub fn set_category(&mut self, id: NoteId, category: &str) -> Result<bool> {
+    /// Files notes under `category` (`""` for uncategorized). Filing is not an edit, so
+    /// `updated_at` is kept.
+    pub fn file_notes(&mut self, ids: &[NoteId], category: &str) -> Result<bool> {
         let category = normalized_category(category)?;
-        let changed = self.modify(id, |note| replace(&mut note.category, category.clone()))?;
+        let changed =
+            self.modify_each(ids, |note| replace(&mut note.category, category.clone()))?;
         if changed {
             self.refresh_categories()?;
         }
         Ok(changed)
     }
 
-    pub fn set_pinned(&mut self, id: NoteId, pinned: bool) -> Result<bool> {
-        self.modify(id, |note| replace(&mut note.pinned, pinned))
-    }
-
-    pub fn toggle_pinned(&mut self, id: NoteId) -> Result<bool> {
-        let pinned = self.require(id)?.pinned;
-        self.set_pinned(id, !pinned)
+    pub fn pin_notes(&mut self, ids: &[NoteId], pinned: bool) -> Result<bool> {
+        self.modify_each(ids, |note| replace(&mut note.pinned, pinned))
     }
 
     /// Links `source` to `target`. Links are not part of the text, so
@@ -289,7 +354,7 @@ impl NoteLibrary {
         let mut preview = self.require(source)?.clone();
         preview.forget_links(|id| gone.contains(&id));
         preview.link_to(target, None)?;
-        self.modify(source, |note| {
+        self.change_link(source, target, |note| {
             note.forget_links(|id| gone.contains(&id));
             note.link_to(target, None).unwrap_or(false)
         })
@@ -297,10 +362,57 @@ impl NoteLibrary {
 
     pub fn unlink_notes(&mut self, source: NoteId, target: NoteId) -> Result<bool> {
         let gone = self.deleted_targets(source)?;
-        self.modify(source, |note| {
+        self.change_link(source, target, |note| {
             note.forget_links(|id| gone.contains(&id));
             note.unlink_from(target)
         })
+    }
+
+    /// Has `change` do something to the link from `source` to `target`, which can be taken
+    /// back on the open board.
+    fn change_link(
+        &mut self,
+        source: NoteId,
+        target: NoteId,
+        change: impl Fn(&mut Note) -> bool,
+    ) -> Result<bool> {
+        let before = self.stored_links([source, target]);
+        let result = self.modify(source, change);
+        let step = before.and_then(|before| self.links_since(before));
+        if let (Some(open), Some(step)) = (&mut self.open_board, step) {
+            open.accept_links(step);
+        }
+        result
+    }
+
+    /// What has become of links that were like `before`, if anything.
+    fn links_since(&self, before: StoredLinks) -> Option<LinkStep> {
+        let after = self.stored_links(before.notes)?;
+        (before != after).then_some(LinkStep { before, after })
+    }
+
+    /// The links between two notes, as they are stored with these. `None` if one of the notes
+    /// does not exist.
+    pub fn stored_links(&self, notes: [NoteId; 2]) -> Option<StoredLinks> {
+        let [first, second] = notes;
+        let link = |from, to| Some(self.note(from)?.link_with(to).cloned());
+        Some(StoredLinks {
+            notes,
+            links: [link(first, second)?, link(second, first)?],
+        })
+    }
+
+    /// Does what a step says to the links between two notes. `Ok(false)` if somebody else has
+    /// changed them in the meantime, who knows better.
+    fn relink(&mut self, LinkStep { before, after }: &LinkStep) -> Result<bool> {
+        if self.stored_links(before.notes).as_ref() != Some(before) {
+            return Ok(false);
+        }
+        let [first, second] = after.notes;
+        let [there, back] = &after.links;
+        self.modify(first, |note| note.restore_link(second, there.as_ref()))?;
+        self.modify(second, |note| note.restore_link(first, back.as_ref()))?;
+        Ok(true)
     }
 
     /// The notes that `source` links to and that no longer exist. One that merely
@@ -317,19 +429,35 @@ impl NoteLibrary {
 
     // ----- Tiles -----------------------------------------------------------
 
-    /// Marks the note as shown as a tile. While the store is busy that is kept
-    /// and written by [`Self::save_pending`]; the error is still returned.
+    /// Marks the note as shown as a tile, and with it the others in the window that it was
+    /// closed with. While the store is busy that is kept and written by
+    /// [`Self::save_pending`]; the error is still returned.
     pub fn open_tile(&mut self, id: NoteId) -> Result<bool> {
         self.pending.drop_tile_open(id);
-        let result = self.modify(id, |note| replace(&mut note.tile_open, true));
+        let result = if self.groups.closed_of(id).is_some() {
+            self.reopen_window(id)
+        } else {
+            self.modify(id, |note| replace(&mut note.tile_open, true))
+        };
         if result.as_ref().is_err_and(is_busy) {
             self.pending.keep_tile_open(id, true);
         }
         result
     }
 
+    fn reopen_window(&mut self, id: NoteId) -> Result<bool> {
+        self.ensure_writable()?;
+        let change = self.store.open_tile(id, None)?;
+        let changed = self.adopt(change);
+        for member in self.tile_members(id).to_vec() {
+            self.pending.drop_tile_open(member);
+        }
+        Ok(changed)
+    }
+
     /// Marks the tiles of `ids` as closed. They leave the windows they share with
-    /// others. While the store is busy that is kept like in [`Self::open_tile`].
+    /// others, and a window without others is remembered for [`Self::open_tile`]. While the
+    /// store is busy that is kept like there.
     pub fn close_tiles(&mut self, ids: &[NoteId]) -> Result<bool> {
         for id in ids {
             self.pending.drop_tile_open(*id);
@@ -347,12 +475,12 @@ impl NoteLibrary {
         match result {
             Ok(change) => Ok(self.adopt(change)),
             Err(error) => {
-                for id in open {
-                    if is_busy(&error) {
+                // Nothing shows them any more all the same.
+                self.groups.close(&open);
+                if is_busy(&error) {
+                    for id in open {
                         self.pending.keep_tile_open(id, false);
                     }
-                    // Nothing shows them any more all the same.
-                    self.groups.leave(id);
                 }
                 Err(error)
             }
@@ -428,18 +556,167 @@ impl NoteLibrary {
         layout: Option<GroupLayout>,
         side: Side,
     ) -> Result<bool> {
-        self.ensure_writable()?;
-        let change = self.store.join_tiles(host, guests, layout, side)?;
-        Ok(self.adopt(change))
+        let notes: Vec<_> = guests.iter().copied().chain([host]).collect();
+        self.rearrange(host, &notes, |library| {
+            library.ensure_writable()?;
+            let change = library.store.join_tiles(host, guests, layout, side)?;
+            Ok(library.adopt(change))
+        })
     }
 
     /// Gives the tile of `id` a window of its own again; see
     /// [`FsNoteStore::detach_tile`].
     pub fn detach_tile(&mut self, id: NoteId, place: Option<NoteGeometry>) -> Result<bool> {
-        self.ensure_writable()?;
         let place = place.map(NoteGeometry::sanitized);
-        let change = self.store.detach_tile(id, place)?;
-        Ok(self.adopt(change))
+        let mut others = self.tile_members(id).iter().filter(|other| **other != id);
+        let anchor = others.next().copied().unwrap_or(id);
+        self.rearrange(anchor, &[id], |library| {
+            library.ensure_writable()?;
+            let change = library.store.detach_tile(id, place)?;
+            Ok(library.adopt(change))
+        })
+    }
+
+    /// [`Self::update_group`] for how the notes share the window, and in which order. That can
+    /// be taken back.
+    pub fn rearrange_group(&mut self, id: NoteId, change: impl Fn(&mut TileGroup)) -> Result<bool> {
+        self.rearrange(id, &[id], |library| library.update_group(id, change))
+    }
+
+    /// Lets `change` put the tiles of `notes` into other windows, and remembers which they
+    /// had before. The one with `anchor` in it is the same all the time.
+    fn rearrange(
+        &mut self,
+        anchor: NoteId,
+        notes: &[NoteId],
+        change: impl FnOnce(&mut Self) -> Result<bool>,
+    ) -> Result<bool> {
+        let from = self.tile_windows(notes);
+        let changed = change(self)?;
+        let notes: Vec<_> = from.notes().collect();
+        let to = self.tile_windows(&notes);
+        // Without a window at first, there is nowhere to go back to: this has opened one. And
+        // more notes than before are in there if another program has just added some.
+        let had_window = !from.closed().contains(&anchor);
+        if from != to && had_window && to.notes().count() == notes.len() {
+            self.tile_history
+                .remember(TileStep::Windows { anchor, from, to });
+        }
+        Ok(changed)
+    }
+
+    /// The windows of `notes`, with everybody else who is in them.
+    fn tile_windows(&self, notes: &[NoteId]) -> TileWindows {
+        let mut all: Vec<NoteId> = Vec::new();
+        for member in notes.iter().flat_map(|note| self.tile_members(*note)) {
+            if !all.contains(member) {
+                all.push(*member);
+            }
+        }
+        TileWindows::of(all.iter().filter_map(|id| self.note(*id)), &self.groups)
+    }
+
+    /// Remembers that the user has brought the window of the tile of `id` from one place to
+    /// another, for [`Self::step_tiles`].
+    pub fn remember_tile_place(&mut self, id: NoteId, from: TilePlace, to: TilePlace) {
+        self.tile_history.remember(TileStep::Place {
+            unit: self.tile_unit(id),
+            notes: self.tile_members(id).to_vec(),
+            from,
+            to,
+        });
+    }
+
+    /// The same for `tiles` that were put next to the one of `source`.
+    pub fn remember_gathering(&mut self, source: NoteId, mut tiles: Vec<GatheredTile>) {
+        tiles.retain(GatheredTile::is_moved);
+        if !tiles.is_empty() {
+            self.tile_history
+                .remember(TileStep::Gathering { source, tiles });
+        }
+    }
+
+    /// The same for the links between two notes, which were like `before`.
+    pub fn remember_tile_links(&mut self, before: StoredLinks) {
+        if let Some(step) = self.links_since(before) {
+            self.tile_history.remember(TileStep::Links(step));
+        }
+    }
+
+    fn tile_unit(&self, id: NoteId) -> TileUnit {
+        let group = self.groups.of(id);
+        group.map_or(TileUnit::Note(id), |group| TileUnit::Group(group.id))
+    }
+
+    /// Takes back what the user has done last to the window of the tile of `id`, or does it
+    /// again. Returns what that was, unless there is nothing.
+    ///
+    /// Windows are not known here. If one has to go to another place, or to open or close for
+    /// that, it is up to the caller.
+    pub fn step_tiles(&mut self, id: NoteId, step: HistoryStep) -> Result<Option<TileStep>> {
+        self.ensure_writable()?;
+        let unit = self.tile_unit(id);
+        let notes = self.tile_members(id).to_vec();
+        while let Some(next) = self.tile_history.take(step, unit, &notes) {
+            match self.take_tile_step(&next) {
+                Ok(Some(taken)) => {
+                    let back = taken.clone().reversed();
+                    self.tile_history.put(step.reversed(), back);
+                    return Ok(Some(taken));
+                }
+                // Somebody has closed one of the tiles since then, for example.
+                Ok(None) => {}
+                Err(error) => {
+                    self.tile_history.put(step, next);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Returns what was still possible of `step`, or `None` if that is nothing.
+    fn take_tile_step(&mut self, step: &TileStep) -> Result<Option<TileStep>> {
+        let is_possible = match step {
+            TileStep::Place { .. } => true,
+            TileStep::Windows { anchor, from, to } => {
+                let change = self.store.restore_tile_windows(from, to, *anchor)?;
+                let is_possible = change.is_some();
+                if let Some(change) = change {
+                    self.adopt(change);
+                }
+                is_possible
+            }
+            TileStep::Links(links) => {
+                let is_possible = self.relink(links)?;
+                if let Some(open) = self.open_board.as_mut().filter(|_| is_possible) {
+                    open.accept_links(links.clone());
+                }
+                is_possible
+            }
+            TileStep::Gathering { source, tiles } => {
+                // Each of them counts for itself.
+                let tiles = tiles.iter().copied();
+                let left: Vec<_> = tiles.filter(|tile| self.is_as_gathered(tile)).collect();
+                return Ok((!left.is_empty()).then_some(TileStep::Gathering {
+                    source: *source,
+                    tiles: left,
+                }));
+            }
+        };
+        Ok(is_possible.then(|| step.clone()))
+    }
+
+    /// Whether nobody has opened or closed the window of `tile` since then, nor put it
+    /// together with another one.
+    fn is_as_gathered(&self, tile: &GatheredTile) -> bool {
+        let Some(note) = self.note(tile.note) else {
+            return false;
+        };
+        match tile.from {
+            TileStand::Closed { .. } => !note.tile_open,
+            TileStand::At(_) => note.tile_open && self.tile_unit(note.id) == tile.unit,
+        }
     }
 
     fn adopt(&mut self, change: TileChange) -> bool {
@@ -578,26 +855,57 @@ impl NoteLibrary {
         Ok((result, open.accept(stored)))
     }
 
-    /// Takes the last change to the layout of the open board back, or makes it again.
-    /// `Ok(false)` if there is none.
+    /// Takes the last change to the open board back, or makes it again: to its layout, and to
+    /// the links between its notes. `Ok(false)` if there is none.
     pub fn step_board(&mut self, step: HistoryStep) -> Result<bool> {
         self.ensure_writable()?;
-        let open = self.open_board.as_mut().ok_or(NO_BOARD)?;
-        let Some(layout) = open.layout_after(step).cloned() else {
-            return Ok(false);
-        };
-        let (stored, ()) = self.store.update_board(open.board().id, |board| {
-            board.restore_layout(layout);
-            Ok::<_, CoreError>(())
-        })?;
-        open.accept_step(step, stored);
-        Ok(true)
+        // Links are not only a matter of the board.
+        let mut open = self.open_board.take().ok_or(NO_BOARD)?;
+        let result = self.take_step(&mut open, step);
+        self.open_board = Some(open);
+        result
+    }
+
+    fn take_step(&mut self, open: &mut OpenBoard, step: HistoryStep) -> Result<bool> {
+        while let Some(Step { layout, links }) = open.next(step).cloned() {
+            let mut relinked = Vec::new();
+            for link in links {
+                if self.relink(&link)? {
+                    relinked.push(link);
+                }
+            }
+            if relinked.is_empty() && layout == open.board().layout() {
+                // It was about links that are not what they were any more.
+                open.skip(step);
+                continue;
+            }
+            let (stored, ()) = self.store.update_board(open.board().id, |board| {
+                board.restore_layout(layout);
+                Ok::<_, CoreError>(())
+            })?;
+            open.accept_step(step, stored, relinked);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Whether [`Self::step_board`] would do anything.
     pub fn can_step_board(&self, step: HistoryStep) -> bool {
         let open = self.open_board.as_ref();
-        open.is_some_and(|open| open.layout_after(step).is_some())
+        open.is_some_and(|open| open.next(step).is_some())
+    }
+
+    /// How many changes have been made to the open board; see [`Self::join_board_steps`].
+    pub fn board_steps(&self) -> usize {
+        self.open_board.as_ref().map_or(0, OpenBoard::step_count)
+    }
+
+    /// Has everything be a single step for [`Self::step_board`] that was done to the open
+    /// board since [`Self::board_steps`] was `count`.
+    pub fn join_board_steps(&mut self, count: usize) {
+        if let Some(open) = &mut self.open_board {
+            open.join_steps(count);
+        }
     }
 
     /// Stores what is in sight on the open board, for when it is opened again.
@@ -650,7 +958,7 @@ impl NoteLibrary {
         // Says what is wrong before the store is asked: `modify` cannot.
         let mut preview = self.require(source)?.clone();
         preview.link_to(target, Some(label))?;
-        self.modify(source, |note| {
+        self.change_link(source, target, |note| {
             note.link_to(target, Some(label)).unwrap_or(false)
         })
     }
@@ -677,29 +985,55 @@ impl NoteLibrary {
     // ----- Tasks, deleting -------------------------------------------------
 
     /// Toggles the `task_index`-th task checkbox when the note on disk still
-    /// matches `shown_body`; see
-    /// [`floret_core::markdown::toggle_task_checkbox`]. `Ok(false)` if the
+    /// matches `shown_body`; see [`toggle_task_checkbox`]. `Ok(false)` if the
     /// note changed elsewhere or has no such task.
     pub fn toggle_task(&mut self, id: NoteId, task_index: usize, shown_body: &str) -> Result<bool> {
-        self.modify(id, |note| {
-            if note.body != shown_body {
-                return false;
-            }
-            match floret_core::markdown::toggle_task_checkbox(&note.body, task_index) {
-                Some(body) => {
-                    note.set_body(body);
-                    true
-                }
-                None => false,
-            }
+        self.rewrite(id, |body| {
+            let is_shown = body == shown_body;
+            is_shown.then(|| toggle_task_checkbox(body, task_index))?
         })
     }
 
-    pub fn delete_note(&mut self, id: NoteId, mode: DeleteMode) -> Result<()> {
+    /// Gives a note the text that `change` makes of the one it has. `Ok(false)` if that is
+    /// none.
+    pub fn rewrite(&mut self, id: NoteId, change: impl Fn(&str) -> Option<String>) -> Result<bool> {
+        self.modify(id, |note| {
+            let body = change(&note.body).filter(|body| *body != note.body);
+            let has_changed = body.is_some();
+            if let Some(body) = body {
+                note.set_body(body);
+            }
+            has_changed
+        })
+    }
+
+    /// [`Self::rewrite`] for a change that takes away more than a word: the version history
+    /// has the text from right before it.
+    pub fn cut(&mut self, id: NoteId, change: impl Fn(&str) -> Option<String>) -> Result<bool> {
+        self.store.keep_next_version(id);
+        self.rewrite(id, change)
+    }
+
+    /// Deletes all of `ids`, or none. Returns what [`Self::undelete_notes`] needs, without
+    /// those that were gone already.
+    pub fn delete_notes(&mut self, ids: &[NoteId], mode: DeleteMode) -> Result<Vec<DeletedNote>> {
         self.ensure_writable()?;
-        self.store.delete(id, mode)?;
-        self.forget_note(id);
-        Ok(())
+        let deleted = self.store.delete_reversibly(ids, mode)?;
+        self.forget_notes(ids);
+        Ok(deleted)
+    }
+
+    pub fn undelete_notes(&mut self, deleted: &[DeletedNote]) -> Result<()> {
+        self.ensure_writable()?;
+        let notes = self.store.undelete(deleted)?;
+        self.notes
+            .retain(|known| notes.iter().all(|note| note.id != known.id));
+        for note in notes {
+            self.insert_sorted(note);
+        }
+        self.refresh_digests();
+        self.refresh_links();
+        self.refresh_categories()
     }
 
     /// Permanently deletes a note nobody wrote anything in; `Ok(false)` if it
@@ -719,7 +1053,7 @@ impl NoteLibrary {
         });
         match deleted {
             Ok(()) => {
-                self.forget_note(id);
+                self.forget_notes(&[id]);
                 Ok(true)
             }
             Err(BlankDeleteError::HasContent) => Ok(false),
@@ -773,16 +1107,16 @@ impl NoteLibrary {
                 }
             }
         }
-        for (id, open) in tiles {
-            let result = if open {
-                self.open_tile(id)
-            } else {
-                self.close_tiles(&[id])
-            };
+        let (opened, closed): (Vec<_>, Vec<_>) = tiles.into_iter().partition(|(_, open)| *open);
+        // Together, because that makes a window of theirs one to remember.
+        let closed: Vec<_> = closed.into_iter().map(|(id, _)| id).collect();
+        let mut results = vec![self.close_tiles(&closed)];
+        results.extend(opened.into_iter().map(|(id, _)| self.open_tile(id)));
+        for result in results {
             match result {
                 Ok(written) => changed |= written,
                 // Kept again if the store is still busy.
-                Err(error) => tracing::debug!(%id, %error, "tile state not saved"),
+                Err(error) => tracing::debug!(%error, "tile state not saved"),
             }
         }
         changed
@@ -836,14 +1170,14 @@ impl NoteLibrary {
 
     // ----- Files ---------------------------------------------------------
 
-    pub fn import_markdown_file(&mut self, path: &Path, category: &str) -> Result<Note> {
+    pub fn import_file(&mut self, path: &Path, category: &str) -> Result<Note> {
         self.ensure_writable()?;
-        let note = self.store.import_markdown_file(path, category)?;
+        let note = self.store.import_file(path, category)?;
         if !note.category.is_empty() {
             self.refresh_categories()?;
         }
         self.insert_sorted(note.clone());
-        self.refresh_tags();
+        self.refresh_digests();
         self.refresh_links();
         Ok(note)
     }
@@ -872,16 +1206,19 @@ impl NoteLibrary {
         self.note(id).ok_or(CoreError::NoteNotFound(id))
     }
 
-    fn forget_note(&mut self, id: NoteId) {
-        self.notes.retain(|note| note.id != id);
-        self.pending.drop_note(id);
-        // As the store has done. The last one in the window has changed with that.
-        if let Some(last) = self.groups.leave(id)
-            && let Ok(note) = self.store.load(last.note)
-        {
-            self.cache_stored(note);
+    fn forget_notes(&mut self, ids: &[NoteId]) {
+        self.notes.retain(|note| !ids.contains(&note.id));
+        for id in ids {
+            self.pending.drop_note(*id);
+            // As the store has done. The last one in the window has changed with that.
+            if let Some(last) = self.groups.leave(*id)
+                && !ids.contains(&last.note)
+                && let Ok(note) = self.store.load(last.note)
+            {
+                self.cache_stored(note);
+            }
         }
-        self.refresh_tags();
+        self.refresh_digests();
         self.refresh_links();
     }
 
@@ -899,6 +1236,26 @@ impl NoteLibrary {
     /// answers with [`Self::reload`], which then sees the deletion as a change
     /// and can close the note's windows.
     fn modify(&mut self, id: NoteId, change: impl Fn(&mut Note) -> bool) -> Result<bool> {
+        self.modify_each(&[id], change)
+    }
+
+    /// [`Self::modify`] for several notes, one after the other. If one of them cannot be
+    /// changed, those before it are all the same.
+    fn modify_each(&mut self, ids: &[NoteId], change: impl Fn(&mut Note) -> bool) -> Result<bool> {
+        let mut has_changed = false;
+        let result = ids.iter().try_for_each(|id| {
+            has_changed |= self.modify_stored(*id, &change)?;
+            Ok(())
+        });
+        if has_changed {
+            self.refresh_digests();
+            self.refresh_links();
+        }
+        result.map(|()| has_changed)
+    }
+
+    /// The part of [`Self::modify_each`] that is done for every note.
+    fn modify_stored(&mut self, id: NoteId, change: impl Fn(&mut Note) -> bool) -> Result<bool> {
         let index = self
             .notes
             .iter()
@@ -912,26 +1269,29 @@ impl NoteLibrary {
         let (stored, written) = self
             .store
             .update_note(id, |stored| Ok::<_, CoreError>(change(stored)))?;
-        Ok(self.cache_stored(stored) || written)
+        Ok(self.replace_cached(stored) || written)
     }
 
     /// Replaces the cached copy of a note with `stored`, as just read from or
     /// written to disk, and reports whether they differed.
     fn cache_stored(&mut self, stored: Note) -> bool {
+        let changed = self.replace_cached(stored);
+        if changed {
+            self.refresh_digests();
+            self.refresh_links();
+        }
+        changed
+    }
+
+    /// [`Self::cache_stored`] without what is worked out from all notes.
+    fn replace_cached(&mut self, stored: Note) -> bool {
         let previous = self
             .notes
             .iter()
             .position(|note| note.id == stored.id)
             .map(|index| self.notes.remove(index));
         let changed = previous.as_ref() != Some(&stored);
-        let body_changed = previous.is_none_or(|previous| previous.body != stored.body);
         self.insert_sorted(stored);
-        if body_changed {
-            self.refresh_tags();
-        }
-        if changed {
-            self.refresh_links();
-        }
         changed
     }
 
@@ -957,8 +1317,19 @@ impl NoteLibrary {
         Ok(())
     }
 
-    fn refresh_tags(&mut self) {
-        self.tags = collect_tags(&self.notes);
+    /// Reads the notes that are new, or not the same as before.
+    fn refresh_digests(&mut self) {
+        let ids: HashSet<NoteId> = self.notes.iter().map(|note| note.id).collect();
+        self.digests.retain(|id, _| ids.contains(id));
+        for note in &self.notes {
+            let known = self.digests.get(&note.id);
+            if !known.is_some_and(|digest| digest.is_current(note)) {
+                self.digests.insert(note.id, NoteDigest::of(note));
+            }
+        }
+        let digests = self.notes.iter().filter_map(|note| self.digest(note.id));
+        let tags = count_tags(digests.map(|digest| &*digest.tags));
+        self.tags = tags.into_iter().map(|(tag, _)| tag).collect();
     }
 
     fn refresh_links(&mut self) {
@@ -1060,9 +1431,9 @@ mod tests {
         busy(library.create_note("x", "", NoteColor::Blue).map(drop));
         busy(library.update_body(note.id, "changed").map(drop));
         busy(library.update_title(note.id, Some("T")).map(drop));
-        busy(library.set_color(note.id, NoteColor::Pink).map(drop));
-        busy(library.set_category(note.id, "Home").map(drop));
-        busy(library.toggle_pinned(note.id).map(drop));
+        busy(library.color_notes(&[note.id], NoteColor::Pink).map(drop));
+        busy(library.file_notes(&[note.id], "Home").map(drop));
+        busy(library.pin_notes(&[note.id], true).map(drop));
         busy(library.open_tile(note.id).map(drop));
         busy(
             library
@@ -1073,11 +1444,15 @@ mod tests {
         busy(library.set_shaded(note.id, true).map(drop));
         busy(library.set_layer(note.id, NoteKind::Tile, false).map(drop));
         busy(library.toggle_task(note.id, 0, "- [ ] task").map(drop));
-        busy(library.delete_note(note.id, DeleteMode::Permanent));
+        busy(
+            library
+                .delete_notes(&[note.id], DeleteMode::Permanent)
+                .map(drop),
+        );
         busy(library.create_category("New").map(drop));
         busy(library.rename_category("Work", "Job").map(drop));
         busy(library.delete_category("Work").map(drop));
-        busy(library.import_markdown_file(&src, "").map(drop));
+        busy(library.import_file(&src, "").map(drop));
         busy(library.save_image_bytes(b"png", "png").map(drop));
         // No-op changes and reads keep working.
         assert!(!library.update_body(note.id, "- [ ] task").expect("no-op"));
@@ -1104,7 +1479,7 @@ mod tests {
 
     fn card(note: NoteId, x: f32) -> Card {
         let area = Area::new(x, 0., 200., 100.);
-        Card { note, area }
+        Card { note, area, .. }
     }
 
     #[test]
@@ -1174,6 +1549,52 @@ mod tests {
         busy(library.create_board("Another").map(drop));
         busy(library.delete_board(DeleteMode::Permanent).map(drop));
         library.open_board(None, "Board").expect("only to look at");
+    }
+
+    #[test]
+    fn links_on_a_board_can_be_taken_back() {
+        let (_dir, mut library) = library();
+        let [a, b, c] = ["a", "b", "c"].map(|body| {
+            let note = library.create_note(body, "", NoteColor::Yellow);
+            note.expect("create").id
+        });
+        library.open_board(None, "Board").expect("open");
+        let cards = |board: &mut Board| board.add_cards([card(a, 0.), card(b, 300.)]);
+        library.change_board(cards).expect("change");
+        let label = |library: &NoteLibrary| {
+            let note = library.note(a).expect("a note");
+            note.link_with(b).map(|link| link.label.clone())
+        };
+        let undo = |library: &mut NoteLibrary| library.step_board(HistoryStep::Undo);
+
+        library.link_notes(a, b).expect("link");
+        library.label_link(a, b, "next").expect("label");
+        library.unlink_notes(a, b).expect("unlink");
+        assert_eq!(label(&library), None);
+        assert!(undo(&mut library).expect("undo"));
+        assert_eq!(label(&library), Some(Some("next".to_owned())));
+        assert!(undo(&mut library).expect("undo"));
+        assert_eq!(label(&library), Some(None));
+        assert!(library.step_board(HistoryStep::Redo).expect("redo"));
+        assert_eq!(label(&library), Some(Some("next".to_owned())));
+        let on_disk = reloaded(&library);
+        assert_eq!(label(&on_disk), label(&library));
+
+        // Something that the board does not show is no step of it.
+        let steps = library.board_steps();
+        library.link_notes(a, c).expect("link");
+        assert_eq!(library.board_steps(), steps);
+
+        // Somebody else has changed the link since, and only the cards are left to go back.
+        let other = FsNoteStore::open(library.store().data_dir()).expect("open");
+        other
+            .update_note(a, |note| note.link_to(b, Some("then")))
+            .expect("elsewhere");
+        library.reload().expect("reload");
+        assert!(undo(&mut library).expect("undo"));
+        assert_eq!(label(&library), Some(Some("then".to_owned())));
+        assert!(library.board().expect("open").cards().is_empty());
+        assert!(!undo(&mut library).expect("nothing left"));
     }
 
     #[test]
@@ -1262,13 +1683,14 @@ mod tests {
             .expect("create");
         let stamp = library.note(a.id).expect("a").updated_at;
 
-        assert!(library.toggle_pinned(a.id).expect("pin"));
+        assert!(library.pin_notes(&[a.id], true).expect("pin"));
         assert_eq!(library.notes()[0].id, a.id, "pinned notes come first");
-        assert!(library.set_color(a.id, NoteColor::Green).expect("color"));
+        let green = library.color_notes(&[a.id], NoteColor::Green);
+        assert!(green.expect("color"));
         assert!(library.open_tile(a.id).expect("tile"));
         assert!(library.set_shaded(a.id, true).expect("shade"));
         assert_eq!(library.note(a.id).expect("a").updated_at, stamp);
-        assert!(library.toggle_pinned(a.id).expect("unpin"));
+        assert!(library.pin_notes(&[a.id], false).expect("unpin"));
         assert_eq!(library.notes()[0].id, b.id);
     }
 
@@ -1370,7 +1792,7 @@ mod tests {
             .expect("cli delete");
 
         assert_matches!(
-            library.set_color(note.id, NoteColor::Blue),
+            library.color_notes(&[note.id], NoteColor::Blue),
             Err(CoreError::NoteNotFound(id)) if id == note.id
         );
         assert!(
@@ -1435,7 +1857,7 @@ mod tests {
         assert!(library.keep_unsaved_body(elsewhere, "typed".to_owned()));
 
         library
-            .delete_note(here, DeleteMode::Permanent)
+            .delete_notes(&[here], DeleteMode::Permanent)
             .expect("delete");
         assert!(!library.keep_unsaved_body(here, "typed".to_owned()));
 
@@ -1522,7 +1944,7 @@ mod tests {
         assert!(!library.detach_tile(a, None).expect("nothing to do"));
 
         library
-            .delete_note(b, DeleteMode::Permanent)
+            .delete_notes(&[b], DeleteMode::Permanent)
             .expect("delete");
         as_stored(&library);
         assert_eq!(library.tile_members(b), []);
@@ -1532,6 +1954,172 @@ mod tests {
         assert!(library.close_tiles(&[a, c]).expect("close"));
         as_stored(&library);
         assert!(!library.close_tiles(&[a, c]).expect("closed already"));
+    }
+
+    #[test]
+    fn tiles_find_the_way_back_into_and_out_of_a_window() {
+        use HistoryStep::{Redo, Undo};
+
+        let (_dir, mut library, [a, b, c]) = library_with_a_group();
+        let company = |library: &NoteLibrary| [a, b, c].map(|id| library.tile_members(id).to_vec());
+        let together = company(&library);
+        let geometry = library.tile_group(a).expect("a group").geometry;
+        let own = library.note(b).expect("note").geometry;
+        let place = NoteGeometry { x: 900., ..own };
+        assert!(library.detach_tile(b, Some(place)).expect("detach"));
+        assert!(library.detach_tile(c, None).expect("detach"));
+        let alone = company(&library);
+        assert_eq!(alone, [vec![a], vec![b], vec![c]]);
+
+        // Whoever left first can only come back once the others are there again.
+        assert!(library.step_tiles(c, Undo).expect("undo").is_some());
+        assert_eq!(company(&library), [vec![a, c], vec![b], vec![a, c]]);
+        assert!(library.step_tiles(b, Undo).expect("undo").is_some());
+        assert_eq!(company(&library), together);
+        assert_eq!(library.tile_group(b).expect("a group").geometry, geometry);
+        assert_eq!(reloaded(&library).groups, library.groups);
+
+        assert!(library.step_tiles(a, Redo).expect("redo").is_some());
+        assert_eq!(library.note(b).expect("note").geometry, place);
+        assert!(library.step_tiles(a, Redo).expect("redo").is_some());
+        assert_eq!(company(&library), alone);
+        assert_eq!(library.step_tiles(a, Redo).expect("no more"), None);
+        assert!(library.step_tiles(a, Undo).expect("undo").is_some());
+
+        let tabs = |group: &mut TileGroup| group.set_layout(GroupLayout::Tabs);
+        library.step_tiles(b, Undo).expect("undo");
+        assert!(library.rearrange_group(a, tabs).expect("arrange"));
+        assert!(!library.rearrange_group(a, tabs).expect("the same"));
+        library.step_tiles(a, Undo).expect("undo");
+        let layout = library.tile_group(a).expect("a group").layout();
+        assert_eq!(layout, GroupLayout::Stack);
+
+        // That they were all closed before is no reason to close the window.
+        assert_eq!(library.step_tiles(c, Undo).expect("no more"), None);
+        assert_eq!(company(&library), together);
+    }
+
+    #[test]
+    fn a_step_that_has_become_impossible_is_left_out() {
+        let (_dir, mut library, [a, b, c]) = library_with_a_group();
+        let place = |left: f64| TilePlace {
+            corner: Some((left, 0.)),
+            width: 300.,
+            height: 200.,
+            shaded: false,
+        };
+        library.remember_tile_place(b, place(0.), place(50.));
+        library.detach_tile(c, None).expect("detach");
+        library.close_tiles(&[c]).expect("close");
+        // It cannot be taken back into the window any more, but that was moved, too.
+        let step = library.step_tiles(a, HistoryStep::Undo).expect("undo");
+        assert_matches!(step, Some(TileStep::Place { to, .. }) if to == place(0.));
+
+        // What cannot be stored right now is not lost.
+        library.detach_tile(b, None).expect("detach");
+        library.set_read_only(true);
+        let step = library.step_tiles(a, HistoryStep::Undo);
+        assert_matches!(step, Err(CoreError::DataDirBusy));
+        library.set_read_only(false);
+        let step = library.step_tiles(a, HistoryStep::Undo).expect("undo");
+        assert_matches!(step, Some(TileStep::Windows { .. }));
+        assert_eq!(library.tile_members(b), [a, b]);
+    }
+
+    #[test]
+    fn links_made_in_a_tile_can_be_taken_back_there() {
+        use HistoryStep::{Redo, Undo};
+
+        let (_dir, mut library) = library();
+        let [a, b, c] = ["a", "b", "c"].map(|body| {
+            let note = library.create_note(body, "", NoteColor::Yellow);
+            note.expect("create").id
+        });
+        let is_linked = |library: &NoteLibrary| {
+            let on_disk = reloaded(library);
+            assert_eq!(library.notes(), on_disk.notes());
+            library.note(a).expect("the note").is_linked_to(b)
+        };
+        let before = library.stored_links([a, b]).expect("the notes");
+        library.link_notes(a, b).expect("link");
+        library.remember_tile_links(before);
+        for (note, step, expected) in [(b, Undo, false), (a, Redo, true)] {
+            let taken = library.step_tiles(note, step).expect("a step");
+            assert_matches!(taken, Some(TileStep::Links(_)));
+            assert_eq!(is_linked(&library), expected);
+        }
+
+        // It has a label now, and nobody has said that they want to lose that.
+        library.label_link(a, b, "next").expect("label");
+        assert_eq!(library.step_tiles(a, Undo).expect("nothing"), None);
+        assert!(is_linked(&library));
+        // One that was made somewhere else is no step.
+        library.link_notes(a, c).expect("link");
+        assert_eq!(library.step_tiles(a, Undo).expect("nothing"), None);
+        assert!(library.note(a).expect("the note").is_linked_to(c));
+    }
+
+    #[test]
+    fn a_link_that_goes_with_a_step_of_a_tile_comes_back_on_the_board() {
+        let (_dir, mut library, [a, b, _]) = library_with_a_group();
+        library.open_board(None, "Board").expect("open");
+        let cards = |board: &mut Board| board.add_cards([card(a, 0.), card(b, 300.)]);
+        library.change_board(cards).expect("change");
+        let before = library.stored_links([a, b]).expect("the notes");
+        library.link_notes(a, b).expect("link");
+        library.remember_tile_links(before);
+        let is_linked = |library: &NoteLibrary| library.links_between(&[a, b]).len() == 1;
+
+        library.step_tiles(a, HistoryStep::Undo).expect("undo");
+        assert!(!is_linked(&library));
+        assert!(library.step_board(HistoryStep::Undo).expect("undo"));
+        assert!(is_linked(&library));
+    }
+
+    #[test]
+    fn only_tiles_that_are_still_there_go_back_to_where_they_were() {
+        let (_dir, mut library, [a, b, c]) = library_with_a_group();
+        library.detach_tile(b, None).expect("detach");
+        library.detach_tile(c, None).expect("detach");
+        let gathered = |note, from| GatheredTile {
+            note,
+            unit: TileUnit::Note(note),
+            from,
+            to: TileStand::At(Some((400., 0.))),
+        };
+        let before = TileStand::At(Some((0., 0.)));
+        let tiles = [gathered(b, before), gathered(c, before)];
+        let step = |library: &mut NoteLibrary, step: HistoryStep| match library
+            .step_tiles(a, step)
+            .expect("a step")
+        {
+            Some(TileStep::Gathering { tiles, .. }) => {
+                tiles.iter().map(|tile| (tile.note, tile.to)).collect()
+            }
+            _ => Vec::new(),
+        };
+        library.remember_gathering(a, tiles.to_vec());
+        assert_eq!(
+            step(&mut library, HistoryStep::Undo),
+            [(b, before), (c, before)]
+        );
+        // One of them is closed when the others go there again.
+        library.close_tiles(&[c]).expect("close");
+        assert_eq!(step(&mut library, HistoryStep::Redo), [(b, tiles[0].to)]);
+
+        // One that is closed before is not closed again, nor is one opened that is open.
+        let shut = TileStand::Closed { x: 5., y: 6. };
+        library.remember_gathering(a, vec![gathered(b, shut), gathered(c, shut)]);
+        assert_eq!(step(&mut library, HistoryStep::Undo), [(b, shut)]);
+        assert_eq!(step(&mut library, HistoryStep::Redo), []);
+
+        // Into the window that it was put next to.
+        library.remember_gathering(a, tiles.to_vec());
+        library
+            .join_tiles(a, &[b], None, Side::After)
+            .expect("join");
+        let taken = library.step_tiles(c, HistoryStep::Undo).expect("undo");
+        assert_eq!(taken, None, "closed, and the other one is in the window");
     }
 
     #[test]
@@ -1593,6 +2181,40 @@ mod tests {
         assert!(library.save_pending());
         assert_eq!(reloaded(&library).tile_members(a), [a, c]);
         assert_eq!(library.tile_members(a), [a, c]);
+    }
+
+    #[test]
+    fn a_window_that_was_closed_comes_back_as_it_was() {
+        for is_busy in [false, true] {
+            let (_dir, mut library, ids @ [a, b, _]) = library_with_a_group();
+            library.set_layer(a, NoteKind::Tile, false).expect("layer");
+            let mut window = library.tile_group(a).expect("the window").clone();
+            window.active_member = Some(b);
+
+            library.set_read_only(is_busy);
+            assert_eq!(library.close_tiles(&ids).is_err(), is_busy);
+            assert_eq!(library.tile_members(a), [a]);
+            library.set_read_only(false);
+            assert_eq!(library.save_pending(), is_busy);
+            assert!(reloaded(&library).tile_group(a).is_none());
+
+            assert!(library.open_tile(b).expect("open"));
+            assert_eq!(library.tile_group(a), Some(&window));
+            assert_eq!(library.groups, reloaded(&library).groups);
+            assert_eq!(library.notes(), reloaded(&library).notes());
+        }
+    }
+
+    #[test]
+    fn a_window_can_open_again_before_that_it_closed_is_stored() {
+        let (_dir, mut library, ids @ [a, b, _]) = library_with_a_group();
+        library.set_read_only(true);
+        assert_matches!(library.close_tiles(&ids), Err(CoreError::DataDirBusy));
+        library.set_read_only(false);
+        library.open_tile(b).expect("open");
+        assert_eq!(library.tile_members(a), ids);
+        assert!(!library.has_pending());
+        assert_eq!(reloaded(&library).tile_members(a), ids);
     }
 
     #[test]
@@ -1664,7 +2286,7 @@ mod tests {
             .create_note("x", "", NoteColor::Yellow)
             .expect("create");
         assert_matches!(
-            library.set_category(note.id, "a/b"),
+            library.file_notes(&[note.id], "a/b"),
             Err(CoreError::InvalidCategory(_))
         );
         assert!(library.note(note.id).expect("note").is_uncategorized());
@@ -1681,7 +2303,6 @@ mod tests {
         let note = library
             .create_note("x", "Ideas", NoteColor::Yellow)
             .expect("create");
-        assert_eq!(library.count(&CategoryFilter::Named("Ideas".into())), 1);
 
         assert_eq!(
             library.rename_category("Ideas", "Plans").expect("rename"),
@@ -1713,23 +2334,23 @@ mod tests {
             .create_note("quarterly taxes", "", NoteColor::Yellow)
             .expect("create");
 
+        let in_work = CategoryFilter::Named("Work".into());
+        let search = |query: &str, filter| library.search(query, filter).ids;
         assert_eq!(
-            library.search_ids("quarterly", &CategoryFilter::All),
-            vec![home.id, work.id]
+            search("quarterly", &CategoryFilter::All),
+            [home.id, work.id]
         );
-        assert_eq!(
-            library.search_ids("", &CategoryFilter::Uncategorized),
-            vec![home.id]
-        );
-        assert_eq!(
-            library.search_ids("REPORT", &CategoryFilter::Named("Work".into())),
-            vec![work.id]
-        );
-        assert_eq!(
-            CategoryFilter::Named("Work".into()).category_for_new_note(),
-            "Work"
-        );
+        assert_eq!(search("", &CategoryFilter::Uncategorized), [home.id]);
+        assert_eq!(search("REPORT", &in_work), [work.id]);
+        assert_eq!(in_work.category_for_new_note(), "Work");
         assert_eq!(CategoryFilter::Uncategorized.category_for_new_note(), "");
+
+        // Elsewhere there are as many as the same search would find there.
+        let found = library.search("report", &CategoryFilter::Uncategorized);
+        assert!(found.ids.is_empty());
+        assert_eq!(found.count_in(&CategoryFilter::All), 1);
+        assert_eq!(found.count_in(&in_work), 1);
+        assert_eq!(found.count_in(&CategoryFilter::Uncategorized), 0);
     }
 
     #[test]
@@ -1749,45 +2370,30 @@ mod tests {
                 NoteColor::Gray,
             )
             .expect("create");
-        library.set_pinned(rust_open.id, true).expect("pin");
+        library.pin_notes(&[rust_open.id], true).expect("pin");
 
-        assert_eq!(
-            library.tags(),
-            vec![
-                ("rust".to_owned(), 2),
-                ("alpha".to_owned(), 1),
-                ("work".to_owned(), 1),
-            ]
-        );
-        assert_eq!(
-            library.search_ids("#rust -color:gray", &CategoryFilter::All),
-            vec![rust_open.id]
-        );
-        assert_eq!(
-            library.search_ids("is:pinned has:open", &CategoryFilter::All),
-            vec![rust_open.id]
-        );
-        assert_eq!(
-            library.search_ids("has:done -#work", &CategoryFilter::All),
-            vec![rust_done.id]
-        );
+        assert_eq!(library.tags(), ["rust", "alpha", "work"]);
+        let search = |query: &str| library.search(query, &CategoryFilter::All);
+        assert_eq!(search("#rust -color:gray").ids, [rust_open.id]);
+        assert_eq!(search("is:pinned has:open").ids, [rust_open.id]);
+        assert_eq!(search("has:done -#work").ids, [rust_done.id]);
+
+        let with_tags = |query: &str| {
+            let found = search(query);
+            ["Rust", "alpha", "work"].map(|tag| found.count_with_tag(tag))
+        };
+        assert_eq!(with_tags(""), [2, 1, 1]);
+        assert_eq!(with_tags("#work"), [1, 0, 1]);
 
         library
             .update_body(rust_done.id, "updated #beta")
             .expect("update");
-        assert_eq!(
-            library.tags(),
-            vec![
-                ("beta".to_owned(), 1),
-                ("rust".to_owned(), 1),
-                ("work".to_owned(), 1),
-            ]
-        );
+        assert_eq!(library.tags(), ["beta", "rust", "work"]);
 
         library
-            .delete_note(rust_open.id, DeleteMode::Permanent)
+            .delete_notes(&[rust_open.id], DeleteMode::Permanent)
             .expect("delete");
-        assert_eq!(library.tags(), vec![("beta".to_owned(), 1)]);
+        assert_eq!(library.tags(), ["beta"]);
     }
 
     #[test]
@@ -1796,7 +2402,7 @@ mod tests {
         let source = dir.path().join("Groceries.md");
         std::fs::write(&source, "- milk\n").expect("write");
 
-        let note = library.import_markdown_file(&source, "").expect("import");
+        let note = library.import_file(&source, "").expect("import");
         assert_eq!(library.notes()[0].id, note.id);
 
         let dest = dir.path().join("out").join("export.md");
@@ -1805,13 +2411,20 @@ mod tests {
             .expect("export");
         assert_eq!(std::fs::read_to_string(&dest).expect("read"), "- milk\n");
 
-        library
-            .delete_note(note.id, DeleteMode::Permanent)
+        let deleted = library
+            .delete_notes(&[note.id], DeleteMode::Permanent)
             .expect("delete");
         assert!(library.note(note.id).is_none());
         assert_matches!(
             library.update_body(note.id, "x"),
             Err(CoreError::NoteNotFound(_))
+        );
+
+        library.undelete_notes(&deleted).expect("undelete");
+        assert_eq!(library.note(note.id), Some(&note));
+        assert_eq!(
+            library.digest(note.id).map(|digest| &*digest.tags),
+            Some(&[][..])
         );
     }
 

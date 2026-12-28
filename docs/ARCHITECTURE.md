@@ -7,7 +7,7 @@ contributors. For using Floret, see the [README](../README.md).
 
 ## Goals that shape the design
 
-1. **Native, no WebView.** All UI is GPUI through `gpui-kit` 1.0.0. Markdown
+1. **Native, no WebView.** All UI is GPUI through `gpui-kit`. Markdown
    is parsed by markdown-rs and rendered by `gpui-component`'s `TextView`,
    not by an HTML engine.
 2. **Local-first, plain files.** The note library is a folder of Markdown
@@ -111,13 +111,14 @@ compiled only once.
 | `model` | `NoteId` (UUIDv7, so ids sort by creation time), `Note`, `NoteColor` (one of twelve ready-made paper colors, stored by name, or any other, stored as `#rrggbb`), `NoteKind` (`Sticky` / `Tile`), `ViewMode` (`Edit` / `Split` / `Preview`), `NoteGeometry` (sanitized so NaN or negative sizes never reach disk), `CategoryName`, `search_notes` and `display_order`. |
 | `storage` | `AppDirs` ([where a copy keeps its data](#where-a-copy-keeps-its-data)), the `NoteStore` trait, `InMemoryNoteStore` for tests, `FsNoteStore` (production), `write_atomic`, `remove_file` with `DeleteMode::{Trash, Permanent}`, `migrate_data_dir` for the notes alone, and `relocate`, which moves or deletes settings and notes together. |
 | `config` | `AppConfig` persisted as JSON. Every field is `#[serde(default)]`, so older files keep loading. `schema_version` tracks the format. Values are clamped (`sanitized`) on load, and fields are read one by one, so an invalid value resets only itself (the GUI backs the file up first). A file that is not a JSON object, or a non-string `data_dir_override`, is an error, never a silent reset. |
-| `search` | `SearchQuery` (the search syntax shared by the sidebar, the CLI and the MCP server), `extract_tags` and `collect_tags` for inline `#tag` and front matter `tags:`, and `toggle_tag_in_query`. |
+| `search` | `SearchQuery` (the search syntax shared by the sidebar, the CLI and the MCP server), `extract_tags` and `collect_tags` for inline `#tag` and front matter `tags:`, and `toggle_tag_in_query`. A `NoteDigest` has what has to be read out of a note before it can be searched, so that a search parses no Markdown. |
+| `session` | `Session`: what the app remembers of the last time, in `session.json` next to the settings. Nobody chooses any of it, and a file that makes no sense is as good as none. |
 | `fuzzy` | `fuzzy_score`, the dependency-free subsequence matcher behind the command palette. |
 | `links` | Links between notes, of which there are two kinds. `NoteLink` is metadata, stored with the note it starts at: no `updated_at`, no history. The others are in the text (`links::text`): `[[Title]]`, `[[Title\|words]]` and Markdown links to `floret://note/<id>`, read from the syntax tree so that code is left alone. `LinkGraph` has both kinds for all notes, in both directions and without the notes that are gone. It reads only texts that have changed, and says what a title means: a note with the same category wins if several have it, and otherwise the link leads nowhere. |
-| `groups` | `TileGroups`: which notes share the window of their tiles, in which order and layout (`Stack` or `Tabs`), and what that window is like (place, layer, rolled up). A group has 2 to 16 notes, and a note is in one group at most. The last note of a group that dissolves takes over its window. |
+| `groups` | `TileGroups`: which notes share the window of their tiles, in which order and layout (`Stack` or `Tabs`), and what that window is like (place, layer, rolled up). A group has 2 to 16 notes, and a note is in one group at most. The last note of a group that dissolves takes over its window. A window that is closed as a whole is remembered, up to ten of them, and opening one of its notes brings all of it back. `TileWindows` says which windows some notes had at one time; `FsNoteStore::restore_tile_windows` puts them back there, unless one of them has left its company since then. |
 | `boards` | `Board`: where notes have a `Card` on a plane, the `Frame`s around them, and what was in sight last. Also where to put things: `arranged` lays cards out by their links, from left to right, and `free_place` finds room. `boards::json_canvas` is the file format of [JSON Canvas](https://jsoncanvas.org) and what it has in common with a board. |
 | `url` | Percent-encoding and decoding, for links to notes and for the paths of images. |
-| `markdown` | `parse_options()` (GFM plus front matter), `derive_title`, `excerpt`, `word_count` (CJK-aware), `list_tasks`, `task_progress`, `toggle_task_checkbox` (a byte-exact edit), `extract_local_images`, and the `format` submodule behind the editor toolbar (`apply_format`, `FormatAction`). |
+| `markdown` | `parse_options()` (GFM plus front matter), `derive_title`, `excerpt`, `word_count` (CJK-aware), `list_tasks`, `task_progress`, `toggle_task_checkbox` (a byte-exact edit), `extract_local_images`, the `format` submodule behind the editor toolbar (`apply_format`, `FormatAction`), `typing` for what `Enter` and `Tab` do in lists, quotes and tables, `tasks` for adding one and clearing those that are done, `callouts` for the first line of a callout, and `line_breaks`, which says where the text has to break for its lines to stay lines. |
 | `i18n` | `Locale` (`en`, `zh-TW`, `zh-CN`) and `TextKey`, a compile-time translation table in which every key must name all three translations or the crate does not build. Tags match `gpui-component`'s own locale keys. |
 | `error` | `CoreError`, which carries the offending path for every I/O and JSON failure. |
 
@@ -168,6 +169,7 @@ delete that one; a test in `xtask` looks after it. Newer versions of the updater
 │                         created_at, updated_at, body_hash, schema_version
 ├── images/<uuid>.<ext>   pasted or imported images (png, jpg, jpeg, webp, gif, svg)
 ├── history/<uuid>.jsonl  earlier texts of a note, one JSON object per line
+├── deleted/<title>/      all files of a note on its way to the trash, or back from there
 ├── boards/<uuid>.json    a board: its name, the places of its cards and frames, what was in
 │                         sight last, and when it was shown
 ├── categories.json       category names, so empty categories persist
@@ -214,6 +216,15 @@ Around that primitive, `FsNoteStore` adds:
   program wrote it, and the note loads with a later `updated_at` (the file's
   modification time, but always past the stored one). Sidecars written before
   `body_hash` existed gain this with their next save.
+- **Only what has changed is read again.** The GUI lists all notes after every
+  change in the folder, its own saves included. The store remembers the notes it
+  has read, with the time and the size of their files, and opens only those that
+  differ (`storage::seen`). It does not rely on a file that was written less than
+  two seconds before, because file systems round their times. Whoever watches the
+  folder passes on which files have changed (`FsNoteStore::reread`), and those are
+  read whatever they look like. Everything about a single note, above all what
+  changes it, always reads its files. Many notes are read by several threads,
+  since a virus scanner may want to see each file first.
 - **Unreadable is not deleted.** `list_all` reports notes that exist but cannot
   be read (another encoding, a file lock) apart from the readable ones. The GUI
   keeps showing them as last seen, and the CLI and MCP server fail with the
@@ -248,9 +259,15 @@ Around that primitive, `FsNoteStore` adds:
     text a restore replaces.
   - Keeping a version is best effort: a history that cannot be written is
     logged and never blocks an edit. A damaged line costs one version.
-  - Deleting a note deletes its history at once, also when the note goes to the
-    trash. Text removed for good must not live on in a hidden file.
+  - The history of a note goes where the note goes: to the trash with it, or away for
+    good. Deleted text must not live on in a hidden file.
   Edits by other programs bypass the store, so the text *they* replace is lost.
+- **Whole notes in the trash.** A note that is deleted is first moved, with its sidecar
+  and its history, to a folder `deleted/<title>`, and that goes to the trash. So its title
+  can be read there, and what the system puts back is complete. The watcher sees the
+  folder, and `take_back_deleted` files its content where it was. The app keeps the
+  content of what it has deleted last in memory as well, for the button in the message
+  (`delete_reversibly`, `undelete`).
 - **Safe migration.** `migrate_data_dir` copies `notes/`, `meta/`, `images/`,
   `history/`, `boards/`, `categories.json`, `tile_groups.json` and `.seeded`, flushes every file to disk (the source is
   marked as moved right afterwards) and verifies it byte for byte. It
@@ -345,7 +362,8 @@ one data folder at the same time. There is no server: each process opens its own
   external editors, Git, Syncthing, or `floret-cli --no-notify` appear
   automatically without disrupting dirty editors (`NoteLibrary::reload` skips
   UI notifications when the disk state matches the cache, suppressing churn
-  from Floret's own writes). On filesystems or environments where OS file
+  from Floret's own writes). Its `Changes` name the files, or say that there may
+  be more of them than the system has told. On filesystems or environments where OS file
   watching is unavailable (such as some network mounts), IPC notifications and
   restarts still serve as fallback.
 - **Advisory locking only.** Other tools ignore `.floret.lock`. Where it
@@ -371,13 +389,13 @@ implementation.
 | `environment` | `PATH` of the process, for the app also with what the registry has added since; finds and runs programs without a window | `PATH` of the login shell; finds and runs programs without a terminal | Same as macOS |
 | `hotkey` | `global-hotkey` (`RegisterHotKey`) | `global-hotkey` (Carbon hotkeys) | `global-hotkey` with X11 key grabs. Under Wayland it works only for XWayland-focused windows. |
 | `locale` | `GetUserPreferredUILanguages`, then `GetUserDefaultLocaleName`, then POSIX variables | POSIX variables if a terminal set them, else `NSLocale.preferredLanguages` | The `LANGUAGE` list, then the first set of `LC_ALL`, `LC_MESSAGES` and `LANG`; nothing if that one is `C`, `POSIX` or unset |
-| `placement` | Where windows are (`DWMWA_EXTENDED_FRAME_BOUNDS`, without the invisible borders; physical pixels) and moving them (`SetWindowPos`), which GPUI does not do. The geometry itself is in pure functions: `beside` for gathering, `snapped` for lining up. Also which of our windows the one that is dragged hides at the pointer: the next one in the z-order that can be seen there | `NSWindow.frame` and `setFrameTopLeftPoint`, turned around to count from the top; points. `windowNumberAtPoint:belowWindowWithWindowNumber:` for the window behind another one | Unsupported: Wayland tells no program where its windows are |
+| `placement` | Where windows are (`DWMWA_EXTENDED_FRAME_BOUNDS`, without the invisible borders; physical pixels) and moving them (`SetWindowPos`), which GPUI does not do. The geometry itself is in pure functions: `beside` for gathering, `snapped` for lining up. Also which of our windows the one that is dragged hides at the pointer: the next one in the z-order that can be seen there; and whether a place is on a screen (`MonitorFromRect`) | `NSWindow.frame` and `setFrameTopLeftPoint`, turned around to count from the top; points. `windowNumberAtPoint:belowWindowWithWindowNumber:` for the window behind another one | Unsupported: Wayland tells no program where its windows are |
 | `registry` | The few registry calls behind `autostart` and `command_line`; private to the crate | Not compiled | Not compiled |
 | `reopen` | No-op: a second start goes through `single_instance` | Makes GPUI's `on_reopen` (Dock icon clicked, app opened again from Finder) also fire while a tile is visible, by wrapping `applicationShouldHandleReopen:hasVisibleWindows:` of its app delegate | No-op, as on Windows |
 | `single_instance` | Session-local named mutex (`Local\<key>`) elects the primary; messages travel over a named pipe whose name carries the session id | `flock` on `<dir>/<key>.lock` elects the primary; messages travel over a Unix socket `<dir>/<key>.sock` | Same as macOS, with `<dir>` = `$XDG_RUNTIME_DIR` or the temp dir |
 | `tray` | Notification-area icon | Menu-bar status item | StatusNotifierItem over D-Bus through tray-icon's `ksni` backend (pure Rust, no GTK main loop needed); `zbus` asks whether a host shows it |
 | `watcher` | `notify` (`ReadDirectoryChangesW`), 250 ms debounce over `notes/*.md`, `meta/*.json`, `boards/*.json`, `categories.json` and `tile_groups.json` | `notify` (`macos_fsevent` via pure-Rust `objc2`), same filter & debounce | `notify` (`inotify`, `EventKindMask::CORE`), same filter & debounce |
-| `window_ext` | `SetWindowPos` with `HWND_TOPMOST` / `HWND_NOTOPMOST` / `HWND_BOTTOM`, `WS_EX_TOOLWINDOW` to skip the taskbar, `WS_EX_TRANSPARENT \| WS_EX_LAYERED` for click-through | Window level (normal, floating, or just above Finder's desktop icons so tiles stay clickable), `ignoresMouseEvents`, and collection behavior (desktop tiles join all Spaces and stay put in Mission Control) | Only the default hints are accepted. Every other hint returns `PlatformError::Unsupported`. |
+| `window_ext` | `SetWindowPos` with `HWND_TOPMOST` / `HWND_NOTOPMOST` / `HWND_BOTTOM`, `WS_EX_TOOLWINDOW` to skip the taskbar, `WS_EX_TRANSPARENT \| WS_EX_LAYERED` for click-through. `measure_frame` corrects the frame that GPUI 0.3 reckons with after a change of the scale | Window level (normal, floating, or just above Finder's desktop icons so tiles stay clickable), `ignoresMouseEvents`, and collection behavior (desktop tiles join all Spaces and stay put in Mission Control) | Only the default hints are accepted. Every other hint returns `PlatformError::Unsupported`. |
 
 Notes on the less obvious parts:
 
@@ -589,15 +607,16 @@ matrix.
 | --- | --- |
 | `main` | Parse the CLI → elect the single instance (a secondary forwards its intent and exits) → start GPUI → `start()` wires everything in dependency order. |
 | `cli` | Argument parsing that finishes before any GUI exists: `[FILE]`, `--hidden`, `--home`, `--quit`, `-h`/`--help`, `-V`/`--version`, `--`, and `--after-update`, which is not in the help because only an update passes it. |
-| `state` | `AppState` (an `Entity`: dirs, config, locale, library, selection, view mode, search, category filter and `WindowRegistry`), the `FloretAppGlobal` global that holds it, `AppEvent`, `WindowSlot` and `TileLayer`. |
+| `state` | `AppState` (an `Entity`: dirs, config, locale, library, selection, view mode, search, category filter and `WindowRegistry`), the `FloretAppGlobal` global that holds it, `AppEvent`, `WindowSlot` and `TileLayer`. Its submodules: `deleting` (notes that go, and come back), `several` (what is done with many notes at once), `tasks` (what is done with the tasks of a note without its editor), `folding` (which sections are open, until Floret quits), `session` (what is remembered of the last time) and `toasts` (messages, and what their button does). |
 | `library` | `NoteLibrary`, a write-through cache over `FsNoteStore`: disk first, then cache, so the UI never shows a state that failed to persist. It is GPUI-free and unit-tested. |
-| `open_board` | `OpenBoard`: the board that is shown, with the steps for undo and redo. Only the layout goes back; a change by another program ends the steps. |
+| `open_board` | `OpenBoard`: the board that is shown, with the steps for undo and redo. The layout goes back, and the links between two notes on the board, but no text; a change by another program ends the steps. |
+| `tile_history` | `TileHistory`: what the user has done to tiles, for undo and redo. Their windows were moved, resized or rolled up, notes came into one or left it, links were made or taken back, or linked tiles were gathered. Every window has a way of its own, which goes along with its notes; what was done to several can be taken back from each of them. It ends when Floret quits. |
 | `pending` | `PendingChanges`: texts and tile states the store could not take (a folder being moved, a held lock, a full disk) and whose window is gone. `AppState` retries them every 5 seconds and before quitting; an editor that opens such a note gets its text back. |
 | `commands` | Global action fallbacks, routing of `AppEvent::RequestOpen*` to window openers, the window lifecycle (close to tray or quit) and dispatch of OS events. |
 | `platform_runtime` | Owns the `TrayHandle`, `HotkeyRegistry`, instance receiver and the macOS open-URLs receiver as a GPUI global. A main-thread loop drains the OS channels every 50 ms and hands each `PlatformEvent` to `commands`; about once a second it also follows the OS appearance, so icons and the "System" theme update with no window open. It also owns the `DataDirWatcher` that triggers a reload after external edits, and keeps autostart in sync. |
 | `updates` | `Updates`: how far an update is (`UpdateStatus`), and the steps the user can take. Asks for a new version 30 seconds after the start and then every 24 hours, unless `check_for_updates` is off or the copy is `NotPackaged`. An hourly tick decides whether that is due, because timers stand still while a computer sleeps; it is also what tries again after a failure. |
 | `integrations` | `Integrations`: how the command line and each AI tool are set up, looked at whenever the settings page is shown and changed from there. |
-| `markdown_plugins` | `floret_markdown_extensions` (front matter, optional raw HTML and a GitHub Alerts `block_surface` for each of the five kinds), `PreparedMarkdown` (maps preview checkbox clicks back to task indices), and the local image resolver. |
+| `markdown_plugins` | `floret_markdown_extensions` (front matter, optional raw HTML, the boxes of callouts and the headings of sections), `Folded` and `PreparedMarkdown` (what `TextView` gets to read in place of the note, see [below](#markdown-rendering-pipeline)), and the local image resolver. |
 | `actions` | GPUI actions and `SHORTCUTS`, the table of commands that a key can run in Floret's windows, with their default keys. Keys use the `secondary-` modifier (⌘ on macOS, Ctrl elsewhere) and are scoped by key context: `FloretMain`, `FloretTile` (plus `FloretTileView` while not editing inline), `FloretBoard`, `FloretQuickNote`, `FloretEditor`, or none for app-wide commands. `Scope::overlaps` says in which of them a key can only do one thing, and tests hold the defaults to that on Windows, macOS and Linux. |
 | `keymap` | The keys in use: the defaults, and what the user chose instead (`AppConfig::shortcuts`, which has only the differences, by the name of the command). `apply` works both into one GPUI keymap, above the keys of `gpui-component`, whenever the settings change. A default key gives way to a choice, and comes back by itself when that is gone. Tooltips, the command palette, the macOS menu and the settings read the keys from here, never from the table. |
 | `keycaps` | Pure, per-OS display of keystrokes: `⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere, used by tooltips (`Bold (Ctrl+B)`) and key caps. |
@@ -614,30 +633,40 @@ matrix.
 
 | View | File | Slot | Notes |
 | --- | --- | --- | --- |
-| `MainWindow` | `views/main_window.rs` | `Main` | Sidebar (search, categories, tag filter, pinned-first list with task progress), editor and preview workspace, status bar with word count and save state. Hosts the command palette (`views/command_palette.rs`) as an overlay. |
-| `NoteList` | `views/main_window/note_list.rs` | — | The list in the sidebar. The window is drawn anew with every key that is typed, so only the rows in sight are built, however many notes there are. |
+| `MainWindow` | `views/main_window.rs` | `Main` | Editor and preview, and the parts around them, each in a module below `views/main_window/`: `title_bar`, `sidebar` (search, categories, tags), `note_header` with the `title`, and `status_bar`. `layout` is where the window is and how its parts share the room, `split` scrolls the editor and the preview together. Hosts the command palette as an overlay. |
+| `NoteList` | `views/main_window/note_list.rs` | — | The list in the sidebar, and in `selection.rs` which rows are selected for what is done with several notes. The window is drawn anew with every key that is typed, so only the rows in sight are built, however many notes there are. |
 | `BoardPane` | `views/main_window/board_pane.rs` | — | The board in place of the editor and the preview, and the note that is edited next to it. In a narrow window, only one of the two is there. |
 | `BoardView` | `views/board.rs`, `views/board/` | — | Cards, frames and lines; see [Boards](#boards). |
-| `NoteEditorPane` | `views/editor.rs` | — | Shared by the main window, tiles and quick notes: debounced auto-save, image paste and, in the main window, the formatting toolbar. |
-| `MarkdownPreviewPane` | `views/preview.rs` | — | Renders whatever source its host pushes, so Split mode updates while you type. |
+| `NoteEditorPane` | `views/editor.rs` | — | Shared by the main window, tiles and quick notes: debounced auto-save, images (`images`), help while typing (`typing`), the marks of a search (`marks`) and, in the main window, the formatting `toolbar`. Every note has an editor of its own, and those shown last are `kept`, with their cursor and their steps for undo. |
+| `MarkdownPreviewPane` | `views/preview.rs` | — | Renders whatever source its host pushes, so Split mode updates while you type. A long text is read in the background when the typing pauses. `preview/find.rs` finds something in it. |
 | `TileView` | `views/tile.rs` | `Tile(NoteId)` | Desktop tile: color, layer toggles, opacity, task progress badge, roll-up to the header bar, inline editing on double-click, and geometry saved shortly after each move or resize. Titles and categories are changed in the main window. The slot has the first note of the window; `WindowRegistry::tile_windows` knows the window of every note. |
-| — | `views/tile/group.rs` | — | A window with several tiles: tabs or cards, the menu of a tile, and what turns to another one. `AppState::arrange_windows` decides which window goes on when tiles join or leave (`WindowPlan`, a pure function). |
+| — | `views/tile/header.rs`, `views/tile/menu.rs` | — | The header of a tile, in which the title gets its room first, and the menu with everything that can be done with a tile, also for the buttons that do not fit. |
+| — | `views/tile/group.rs` | — | A window with several tiles: tabs or cards, and what turns to another one. `AppState::arrange_windows` decides which window goes on when tiles join or leave (`WindowPlan`, a pure function). |
 | `dock_after_drag` | `views/tile/docking.rs` | — | While a tile is dragged, looks every 30 ms which one is behind it at the pointer. That window makes an `Offer`, shows it, and takes the tile if it is let go. All windows share one `TileDocking`. |
 | — | `views/tile/tab_drag.rs` | — | Dragging a tab or the header of a card: to another place, out of the window, or to a window that offers to take it. |
-| `NoteText` | `views/note_text.rs` | — | The rendered text of one note, wherever it is shown. It is parsed again only if the text, the data folder or what its links mean has changed. |
+| — | `views/tile/history.rs` | — | Undo and redo for a tile. The system only tells that the window is somewhere else now, so a step goes from one place where it has come to rest (600 ms, and nobody holds it) to the next one. What Floret does by itself is no step. |
+| `gather_linked_tiles` | `views/tile/gathering.rs` | — | Puts the tiles of linked notes side by side, next to the one that has the links, and takes that back. Those that are closed open for it, so it waits until their windows are there. |
+| `NoteText` | `views/note_text.rs` | — | The rendered text of one note, wherever it is shown. It is parsed again only if the text, the data folder, what its links mean or which sections are open has changed. |
+| `TaskAdder` | `views/task_adder.rs` | — | The plus below a list of tasks in the preview and on tiles, and the line to write in. It lies on top of the text, and asks `TextView` where the list ends once that has been drawn. |
 | `go_to_note`, `linked_rows`, `toggle_link` | `views/note_links.rs` | — | What links do in every window: a click stays in the kind of window that the link is in, with Ctrl/⌘ it goes to the other one. |
-| `PaletteOverlay` | `views/command_palette.rs` | — | The command palette, or with `PaletteContent::LinksOf` the list of notes to link to, over the main window or a tile. |
+| `PaletteOverlay` | `views/command_palette.rs` | — | The command palette, or with `PaletteContent::LinksOf` the list of notes to link to, over the main window or a tile. `commands` is what it offers to do, and `matching` finds and ranks what is typed. |
 | `LinkStrip` | `views/tile_links.rs` | — | The strip at the bottom of a tile with the link handle and a chip for each linked note, the badge of a rolled-up tile, and the frames that linked tiles get. What tiles have to know about each other for that is in one shared `TileLinks`. While the handle is dragged, `window_ext::window_at` tells which tile the pointer is on. |
-| `open_tile_beside`, `gather_linked_tiles`, `snap_after_drag` | `views/tile_placement.rs` | — | Where tiles stand: opens one next to the tile that has a link to it, puts those of linked notes side by side, and lines one up when the user lets go of it. |
+| `open_tile_beside`, `snap_after_drag`, `bring_to` | `views/tile_placement.rs` | — | Where tiles stand: finds a free place for a new one, opens one next to the tile that has a link to it, lines one up when the user lets go of it, and brings one back to where it was. |
+| — | `views/window_place.rs` | — | Where windows open: where they were, as long as that is on a display, and never right on top of another one of their kind. GPUI takes the frame that a new window would have on the primary display, so one on a display with another scale is a few pixels off; `insist_on_place` corrects that. |
 | `QuickNoteView` | `views/notepad.rs` | `QuickNote` (several allowed) | Capture window with the note's color and category in its header. It drops its note on close if nothing was written. |
 | `color_orb` | `views/color_orb.rs` | — | The one-dot color picker in the headers of tiles and quick notes. Its palette opens on hover, on a click or from the keyboard. It never covers the dot, and the buttons beside it only if clicked open in a rolled-up tile that is too narrow for the palette to fit over the title. |
 | `Swatches`, `ColorTarget` | `views/color_palette.rs` | — | The dots of a palette (ready-made colors, the user's own, and a + for another one), wherever there is one, and what a palette colors: a note, or the notes to come. |
 | `ColorEditor` | `views/color_editor.rs` | `ColorEditor` | A small window beside the one it was opened from, with sliders for a color of the user's own. The note takes the color whenever a slider is let go; *Cancel* undoes that, and closing the window keeps the color in `AppConfig::own_colors`. |
-| `SettingsView` | `views/settings.rs` | `Settings` | Pages: General, Appearance, Editor, Desktop Tiles, Shortcuts, Integrations, Storage. |
+| `SettingsView` | `views/settings.rs` | `Settings` | Pages: General, Appearance, Editor, Desktop Tiles, Shortcuts, Integrations, Storage. `SettingsPage::reset` knows the settings on each, and a test makes sure that none is missing. |
 | `updates_group`, `status_bar_hint` | `views/updates.rs` | — | The group *Updates* of the General page, where everything about updates is done, and the hint in the main window's status bar that leads there. |
 | `integrations_page` | `views/integrations.rs` | — | The settings page Integrations: the command line, one row per AI tool, and the configuration to copy for others. |
-| `HistoryView` | `views/history.rs` | — | Dialog of the main window: the earlier versions of one note, read in the background, with a rendered preview and a restore button. |
+| `HistoryView` | `views/history.rs` | — | Dialog of the main window: the earlier versions of one note, read in the background, with a restore button. A version is compared with the note as it is now (`history/changes.rs`), or shown as a preview. |
 | `AboutView` | `views/about.rs` | `About` | Version, license, source link and the Floral Notepaper credit. |
+
+What several of these views have in common is in `views/widgets.rs`, `views/question.rs`
+(yes or no), `views/text_prompt.rs` (a line of text, such as a name), `views/row_text.rs`
+(what a row says about a note), `views/dragged_notes.rs`, and `views/roving.rs` for groups
+of controls that are one stop for `Tab`.
 
 `WindowRegistry` reserves a slot (`begin_open`) before asking GPUI for a
 window, because GPUI opens windows asynchronously. It fills the slot
@@ -657,11 +686,30 @@ not like a tree of widgets:
   cards from the front to the back, the lines, and the frames. A line is found in two
   steps, its bounds and then its distance. Going through 2,000 lines takes about a
   millisecond even in a debug build, so there is no spatial index.
+- **A click also counts in the text of a card** (`spots.rs`). `PreparedMarkdown::spot_at`
+  says whether a box, a link or the heading of a section is there. Pressing the button
+  and moving on still drags the card.
 - **What is drawn hears nothing** (`picture.rs`, `cards.rs`), and what is out of sight is
   not drawn. A card is the `NoteText` of its note, with the rem scaled by the zoom
-  (`Scaled`), so all of a tile's Markdown looks the same on it. With little zoom, where
-  nobody can read that, a card shows its title only. The zoom goes in steps of 2 %,
+  (`Scaled`), so all of a tile's Markdown looks the same on it. `TextView` has a few
+  lengths in pixels, which `markdown_plugins::zoomed` replaces. Below half of the natural
+  size, the title is larger than on a tile, so that one finds a card by it. The text stays
+  below it until its letters are nothing but dots. On a board with more than 100 cards it
+  is left out sooner, as all of them may be in sight then. The zoom goes in steps of 2 %,
   because GPUI keeps the glyphs of every size that was drawn.
+- **A card can get as large as its note** (`fitting.rs`). Only GPUI knows how much room a
+  text needs, and only while it draws, so the next frame lays out the whole note on the
+  side. It does so at the natural size and at half of it, because the lines around things
+  are a pixel thick at every zoom, and take up more of a small card. The board stores that
+  a card shows its whole note, with the size that it had before, and the height is worked
+  out anew when the text changes. That height is not a change to the board and cannot be
+  undone.
+- **Links are part of what can be undone**, though they are stored with the notes. A step
+  has the links between two notes as they were before and after, and is skipped if they
+  have become something else since.
+- **What is pasted or dropped becomes notes** (`pasting.rs`). `views/clipboard.rs` decides
+  what of the clipboard counts, for the board and for the editor. In tests it never looks
+  at the clipboard of the computer.
 - **One write per gesture.** Until the button is released, only `Moves` knows where a
   card is, and Escape drops that. What is in sight and what the arrow keys have moved
   is stored when they rest.
@@ -728,19 +776,29 @@ flowchart LR
 
 ### Markdown rendering pipeline
 
-1. The note source goes into `PreparedMarkdown::new`.
-2. `prepare_markdown_for_preview` rewrites `images/<file>` references
-   (Markdown images, reference definitions and HTML `<img src>`) to absolute
-   `file:` URLs under the data folder. Code spans and blocks are never
-   rewritten, and the stored note is never modified.
-3. Task item offsets are recorded, so a `TaskToggleEvent` from `TextView` maps
-   back to the index that `floret_core::markdown::toggle_task_checkbox`
-   expects. Front matter is replaced by as many line breaks as it has bytes:
-   it does not show, and every offset after it stays right.
-4. `TextView::markdown(...)` renders with `floret_markdown_extensions(raw_html)`
+1. `Folded::new` writes the note anew in which something can be folded, as `TextView` knows
+   nothing of that (`markdown_plugins::sections`). Each `<details>` and each callout with a
+   title or a sign gets a paragraph with a single link for a heading, which
+   `floret_markdown_extensions` draws, and what is in a closed one is left out. It remembers
+   which lines and tasks of the note are where. Which sections are open is in
+   `AppState::folds`, and only until Floret quits: the note says how it looks at first.
+2. The result goes into `PreparedMarkdown::new`, which parses it once and finds all
+   places where `TextView` has to read something else (`markdown_plugins::prepare`):
+   front matter is left out, links by title and `#tags` become ordinary links, line
+   breaks become hard ones unless the settings say otherwise, and `images/<file>`
+   references (Markdown images, reference definitions and HTML `<img src>`) become
+   absolute `file:` URLs under the data folder. Code is never rewritten, and the stored
+   note is never modified.
+3. It remembers where every task and every block is, before and after. So a
+   `TaskToggleEvent` from `TextView` maps back to the index that
+   `floret_core::markdown::toggle_task_checkbox` expects, and the editor and the preview
+   can scroll together.
+4. A click right beside a checkbox counts, too. `TextView` says which text is nearest,
+   and `with_room_for_tasks` whether that is a task and the click was next to its box.
+5. `TextView::markdown(...)` renders with `floret_markdown_extensions(raw_html)`
    and `.selectable(true)`, so text can be copied across blocks. Code blocks
    are highlighted by syntect (the `syntect` feature of `gpui-kit`).
-5. The image resolver is strictly sandboxed to the data folder's `images/`
+6. The image resolver is strictly sandboxed to the data folder's `images/`
    directory: it accepts only `file:` URLs under `images/` (or relative
    `images/<name>` references) whose filename passes safe-name and image
    extension validation, and checks `symlink_metadata` to confirm a regular

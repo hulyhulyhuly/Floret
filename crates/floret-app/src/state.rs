@@ -6,6 +6,13 @@
 //! one-off reactions such as toasts. Requests to open windows are events too,
 //! so views never depend on each other; [`crate::commands`] routes them.
 
+mod deleting;
+mod folding;
+mod session;
+mod several;
+mod tasks;
+mod toasts;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -14,24 +21,31 @@ use std::time::Duration;
 
 use floret_core::boards::{Board, BoardId, Camera};
 use floret_core::config::{AppConfig, ZoomStep, ui_scale_percent};
-use floret_core::groups::{GroupId, GroupLayout, Side, TileGroup};
+use floret_core::groups::{GroupLayout, Side, TileGroup};
 use floret_core::i18n::{Locale, TextKey};
 use floret_core::links::{FoundNote, LinkDirection, LinkTarget, LinkedNote, LinkedPair};
 use floret_core::model::{CategoryName, Note, NoteColor, NoteGeometry, NoteId, NoteKind, ViewMode};
+use floret_core::search::NoteDigest;
+use floret_core::session::Session;
 use floret_core::storage::{
-    AppDirs, CopiedAppDirs, DeleteMode, FsNoteStore, WriterHold, clear_left_app_dirs,
+    AppDirs, CopiedAppDirs, DeleteMode, DeletedNote, FsNoteStore, WriterHold, clear_left_app_dirs,
     delete_app_dirs, is_same_folder,
 };
 use floret_core::{CoreError, Result};
+use floret_platform::watcher::Changes;
 use floret_platform::window_ext::{WindowCapabilities, WindowLayer};
 use gpui_kit::{
     AnyWindowHandle, App, Context, Entity, EventEmitter, Global, SharedString, Task, WindowId,
 };
 use jiff::Timestamp;
 
-use crate::library::{CategoryFilter, NoteLibrary};
+use self::tasks::ChangedTasks;
+pub use self::toasts::{Toast, ToastAction, ToastKind};
+use crate::library::{CategoryFilter, Found, NoteLibrary};
+use crate::markdown_plugins::Folds;
 use crate::open_board::HistoryStep;
 use crate::text::{AppText, format_template};
+use crate::tile_history::{GatheredTile, TilePlace, TileStand, TileStep, TileUnit};
 
 /// While the user edits a note, how often its text is kept as a version.
 /// Frequent enough to get a thought back, rare enough that the versions reach
@@ -62,16 +76,15 @@ pub enum AppEvent {
     /// folder is copied). Subscribers run before work deferred after the
     /// request, so `cx.defer` after [`AppState::request_flush`] sees it done.
     FlushEditors,
-    /// A transient message for the user; the main window shows it.
-    Toast {
-        message: SharedString,
-        is_error: bool,
-    },
+    /// The main window shows it, and any other one while it is active.
+    Toast(Toast),
     /// The library now reads another data folder (it moved, or the setting
     /// changed). The old folder's tiles are closing; the new one's should
     /// open, which [`crate::commands`] does.
     LibraryReplaced,
     RequestOpenTile(NoteId),
+    /// The same, but the user goes on in the window that they are in.
+    RequestRestoreTile(NoteId),
     /// Let the user choose what to link this note to, in the main window.
     RequestLinkPicker(NoteId),
     RequestOpenQuickNote,
@@ -177,12 +190,20 @@ impl<H: RegisteredWindow> WindowRegistry<H> {
         }
     }
 
+    /// Whether the window for `slot` is neither open nor opening.
+    pub fn is_free(&self, slot: WindowSlot) -> bool {
+        self.get(slot).is_none() && !self.opening.contains(&slot)
+    }
+
     /// Reserves `slot`; `false` if that window is already open or opening.
     pub fn begin_open(&mut self, slot: WindowSlot) -> bool {
-        if self.get(slot).is_some() {
+        if !self.is_free(slot) {
             return false;
         }
-        slot == WindowSlot::QuickNote || self.opening.insert(slot)
+        if slot != WindowSlot::QuickNote {
+            self.opening.insert(slot);
+        }
+        true
     }
 
     /// Records the opened window (`None` if opening failed).
@@ -419,13 +440,6 @@ impl TileLayer {
     }
 }
 
-/// What the window of a tile shows: one note, or several that share it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TileUnit {
-    Note(NoteId),
-    Group(GroupId),
-}
-
 /// The window of a tile as it is stored, with the note or the group in it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TileFrame {
@@ -474,8 +488,8 @@ pub struct AppState {
     is_active_note_wanted: bool,
     search_query: String,
     category_filter: CategoryFilter,
-    /// Ids matching the search and category filter, in sidebar order.
-    visible_note_ids: Vec<NoteId>,
+    /// What the search and the category filter leave to be shown.
+    found: Found,
     /// Where the data folder is being copied in the background; the library
     /// is read-only meanwhile (see [`Self::start_data_dir_migration`]).
     migration: Option<PathBuf>,
@@ -489,6 +503,16 @@ pub struct AppState {
     /// Messages from the start (e.g. about a damaged settings file), and
     /// whether they are errors, for the main window to show once it exists.
     startup_notices: Vec<(SharedString, bool)>,
+    session: Session,
+    session_save: Option<Task<()>>,
+    /// What was deleted last, as long as that can be taken back.
+    deleted: Vec<DeletedNote>,
+    /// What was done last to all tasks of a note, as long as that can be taken back.
+    changed_tasks: Option<ChangedTasks>,
+    /// The active note as it was made, if the user has not left it since.
+    new_note: Option<Note>,
+    /// What the user has opened or closed in notes with sections, until they quit.
+    folds: HashMap<NoteId, Folds>,
     pub windows: WindowRegistry,
 }
 
@@ -496,8 +520,11 @@ impl EventEmitter<AppEvent> for AppState {}
 
 impl AppState {
     pub fn new(dirs: AppDirs, config: AppConfig, locale: Locale, library: NoteLibrary) -> Self {
-        let view_mode = config.default_view_mode;
-        let active_note_id = library.notes().first().map(|note| note.id);
+        let session = Session::load(&dirs.session_file());
+        let view_mode = session::first_view(&config, &session);
+        let last_note = session.active_note.filter(|id| library.note(*id).is_some());
+        let active_note_id = last_note.or_else(|| library.notes().first().map(|note| note.id));
+        let shows_board = session.shows_board && config.board_view;
         let mut state = Self {
             dirs,
             own_place: None,
@@ -506,16 +533,22 @@ impl AppState {
             library,
             active_note_id,
             view_mode,
-            shows_board: false,
+            shows_board,
             is_active_note_wanted: false,
             search_query: String::new(),
             category_filter: CategoryFilter::All,
-            visible_note_ids: Vec::new(),
+            found: Found::default(),
             migration: None,
             migration_hold: None,
             pending_retry: None,
             front_save: None,
             startup_notices: Vec::new(),
+            session,
+            session_save: None,
+            deleted: Vec::new(),
+            changed_tasks: None,
+            new_note: None,
+            folds: HashMap::new(),
             windows: WindowRegistry::default(),
         };
         state.refresh_visible();
@@ -582,8 +615,11 @@ impl AppState {
         self.library.categories()
     }
 
-    pub fn tags(&self) -> Vec<(String, usize)> {
-        self.library.tags()
+    /// Every tag, the most common ones first, and how many of [`Self::visible_notes`] have
+    /// it.
+    pub fn tags(&self) -> impl Iterator<Item = (&str, usize)> {
+        let tags = self.library.tags().iter();
+        tags.map(|tag| (tag.as_str(), self.found.count_with_tag(tag)))
     }
 
     pub fn note(&self, id: NoteId) -> Option<&Note> {
@@ -655,27 +691,48 @@ impl AppState {
 
     /// Notes matching the search and category filter, in sidebar order.
     pub fn visible_notes(&self) -> impl Iterator<Item = &Note> {
-        self.visible_note_ids.iter().filter_map(|id| self.note(*id))
+        self.found.ids.iter().filter_map(|id| self.note(*id))
     }
 
     /// The ids of [`Self::visible_notes`], in the same order.
     pub fn visible_note_ids(&self) -> &[NoteId] {
-        &self.visible_note_ids
+        &self.found.ids
     }
 
-    /// Notes a category filter would show, ignoring the search.
+    /// The notes in all categories that `query` finds, which does not have to be that of the
+    /// sidebar.
+    pub fn find_notes(&self, query: &str) -> Vec<NoteId> {
+        self.library.search(query, &CategoryFilter::All).ids
+    }
+
+    /// What was read out of a note.
+    pub fn digest(&self, id: NoteId) -> Option<&NoteDigest> {
+        self.library.digest(id)
+    }
+
+    /// How many notes there would be with another category filter, and the same search.
     pub fn count_in(&self, filter: &CategoryFilter) -> usize {
-        self.library.count(filter)
+        self.found.count_in(filter)
     }
 
     // ----- Selection -----------------------------------------------------
 
     pub fn set_active_note(&mut self, id: Option<NoteId>, cx: &mut Context<Self>) {
         let id = id.filter(|id| self.note(*id).is_some());
-        if self.active_note_id != id {
-            self.active_note_id = id;
-            cx.emit(AppEvent::ActiveNoteChanged(id));
-            cx.notify();
+        if self.active_note_id == id {
+            return;
+        }
+        self.active_note_id = id;
+        cx.emit(AppEvent::ActiveNoteChanged(id));
+        cx.notify();
+        self.remember_what_is_shown(cx);
+        if let Some(left) = self.new_note.take() {
+            // The editor saves first what was written there.
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                this.update(cx, |state, cx| state.discard_if_unused(&left, cx))
+                    .ok();
+            });
         }
     }
 
@@ -695,6 +752,7 @@ impl AppState {
         if self.view_mode != mode {
             self.view_mode = mode;
             cx.notify();
+            self.remember_what_is_shown(cx);
         }
     }
 
@@ -734,13 +792,31 @@ impl AppState {
         Some(note.id)
     }
 
+    /// Creates a note with a text that is there already, for example on the clipboard, like
+    /// [`Self::create_note`] does.
+    pub fn create_note_of(&mut self, body: &str, cx: &mut Context<Self>) -> Option<NoteId> {
+        let category = self.category_filter.category_for_new_note().to_owned();
+        let color = self.config.default_note_color;
+        let result = self.library.create_note(body, &category, color);
+        let note = self.report(result, cx)?;
+        self.notes_changed(cx);
+        Some(note.id)
+    }
+
     /// Creates a note in the current category, clears the search so it is
-    /// visible, and selects it: the main window's "New note".
+    /// visible, and selects it: the main window's "New note". It is gone again if nothing
+    /// is done with it before the user leaves it.
     pub fn create_and_select_note(&mut self, cx: &mut Context<Self>) -> Option<NoteId> {
         let id = self.create_note(None, None, cx)?;
         self.set_search_query("", cx);
-        self.set_active_note(Some(id), cx);
+        self.select_new_note(id, cx);
         Some(id)
+    }
+
+    /// Selects a note that was just made, as [`Self::create_and_select_note`] does.
+    pub fn select_new_note(&mut self, id: NoteId, cx: &mut Context<Self>) {
+        self.set_active_note(Some(id), cx);
+        self.new_note = self.note(id).cloned();
     }
 
     /// Saves an edited body. Errors are returned, not toasted: the editor
@@ -825,33 +901,6 @@ impl AppState {
         self.apply(result, cx);
     }
 
-    pub fn set_note_color(&mut self, id: NoteId, color: NoteColor, cx: &mut Context<Self>) {
-        let result = self.library.set_color(id, color);
-        self.apply(result, cx);
-    }
-
-    /// Files a note under `category` (`""` for none), which need not exist yet.
-    /// Returns whether the note is filed there now. Failures are toasted, except
-    /// for a note that no longer exists.
-    pub fn set_note_category(
-        &mut self,
-        id: NoteId,
-        category: &str,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let result = self.library.set_category(id, category);
-        let changed = self.report(result, cx);
-        if changed == Some(true) {
-            self.notes_changed(cx);
-        }
-        changed.is_some()
-    }
-
-    pub fn toggle_note_pinned(&mut self, id: NoteId, cx: &mut Context<Self>) {
-        let result = self.library.toggle_pinned(id);
-        self.apply(result, cx);
-    }
-
     /// Records that the note shows as a tile (so tiles reopen at launch).
     pub fn mark_tile_open(&mut self, id: NoteId, cx: &mut Context<Self>) {
         let result = self.library.open_tile(id);
@@ -869,7 +918,7 @@ impl AppState {
             .collect();
         let places = self.window_places();
         let result = self.library.close_tiles(&ids);
-        self.arrange_windows(&places, &ids, cx);
+        self.arrange_windows(&places, &ids, None, cx);
         self.apply_or_retry(result, cx);
         // Also if that could not be saved.
         cx.notify();
@@ -893,7 +942,7 @@ impl AppState {
             return false;
         }
         self.bring_tile_to_front(front, cx);
-        self.arrange_windows(&places, &[], cx);
+        self.arrange_windows(&places, &[], None, cx);
         self.notes_changed(cx);
         true
     }
@@ -904,13 +953,13 @@ impl AppState {
         let places = self.window_places();
         let result = self.library.detach_tile(id, place);
         if self.report(result, cx) == Some(true) {
-            self.arrange_windows(&places, &[], cx);
+            self.arrange_windows(&places, &[], Some(id), cx);
             self.notes_changed(cx);
         }
     }
 
-    /// Changes the window that the tile of `id` shares with others, if it does: how they
-    /// share it, their order, and which are collapsed.
+    /// Changes the window that the tile of `id` shares with others, if it does: which of
+    /// them are collapsed.
     pub fn update_tile_group(
         &mut self,
         id: NoteId,
@@ -919,6 +968,78 @@ impl AppState {
     ) {
         let result = self.library.update_group(id, change);
         self.apply(result, cx);
+    }
+
+    /// The same for how they share it, and in which order. [`Self::step_tiles`] can take that
+    /// back.
+    pub fn rearrange_tile_group(
+        &mut self,
+        id: NoteId,
+        change: impl Fn(&mut TileGroup),
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.library.rearrange_group(id, change);
+        self.apply(result, cx);
+    }
+
+    /// Remembers that the user has brought the window of the tile of `id` from one place to
+    /// another.
+    pub fn remember_tile_place(&mut self, id: NoteId, from: TilePlace, to: TilePlace) {
+        self.library.remember_tile_place(id, from, to);
+    }
+
+    /// Remembers that the user has put `tiles` next to the one of `source`.
+    pub fn remember_gathering(&mut self, source: NoteId, tiles: Vec<GatheredTile>) {
+        self.library.remember_gathering(source, tiles);
+    }
+
+    /// Takes back what the user has done last to the window of the tile of `id`, or does it
+    /// again, and returns what that was.
+    ///
+    /// Notes are in the windows then that they had. To bring windows to other places, and to
+    /// open those that are closed until they are gathered, is up to the caller.
+    pub fn step_tiles(
+        &mut self,
+        id: NoteId,
+        step: HistoryStep,
+        cx: &mut Context<Self>,
+    ) -> Option<TileStep> {
+        let places = self.window_places();
+        let result = self.library.step_tiles(id, step);
+        let taken = self.report(result, cx)??;
+        match &taken {
+            TileStep::Place { .. } => {}
+            TileStep::Windows { to, .. } => {
+                self.bring_tile_to_front(id, cx);
+                self.arrange_windows(&places, to.closed(), Some(id), cx);
+                self.notes_changed(cx);
+            }
+            TileStep::Links(_) => self.notes_changed(cx),
+            TileStep::Gathering { tiles, .. } => self.close_gathered(tiles, cx),
+        }
+        Some(taken)
+    }
+
+    /// Closes those of `tiles` that were only opened to be gathered. The next time, they open
+    /// where they were before that.
+    fn close_gathered(&mut self, tiles: &[GatheredTile], cx: &mut Context<Self>) {
+        let mut closing = Vec::new();
+        for tile in tiles {
+            if let TileStand::Closed { x, y } = tile.to
+                && let Some(frame) = self.tile_frame(tile.note)
+            {
+                let geometry = NoteGeometry {
+                    x,
+                    y,
+                    ..frame.geometry
+                };
+                self.update_tile_geometry(tile.note, geometry, cx);
+                closing.extend_from_slice(self.tile_members(tile.note));
+            }
+        }
+        if !closing.is_empty() {
+            self.close_tiles(&closing, cx);
+        }
     }
 
     /// Shows the tile of `id` in front in the window it shares with others. That is
@@ -972,11 +1093,13 @@ impl AppState {
 
     /// Lets every window show the tiles that belong into it, after the library has
     /// changed. `places` are the [`Self::window_places`] from before that, and `closed` the
-    /// tiles to show no longer.
+    /// tiles to show no longer. Of the windows that open, only the one with `user_at` in it
+    /// gets the focus.
     fn arrange_windows(
         &mut self,
         places: &HashMap<NoteId, (f32, f32)>,
         closed: &[NoteId],
+        user_at: Option<NoteId>,
         cx: &mut Context<Self>,
     ) {
         let plan = WindowPlan::new(
@@ -993,7 +1116,13 @@ impl AppState {
         self.windows.tile_windows = plan.shown;
         close_windows_after_update(plan.close, cx);
         for id in plan.open {
-            cx.emit(AppEvent::RequestOpenTile(self.front_of(id)));
+            let has_user = user_at.is_some_and(|user_at| self.tile_members(id).contains(&user_at));
+            let front = self.front_of(id);
+            cx.emit(if has_user {
+                AppEvent::RequestOpenTile(front)
+            } else {
+                AppEvent::RequestRestoreTile(front)
+            });
         }
     }
 
@@ -1007,7 +1136,7 @@ impl AppState {
     ) {
         self.windows.finish_open(slot, handle);
         if matches!(slot, WindowSlot::Tile(_)) {
-            self.arrange_windows(&self.window_places(), &[], cx);
+            self.arrange_windows(&self.window_places(), &[], None, cx);
             cx.notify();
         }
     }
@@ -1037,6 +1166,22 @@ impl AppState {
         } else {
             change
         })
+    }
+
+    /// [`Self::toggle_note_link`] in the tile of `source`, where [`Self::step_tiles`] can take
+    /// it back.
+    pub fn toggle_tile_link(
+        &mut self,
+        source: NoteId,
+        target: NoteId,
+        cx: &mut Context<Self>,
+    ) -> Option<LinkChange> {
+        let before = self.library.stored_links([source, target]);
+        let change = self.toggle_note_link(source, target, cx);
+        if let Some(before) = before {
+            self.library.remember_tile_links(before);
+        }
+        change
     }
 
     /// What [`Self::toggle_note_link`] would do.
@@ -1075,38 +1220,6 @@ impl AppState {
         self.report(result, cx);
     }
 
-    /// Toggles the `task_index`-th task checkbox (document order) of
-    /// `shown_body`, the note text the clicked view rendered.
-    ///
-    /// Every editor saves its unsaved text first: a dirty editor showing this
-    /// note would otherwise keep its stale text and overwrite the toggle with
-    /// its next save. The toggle runs once they have, and only if the note
-    /// still has the body the click was made on. If saving changed it, the
-    /// index may now name another task, so the click is dropped; the views
-    /// re-render with the saved text.
-    pub fn toggle_task_checkbox(
-        &mut self,
-        id: NoteId,
-        task_index: usize,
-        shown_body: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.request_flush(cx);
-        let this = cx.weak_entity();
-        // Deferred work runs after the `FlushEditors` subscribers.
-        cx.defer(move |cx| {
-            this.update(cx, |state, cx| {
-                if state.note(id).is_some_and(|note| note.body == shown_body) {
-                    let result = state.library.toggle_task(id, task_index, &shown_body);
-                    state.apply(result, cx);
-                } else {
-                    tracing::debug!(%id, task_index, "note changed before the task toggle; click dropped");
-                }
-            })
-            .ok();
-        });
-    }
-
     /// Gives a note the text of an earlier version and reports whether that
     /// worked. Open editors take it as an edit, so it can be undone there too.
     /// Ask them to save first ([`Self::request_flush`]).
@@ -1126,37 +1239,6 @@ impl AppState {
         true
     }
 
-    /// Moves a note to the OS trash and closes its tile.
-    pub fn delete_note(&mut self, id: NoteId, cx: &mut Context<Self>) -> bool {
-        let next = self.neighbor_of(id);
-        let places = self.window_places();
-        if let Err(error) = self.library.delete_note(id, DELETED) {
-            self.toast_error(AppText::DeleteFailed, &error, cx);
-            return false;
-        }
-        self.arrange_windows(&places, &[], cx);
-        if self.active_note_id == Some(id) {
-            self.set_active_note(next, cx);
-        }
-        self.notes_changed(cx);
-        self.toast(self.text(AppText::NoteMovedToTrash), false, cx);
-        true
-    }
-
-    /// Removes a note nobody wrote anything in (e.g. a quick note closed
-    /// right away) without a trip through the trash or a toast.
-    pub fn discard_note_if_blank(&mut self, id: NoteId, cx: &mut Context<Self>) {
-        if self.note(id).is_none() {
-            return;
-        }
-        let places = self.window_places();
-        let result = self.library.delete_note_if_blank(id);
-        if matches!(result, Ok(true)) {
-            self.arrange_windows(&places, &[], cx);
-        }
-        self.apply(result, cx);
-    }
-
     // ----- Boards ----------------------------------------------------------
 
     /// Whether the main window shows the board, or did so when it was closed.
@@ -1164,8 +1246,9 @@ impl AppState {
         self.shows_board
     }
 
-    pub fn set_shows_board(&mut self, shows_board: bool) {
+    pub fn set_shows_board(&mut self, shows_board: bool, cx: &mut Context<Self>) {
         self.shows_board = shows_board;
+        self.remember_what_is_shown(cx);
     }
 
     /// The board that the main window shows, if it shows one.
@@ -1193,12 +1276,11 @@ impl AppState {
         cx.notify();
     }
 
-    /// Makes a board and opens it. Returns whether that worked.
-    pub fn create_board(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+    /// Makes a board and opens it.
+    pub fn create_board(&mut self, name: &str, cx: &mut Context<Self>) -> Result<()> {
         let result = self.library.create_board(name);
-        let is_created = self.report(result, cx).is_some();
         cx.notify();
-        is_created
+        result
     }
 
     /// Lets `change` edit the open board. Returns what `change` returned, or `None` if
@@ -1215,15 +1297,41 @@ impl AppState {
         Some(result)
     }
 
-    /// Takes the last change to the layout of the open board back, or makes it again.
+    /// [`Self::change_board`] for a dialog, which says itself what is wrong with a name.
+    pub fn name_on_board(
+        &mut self,
+        change: impl FnOnce(&mut Board) -> Result<()>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let result = self.library.change_board(change);
+        cx.notify();
+        self.answer(result.map(drop), cx)
+    }
+
+    /// Takes the last change to the open board back, or makes it again.
     pub fn step_board(&mut self, step: HistoryStep, cx: &mut Context<Self>) {
+        let links = self.links_version();
         let result = self.library.step_board(step);
         self.report(result, cx);
-        cx.notify();
+        if self.links_version() == links {
+            cx.notify();
+        } else {
+            self.notes_changed(cx);
+        }
     }
 
     pub fn can_step_board(&self, step: HistoryStep) -> bool {
         self.library.can_step_board(step)
+    }
+
+    /// See [`NoteLibrary::board_steps`].
+    pub fn board_steps(&self) -> usize {
+        self.library.board_steps()
+    }
+
+    /// See [`NoteLibrary::join_board_steps`].
+    pub fn join_board_steps(&mut self, count: usize) {
+        self.library.join_board_steps(count);
     }
 
     /// Stores what is in sight on the open board, unless that is not possible right now.
@@ -1286,9 +1394,14 @@ impl AppState {
         self.library.links_between(notes)
     }
 
-    /// Gives a link a label, or takes it away if that is blank. Returns whether that
-    /// worked.
-    pub fn label_link(&mut self, link: &LinkedPair, label: &str, cx: &mut Context<Self>) -> bool {
+    /// Gives a link a label, or takes it away if that is blank.
+    pub fn label_link(
+        &mut self,
+        link: &LinkedPair,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let steps = self.board_steps();
         let mut result = self.library.label_link(link.from, link.to, label);
         // There can be one for each direction, but only one is shown.
         let goes_back = self
@@ -1300,32 +1413,28 @@ impl AppState {
                 Ok(changed || back)
             });
         }
-        let changed = self.report(result, cx);
-        if changed == Some(true) {
+        self.join_board_steps(steps);
+        if matches!(result, Ok(true)) {
             self.notes_changed(cx);
         }
-        changed.is_some()
+        self.answer(result.map(drop), cx)
     }
 
     // ----- Categories ----------------------------------------------------
 
-    pub fn create_category(&mut self, name: &str, cx: &mut Context<Self>) -> Option<CategoryName> {
-        let result = self.library.create_category(name);
-        let name = self.report(result, cx)?;
+    pub fn create_category(&mut self, name: &str, cx: &mut Context<Self>) -> Result<CategoryName> {
+        let name = self.library.create_category(name)?;
         self.notes_changed(cx);
-        Some(name)
+        Ok(name)
     }
 
-    pub fn rename_category(&mut self, old: &str, new: &str, cx: &mut Context<Self>) -> bool {
-        let result = self.library.rename_category(old, new);
-        if self.report(result, cx).is_none() {
-            return false;
-        }
+    pub fn rename_category(&mut self, old: &str, new: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.library.rename_category(old, new)?;
         if self.category_filter == CategoryFilter::Named(old.trim().to_owned()) {
             self.category_filter = CategoryFilter::Named(new.trim().to_owned());
         }
         self.notes_changed(cx);
-        true
+        Ok(())
     }
 
     pub fn delete_category(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
@@ -1341,25 +1450,6 @@ impl AppState {
     }
 
     // ----- Files ---------------------------------------------------------
-
-    /// Imports a Markdown/text file into the current category and selects it.
-    pub fn import_markdown_file(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<NoteId> {
-        let category = self.category_filter.category_for_new_note().to_owned();
-        let note = match self.library.import_markdown_file(path, &category) {
-            Ok(note) => note,
-            Err(error) => {
-                self.toast_error(AppText::ImportFailed, &error, cx);
-                return None;
-            }
-        };
-        self.notes_changed(cx);
-        self.set_search_query("", cx);
-        self.set_active_note(Some(note.id), cx);
-        let title = note.display_title(self.locale.tr(TextKey::Untitled));
-        let message = self.text_fmt(AppText::ImportedNote, &[("title", &title)]);
-        self.toast(message, false, cx);
-        Some(note.id)
-    }
 
     pub fn export_markdown_file(
         &mut self,
@@ -1758,6 +1848,7 @@ impl AppState {
     /// makes the last attempt to write text that closed editors left behind.
     pub fn prepare_to_quit(&mut self) {
         self.abandon_migration();
+        self.save_session();
         self.save_tile_fronts();
         self.library.save_pending();
         if self.library.has_pending() {
@@ -1832,7 +1923,7 @@ impl AppState {
             self.library.notes(),
             self.windows.tile_windows.keys().copied(),
         );
-        self.arrange_windows(&places, &changes.close, cx);
+        self.arrange_windows(&places, &changes.close, None, cx);
 
         // Replaced below in one step, so views see a single selection change.
         let lost_active = self
@@ -1841,7 +1932,7 @@ impl AppState {
             .is_some();
         self.notes_changed(cx);
         if lost_active {
-            self.active_note_id = self.visible_note_ids.first().copied();
+            self.active_note_id = self.found.ids.first().copied();
             cx.emit(AppEvent::ActiveNoteChanged(self.active_note_id));
         }
         let mut opening = Vec::new();
@@ -1854,6 +1945,17 @@ impl AppState {
             }
         }
         true
+    }
+
+    /// [`Self::reload_from_disk`] after the watcher has seen `changes`.
+    pub fn follow_changes(&mut self, changes: &Changes, cx: &mut Context<Self>) {
+        let store = self.library.store();
+        if changes.is_incomplete {
+            store.reread_all();
+        } else {
+            store.reread(&changes.files);
+        }
+        self.reload_from_disk(cx);
     }
 
     /// Makes every save fail, as while the data folder is being moved.
@@ -1872,21 +1974,6 @@ impl AppState {
     /// The queued messages, each returned once, and whether they are errors.
     pub fn take_startup_notices(&mut self) -> Vec<(SharedString, bool)> {
         std::mem::take(&mut self.startup_notices)
-    }
-
-    // ----- Messages and window requests ----------------------------------
-
-    pub fn toast(
-        &mut self,
-        message: impl Into<SharedString>,
-        is_error: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let message = message.into();
-        if is_error {
-            tracing::warn!(%message, "error toast");
-        }
-        cx.emit(AppEvent::Toast { message, is_error });
     }
 
     pub fn request(&mut self, event: AppEvent, cx: &mut Context<Self>) {
@@ -1909,6 +1996,8 @@ impl AppState {
         let keep = self.active_note_id.filter(|id| library.note(*id).is_some());
         let board = self.board().map(|board| board.id);
         self.library = library;
+        self.deleted.clear();
+        self.new_note = None;
         if board.is_some() {
             self.open_board(board, cx);
         }
@@ -1919,24 +2008,10 @@ impl AppState {
         cx.emit(AppEvent::LibraryReplaced);
     }
 
-    /// The note to select after `id` disappears: the next visible one, else
-    /// the previous one.
-    fn neighbor_of(&self, id: NoteId) -> Option<NoteId> {
-        let index = self.visible_note_ids.iter().position(|v| *v == id)?;
-        self.visible_note_ids
-            .get(index + 1)
-            .or_else(|| {
-                index
-                    .checked_sub(1)
-                    .and_then(|i| self.visible_note_ids.get(i))
-            })
-            .copied()
-    }
-
     fn refresh_visible(&mut self) {
-        self.visible_note_ids = self
+        self.found = self
             .library
-            .search_ids(&self.search_query, &self.category_filter);
+            .search(&self.search_query, &self.category_filter);
     }
 
     fn notes_changed(&mut self, cx: &mut Context<Self>) {
@@ -1975,43 +2050,49 @@ impl AppState {
         }
     }
 
-    /// `Some(value)` on success; refreshes from disk if a note disappeared
-    /// elsewhere, and toasts other errors.
+    /// `Some(value)` on success; refreshes from disk if a note or the board
+    /// disappeared elsewhere, and toasts other errors.
     fn report<T>(&mut self, result: Result<T>, cx: &mut Context<Self>) -> Option<T> {
         match result {
             Ok(value) => Some(value),
-            Err(CoreError::NoteNotFound(id)) => {
-                tracing::info!(%id, "note disappeared on disk; reloading library");
-                self.reload_from_disk(cx);
-                None
-            }
-            // The user typed these names; tell what is wrong with them.
-            Err(CoreError::InvalidCategory(_)) => {
-                self.toast(self.locale.tr(TextKey::CategoryNameInvalid), true, cx);
-                None
-            }
-            Err(CoreError::CategoryExists(_)) => {
-                self.toast(self.locale.tr(TextKey::CategoryAlreadyExists), true, cx);
-                None
-            }
-            // Nothing else is asked for that a group cannot do.
-            Err(CoreError::InvalidGroup(_)) => {
-                let message = self.text_fmt(
-                    AppText::WindowIsFull,
-                    &[("count", &floret_core::groups::MAX_GROUP_MEMBERS)],
-                );
-                self.toast(message, true, cx);
-                None
-            }
-            Err(CoreError::BoardNotFound(id)) => {
-                tracing::info!(%id, "board disappeared on disk; reloading library");
+            Err(error @ (CoreError::NoteNotFound(_) | CoreError::BoardNotFound(_))) => {
+                tracing::info!(%error, "gone from the disk; reloading library");
                 self.reload_from_disk(cx);
                 None
             }
             Err(error) => {
-                self.toast_error(AppText::ActionFailed, &error, cx);
+                self.toast(self.explain(&error), true, cx);
                 None
             }
+        }
+    }
+
+    /// [`Self::report`] for a dialog that is about something: hands an error back for it to
+    /// show, unless that thing is gone, with which the dialog can only close.
+    fn answer(&mut self, result: Result<()>, cx: &mut Context<Self>) -> Result<()> {
+        if let Err(CoreError::NoteNotFound(_) | CoreError::BoardNotFound(_)) = result {
+            self.report(result, cx);
+            return Ok(());
+        }
+        result
+    }
+
+    /// Tells what has gone wrong.
+    pub fn explain(&self, error: &CoreError) -> String {
+        match error {
+            // The user typed these names; tell what is wrong with them.
+            CoreError::InvalidCategory(_) => {
+                self.locale.tr(TextKey::CategoryNameInvalid).to_owned()
+            }
+            CoreError::CategoryExists(_) => {
+                self.locale.tr(TextKey::CategoryAlreadyExists).to_owned()
+            }
+            // Nothing else is asked for that a group cannot do.
+            CoreError::InvalidGroup(_) => self.text_fmt(
+                AppText::WindowIsFull,
+                &[("count", &floret_core::groups::MAX_GROUP_MEMBERS)],
+            ),
+            error => self.text_fmt(AppText::ActionFailed, &[("error", error)]),
         }
     }
 
@@ -2193,16 +2274,16 @@ mod tests {
         let app = TestApp::start(&["first", "second"], cx);
         app.state.update(cx, |state, cx| {
             let category = |state: &AppState, id| state.note(id).expect("note").category.clone();
-            assert!(state.set_note_category(app.notes[0], " Work ", cx));
-            assert!(state.set_note_category(app.notes[1], "Work", cx));
+            assert!(state.file_notes(&[app.notes[0]], " Work ", cx));
+            assert!(state.file_notes(&[app.notes[1]], "Work", cx));
             assert!(
-                state.set_note_category(app.notes[1], "Work", cx),
+                state.file_notes(&[app.notes[1]], "Work", cx),
                 "already filed there"
             );
             assert_eq!(category(state, app.notes[0]), "Work");
             assert_eq!(category(state, app.notes[1]), "Work");
 
-            assert!(!state.set_note_category(app.notes[1], "a/b", cx));
+            assert!(!state.file_notes(&[app.notes[1]], "a/b", cx));
             assert_eq!(category(state, app.notes[1]), "Work");
             assert_eq!(state.categories().len(), 1);
         });
@@ -2215,20 +2296,29 @@ mod tests {
         let _subscription = cx.update(|cx| {
             let toasts = Rc::clone(&toasts);
             cx.subscribe(&app.state, move |_, event: &AppEvent, _| {
-                if let AppEvent::Toast { message, .. } = event {
-                    toasts.borrow_mut().push(message.to_string());
+                if let AppEvent::Toast(toast) = event {
+                    toasts.borrow_mut().push(toast.message.to_string());
                 }
             })
         });
+        let text = |key: TextKey| Locale::English.tr(key).to_owned();
         app.state.update(cx, |state, cx| {
-            assert!(!state.set_note_category(app.notes[0], "a/b", cx));
-            assert!(state.create_category("Work", cx).is_some());
-            assert!(state.create_category("Work", cx).is_none());
+            assert!(!state.file_notes(&[app.notes[0]], "a/b", cx));
+            // A dialog shows it itself.
+            let invalid = state.file_notes_under(&[app.notes[0]], "a/b", cx);
+            state.create_category("Work", cx).expect("a category");
+            let taken = state.create_category("Work", cx);
+            let explained = [invalid.expect_err("no name"), taken.expect_err("taken")];
+            assert_eq!(
+                explained.map(|error| state.explain(&error)),
+                [
+                    text(TextKey::CategoryNameInvalid),
+                    text(TextKey::CategoryAlreadyExists)
+                ]
+            );
         });
         cx.run_until_parked();
-        let explained = [TextKey::CategoryNameInvalid, TextKey::CategoryAlreadyExists]
-            .map(|text| Locale::English.tr(text));
-        assert_eq!(*toasts.borrow(), explained);
+        assert_eq!(*toasts.borrow(), [text(TextKey::CategoryNameInvalid)]);
     }
 
     #[test]

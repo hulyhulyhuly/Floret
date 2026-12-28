@@ -22,7 +22,7 @@ use floret_platform::tray::{
     IconImage, TrayCommand, TrayHandle, TrayMenuEntry, TraySpec, default_floret_icon,
     host_available, poll_menu_commands, poll_tray_clicks, surface_is_dark,
 };
-use floret_platform::watcher::DataDirWatcher;
+use floret_platform::watcher::{Changes, DataDirWatcher};
 use floret_platform::{PlatformError, app_icon};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, BorrowAppContext as _, Global, WindowAppearance};
@@ -78,7 +78,7 @@ pub enum PlatformEvent {
     TrayActivated,
     Hotkey(HotkeyAction),
     Instance(InstanceMessage),
-    DataDirChanged,
+    DataDirChanged(Changes),
 }
 
 /// A global shortcut the OS or another action refused.
@@ -597,13 +597,11 @@ fn drain_events(cx: &mut App) -> Vec<PlatformEvent> {
                 .try_iter()
                 .map(|path| PlatformEvent::Instance(InstanceMessage::OpenFile(path))),
         );
-        if runtime
+        let changes = runtime
             .data_watcher
             .as_ref()
-            .is_some_and(DataDirWatcher::drain)
-        {
-            events.push(PlatformEvent::DataDirChanged);
-        }
+            .and_then(DataDirWatcher::drain);
+        events.extend(changes.map(PlatformEvent::DataDirChanged));
     });
     events
 }

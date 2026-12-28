@@ -189,8 +189,8 @@ text_catalog! {
     NoSearchResults => "No matching notes", "找不到符合的筆記", "没有匹配的笔记";
     Pin => "Pin to Top", "置頂", "置顶";
     Unpin => "Unpin", "取消置頂", "取消置顶";
-    PinAsTile => "Pin as Desktop Tile", "釘選為桌面磁貼", "固定为桌面磁贴";
-    CloseTile => "Close Tile", "關閉磁貼", "关闭磁贴";
+    PinAsTile => "Pin as Desktop Tile", "釘選為桌面便箋", "固定为桌面便笺";
+    CloseTile => "Close Tile", "關閉便箋", "关闭便笺";
     AlwaysOnTop => "Always on Top", "保持在最上層", "窗口置顶";
     ColorLabel => "Color", "顏色", "颜色";
     MoveToCategory => "Move to Category", "移至分類", "移动到分类";
@@ -199,7 +199,7 @@ text_catalog! {
     CopyMarkdown => "Copy Markdown", "複製 Markdown", "复制 Markdown";
     CopiedToClipboard => "Copied to clipboard", "已複製到剪貼簿", "已复制到剪贴板";
     DeleteNote => "Delete Note", "刪除筆記", "删除笔记";
-    DeleteNoteConfirm => "Delete this note?", "要刪除這則筆記嗎？", "要删除这条笔记吗？";
+
     WordCount => "Words", "字數", "字数";
     /// Placeholder: `{count}`.
     WordCountValue => "Words: {count}", "字數：{count}", "字数：{count}";
@@ -225,6 +225,7 @@ text_catalog! {
     FormatCodeBlock => "Code Block", "程式碼區塊", "代码块";
     FormatLink => "Link", "連結", "链接";
     FormatTable => "Table", "表格", "表格";
+    FormatSection => "Collapsible Section", "可折疊的段落", "可折叠的段落";
 
     // --- Categories ---
     Categories => "Categories", "分類", "分类";
@@ -249,7 +250,7 @@ text_catalog! {
     SettingsGeneral => "General", "一般", "常规";
     SettingsAppearance => "Appearance", "外觀", "外观";
     SettingsEditor => "Editor", "編輯器", "编辑器";
-    SettingsTiles => "Desktop Tiles", "桌面磁貼", "桌面磁贴";
+    SettingsTiles => "Desktop Tiles", "桌面便箋", "桌面便笺";
     SettingsShortcuts => "Shortcuts", "快捷鍵", "快捷键";
     SettingsStorage => "Storage", "儲存空間", "存储";
     SettingsAbout => "About", "關於", "关于";
@@ -267,11 +268,11 @@ text_catalog! {
     AutoSaveDelay => "Auto Save Delay (ms)", "自動儲存延遲（毫秒）", "自动保存延迟（毫秒）";
     CloseToTray => "Close to Tray", "關閉時縮小到系統匣", "关闭时最小化到托盘";
     LaunchAtLogin => "Launch at Login", "登入時自動啟動", "开机时自动启动";
-    TileOpacity => "Tile Opacity", "磁貼不透明度", "磁贴不透明度";
+    TileOpacity => "Tile Opacity", "便箋不透明度", "便笺不透明度";
     RenderRawHtml => "Render Raw HTML", "轉譯原始 HTML", "渲染原始 HTML";
-    TileRenderMarkdown => "Render Markdown in Tiles", "在磁貼中轉譯 Markdown", "在磁贴中渲染 Markdown";
-    TileDoubleClickToEdit => "Double-Click Tile to Edit", "按兩下磁貼以編輯", "双击磁贴进行编辑";
-    ShortcutNewNote => "New note", "新增筆記", "新建笔记";
+    TileRenderMarkdown => "Render Markdown in Tiles", "在便箋中轉譯 Markdown", "在便笺中渲染 Markdown";
+    TileDoubleClickToEdit => "Double-Click Tile to Edit", "按兩下便箋以編輯", "双击便笺进行编辑";
+    ShortcutNewNote => "New quick note", "新增快速筆記", "新建快速笔记";
     ShortcutToggleNotes => "Show / hide notes", "顯示／隱藏筆記", "显示/隐藏笔记";
     ShortcutToggleMain => "Show / hide main window", "顯示／隱藏主視窗", "显示/隐藏主窗口";
     ShortcutDisabled => "Disabled", "已停用", "已禁用";
@@ -288,7 +289,7 @@ text_catalog! {
     // --- Tray menu ---
     TrayTooltip => "Floret", "Floret", "Floret";
     TrayOpenMainWindow => "Open Floret", "開啟 Floret", "打开 Floret";
-    TrayNewNote => "New Note", "新增筆記", "新建笔记";
+    TrayNewNote => "New Quick Note", "新增快速筆記", "新建快速笔记";
     TrayShowNotes => "Show Notes", "顯示筆記", "显示笔记";
     TrayHideNotes => "Hide Notes", "隱藏筆記", "隐藏笔记";
     TraySettings => "Settings…", "設定…", "设置…";
@@ -333,7 +334,26 @@ text_catalog! {
     // --- First-run welcome note ---
     /// Must equal the first heading of [`TextKey::WelcomeNoteBody`].
     WelcomeNoteTitle => "Welcome to Floret", "歡迎使用 Floret", "欢迎使用 Floret";
+    /// Has gaps that [`Locale::welcome_note`] fills in.
     WelcomeNoteBody => WELCOME_EN, WELCOME_ZH_TW, WELCOME_ZH_CN;
+}
+
+impl Locale {
+    /// The first note of a new user. `quick_note_keys` start a quick note in any program and
+    /// are written as people read them, such as `Ctrl+Alt+N`. Without them, the note does not
+    /// mention them.
+    pub fn welcome_note(self, quick_note_keys: Option<&str>) -> String {
+        const KEYS: &str = "{keys}";
+        let body = self.tr(TextKey::WelcomeNoteBody);
+        let body = body.replace("{guide}", crate::HELP_URL);
+        match quick_note_keys {
+            Some(keys) => body.replace(KEYS, keys),
+            None => body
+                .split_inclusive('\n')
+                .filter(|line| !line.contains(KEYS))
+                .collect(),
+        }
+    }
 }
 
 impl From<ViewMode> for TextKey {
@@ -373,7 +393,8 @@ Floret keeps your notes as plain **Markdown** files on your own computer — off
 ## Try it out
 
 - [x] Open Floret
-- [ ] Create a note with the **New Note** button or the global shortcut
+- [ ] Create a note with the **New Note** button
+- [ ] Press `{keys}` in any program to jot down a quick note
 - [ ] Pin a note to your desktop as a tile
 - [ ] Click this checkbox in the preview to tick it off
 
@@ -396,6 +417,8 @@ fn main() {
 
 > [!TIP]
 > Switch between **Edit**, **Split** and **Preview** from the toolbar, and organize notes with categories in the sidebar. Write a #tag in any note to find it by that tag later.
+
+The [guide]({guide}) describes everything else.
 "#;
 
 const WELCOME_ZH_TW: &str = r#"# 歡迎使用 Floret
@@ -405,8 +428,9 @@ Floret 會把你的筆記以純 **Markdown** 檔案保存在你自己的電腦�
 ## 動手試試
 
 - [x] 開啟 Floret
-- [ ] 用「新增筆記」按鈕或全域快捷鍵建立一則筆記
-- [ ] 把筆記釘選到桌面成為磁貼
+- [ ] 用「新增筆記」按鈕建立一則筆記
+- [ ] 在任何程式中按 `{keys}`，隨手寫下一則快速筆記
+- [ ] 把筆記釘選到桌面成為便箋
 - [ ] 在預覽中點擊這個核取方塊來完成它
 
 ## Markdown 速覽
@@ -428,6 +452,8 @@ fn main() {
 
 > [!TIP]
 > 可以從工具列切換「編輯」、「分割」與「預覽」模式，並在側邊欄用分類整理筆記。在任何筆記中輸入 #標籤，之後就能依標籤找到它。
+
+其他功能請看[使用說明]({guide})（英文）。
 "#;
 
 const WELCOME_ZH_CN: &str = r#"# 欢迎使用 Floret
@@ -437,8 +463,9 @@ Floret 会把你的笔记以纯 **Markdown** 文件保存在你自己的电脑�
 ## 动手试试
 
 - [x] 打开 Floret
-- [ ] 用“新建笔记”按钮或全局快捷键创建一条笔记
-- [ ] 把笔记固定到桌面成为磁贴
+- [ ] 用“新建笔记”按钮创建一条笔记
+- [ ] 在任何程序中按 `{keys}`，随手写下一条快速笔记
+- [ ] 把笔记固定到桌面成为便笺
 - [ ] 在预览中点击这个复选框来完成它
 
 ## Markdown 速览
@@ -460,6 +487,8 @@ fn main() {
 
 > [!TIP]
 > 可以从工具栏切换“编辑”“分栏”和“预览”模式，并在侧边栏用分类整理笔记。在任何笔记中输入 #标签，之后就能按标签找到它。
+
+其他功能请看[使用说明]({guide})（英文）。
 "#;
 
 #[cfg(test)]
@@ -618,9 +647,23 @@ mod tests {
     }
 
     #[test]
+    fn welcome_note_names_the_keys_that_work() {
+        for locale in Locale::ALL {
+            let with_keys = locale.welcome_note(Some("Ctrl+Alt+N"));
+            assert!(with_keys.contains("`Ctrl+Alt+N`"), "{locale:?}");
+            let without = locale.welcome_note(None);
+            assert_eq!(without.lines().count() + 1, with_keys.lines().count());
+            for body in [with_keys, without] {
+                assert!(body.contains(crate::HELP_URL), "{locale:?}");
+                assert!(!body.contains("{keys}") && !body.contains("{guide}"));
+            }
+        }
+    }
+
+    #[test]
     fn welcome_note_showcases_markdown_features() {
         for locale in Locale::ALL {
-            let body = locale.tr(TextKey::WelcomeNoteBody);
+            let body = &locale.welcome_note(Some("Ctrl+Alt+N"));
             assert!(body.contains("\n## "), "{locale:?}: subheading");
             assert!(body.contains("| --- | --- |"), "{locale:?}: table");
             assert!(
@@ -633,13 +676,13 @@ mod tests {
             // A real tag, so the sidebar has one to show from the start.
             assert_eq!(crate::search::extract_tags(body).len(), 1, "{locale:?}");
             // Every task in the welcome note must be toggleable.
-            for index in 0..4 {
+            for index in 0..5 {
                 assert!(
                     crate::markdown::toggle_task_checkbox(body, index).is_some(),
                     "{locale:?}: task {index}"
                 );
             }
-            assert!(crate::markdown::toggle_task_checkbox(body, 4).is_none());
+            assert!(crate::markdown::toggle_task_checkbox(body, 5).is_none());
         }
     }
 

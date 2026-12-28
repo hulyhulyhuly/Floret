@@ -256,6 +256,7 @@ mod tests {
             .map(|index| Card {
                 note: NoteId::new(),
                 area: Area::new(0., 0., 200. + index as f32, 100. + index as f32),
+                ..
             })
             .collect()
     }

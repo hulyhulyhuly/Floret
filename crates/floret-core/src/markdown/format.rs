@@ -10,6 +10,11 @@ use std::ops::Range;
 
 use markdown::mdast::Node;
 
+use super::lines::{
+    Edit, LineInfo, ListMarker, apply_edits, columns, covered_lines, leading_run, line_ending,
+    map_offset,
+};
+
 /// A toolbar formatting command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FormatAction {
@@ -26,6 +31,8 @@ pub enum FormatAction {
     CodeBlock,
     Link,
     Table,
+    /// A part that can be folded, with a title.
+    Section,
 }
 
 /// Applies `action` to `selection` (byte offsets into `text`, in either
@@ -51,6 +58,8 @@ pub enum FormatAction {
 ///   unbalanced brackets cannot be a label and is left unchanged.
 /// - [`FormatAction::Table`] inserts an empty two-column table as its own
 ///   block after the selection, never overwriting text.
+/// - [`FormatAction::Section`] puts the touched lines into `<details>`, and the
+///   cursor where the title of that goes.
 ///
 /// Inserted line breaks follow the text's existing style (`\r\n` if the text
 /// contains any, else `\n`).
@@ -73,6 +82,7 @@ pub fn apply_format(
         FormatAction::CodeBlock => toggle_code_block(text, selection),
         FormatAction::Link => toggle_link(text, selection),
         FormatAction::Table => insert_table(text, selection),
+        FormatAction::Section => wrap_in_section(text, selection),
     }
 }
 
@@ -101,10 +111,6 @@ fn trim_range(text: &str, range: Range<usize>) -> Range<usize> {
     start..start + trimmed.len()
 }
 
-fn line_ending(text: &str) -> &'static str {
-    if text.contains("\r\n") { "\r\n" } else { "\n" }
-}
-
 fn break_len_after(text: &str, pos: usize) -> usize {
     let rest = &text[pos..];
     if rest.starts_with("\r\n") {
@@ -123,10 +129,6 @@ fn break_len_before(text: &str, pos: usize) -> usize {
     }
 }
 
-fn leading_run(s: &str, byte: u8) -> usize {
-    s.bytes().take_while(|&b| b == byte).count()
-}
-
 fn trailing_run(s: &str, byte: u8) -> usize {
     s.bytes().rev().take_while(|&b| b == byte).count()
 }
@@ -138,53 +140,6 @@ fn splice(text: &str, range: Range<usize>, insert: &str) -> String {
     out.push_str(insert);
     out.push_str(&text[range.end..]);
     out
-}
-
-/// A replacement of `range` by `insert`. Lists of edits are sorted and
-/// non-overlapping.
-struct Edit {
-    range: Range<usize>,
-    insert: String,
-}
-
-impl Edit {
-    fn new(range: Range<usize>, insert: impl Into<String>) -> Self {
-        Self {
-            range,
-            insert: insert.into(),
-        }
-    }
-}
-
-fn apply_edits(text: &str, edits: &[Edit]) -> String {
-    let mut out = String::with_capacity(text.len() + edits.len() * 8);
-    let mut copied = 0;
-    for edit in edits {
-        out.push_str(&text[copied..edit.range.start]);
-        out.push_str(&edit.insert);
-        copied = edit.range.end;
-    }
-    out.push_str(&text[copied..]);
-    out
-}
-
-/// Maps an offset in the original text to the edited text. An offset inside
-/// a replaced range moves to the end of its replacement, and one at an
-/// insertion point moves past the insertion, so a cursor at the start of a
-/// line ends up after a newly inserted list marker.
-fn map_offset(edits: &[Edit], pos: usize) -> usize {
-    let (mut removed, mut added) = (0, 0);
-    for edit in edits {
-        if pos < edit.range.start {
-            break;
-        }
-        if pos < edit.range.end {
-            return edit.range.start - removed + added + edit.insert.len();
-        }
-        removed += edit.range.len();
-        added += edit.insert.len();
-    }
-    pos - removed + added
 }
 
 fn apply_line_edits(text: &str, edits: &[Edit], selection: Range<usize>) -> (String, Range<usize>) {
@@ -740,180 +695,6 @@ fn looks_like_url(text: &str) -> bool {
 // Line formatting
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ListMarker {
-    Bullet,
-    Ordered,
-    Task,
-}
-
-/// Structure of one line: `<indent and blockquote markers><list marker><heading marker>text`.
-#[derive(Debug)]
-struct LineInfo {
-    /// Absolute range of the line's content, excluding the line break.
-    range: Range<usize>,
-    /// Length of leading whitespace and blockquote markers.
-    head: usize,
-    /// Number of blockquote markers.
-    depth: usize,
-    /// Where the indentation starts: after the blockquote markers and the one
-    /// space that belongs to the last of them.
-    indent: usize,
-    list: Option<(ListMarker, usize)>,
-    /// Heading level and marker length, after any list marker.
-    heading: Option<(u8, usize)>,
-    blank: bool,
-}
-
-impl LineInfo {
-    fn parse(text: &str, range: Range<usize>) -> Self {
-        let line = &text[range.clone()];
-        let bytes = line.as_bytes();
-        let mut head = 0;
-        let mut depth = 0;
-        let mut indent = 0;
-        loop {
-            while matches!(bytes.get(head), Some(b' ' | b'\t')) {
-                head += 1;
-            }
-            if bytes.get(head) == Some(&b'>') {
-                depth += 1;
-                head += 1;
-                indent = head + usize::from(bytes.get(head) == Some(&b' '));
-            } else {
-                break;
-            }
-        }
-        let list = parse_list_marker(&line[head..]);
-        let list_len = list.map_or(0, |(_, len)| len);
-        let heading = parse_heading(&line[head + list_len..]);
-        Self {
-            range,
-            head,
-            depth,
-            indent,
-            list,
-            heading,
-            blank: line.trim().is_empty(),
-        }
-    }
-
-    fn quoted(&self) -> bool {
-        self.depth > 0
-    }
-
-    /// Where the text starts, after every block prefix.
-    fn body_start(&self) -> usize {
-        self.list_range().end + self.heading.map_or(0, |(_, len)| len)
-    }
-
-    /// Absolute range of the indentation before the list marker or text.
-    fn indent_range(&self) -> Range<usize> {
-        self.range.start + self.indent.min(self.head)..self.range.start + self.head
-    }
-
-    /// Columns from the marker to the content that nested lines align with.
-    /// A plain line counts like a bullet, so that toggling a list off and on
-    /// again keeps its nesting.
-    fn content_width(&self, text: &str) -> usize {
-        if self.list.is_none() {
-            return 2;
-        }
-        match leading_digits(&text.as_bytes()[self.list_range()]) {
-            0 => 2,
-            digits => digits + 2,
-        }
-    }
-
-    fn list_kind(&self) -> Option<ListMarker> {
-        self.list.map(|(kind, _)| kind)
-    }
-
-    /// Absolute range of the list marker (empty, at the content start, if
-    /// there is none).
-    fn list_range(&self) -> Range<usize> {
-        let start = self.range.start + self.head;
-        start..start + self.list.map_or(0, |(_, len)| len)
-    }
-}
-
-fn parse_list_marker(rest: &str) -> Option<(ListMarker, usize)> {
-    let bytes = rest.as_bytes();
-    let (kind, marker_len) = match bytes.first()? {
-        b'-' | b'*' | b'+' => (ListMarker::Bullet, 1),
-        b'0'..=b'9' => {
-            let digits = leading_digits(bytes);
-            if digits > 9 || !matches!(bytes.get(digits), Some(b'.' | b')')) {
-                return None;
-            }
-            (ListMarker::Ordered, digits + 1)
-        }
-        _ => return None,
-    };
-    match bytes.get(marker_len) {
-        None => return Some((kind, marker_len)),
-        Some(b' ' | b'\t') => {}
-        Some(_) => return None,
-    }
-    let len = marker_len + 1;
-    let tail = &bytes[len..];
-    let is_task = tail.len() >= 3
-        && tail[0] == b'['
-        && matches!(tail[1], b' ' | b'x' | b'X')
-        && tail[2] == b']'
-        && matches!(tail.get(3), None | Some(b' ' | b'\t'));
-    if is_task {
-        Some((ListMarker::Task, len + 3 + usize::from(tail.len() > 3)))
-    } else {
-        Some((kind, len))
-    }
-}
-
-fn leading_digits(bytes: &[u8]) -> usize {
-    bytes.iter().take_while(|b| b.is_ascii_digit()).count()
-}
-
-fn parse_heading(rest: &str) -> Option<(u8, usize)> {
-    let hashes = leading_run(rest, b'#');
-    if !(1..=6).contains(&hashes) {
-        return None;
-    }
-    let level = u8::try_from(hashes).ok()?;
-    match rest.as_bytes().get(hashes) {
-        None => Some((level, hashes)),
-        Some(b' ' | b'\t') => Some((level, hashes + 1)),
-        Some(_) => None,
-    }
-}
-
-/// Lines touched by `selection`. A non-empty selection ending right at the
-/// start of a line does not include that line, matching how editors treat
-/// a selection of whole lines.
-fn covered_lines(text: &str, selection: &Range<usize>) -> Vec<LineInfo> {
-    let mut start = text[..selection.start].rfind('\n').map_or(0, |i| i + 1);
-    let last = if selection.end > selection.start && text[..selection.end].ends_with('\n') {
-        selection.end - 1
-    } else {
-        selection.end
-    };
-
-    let mut lines = Vec::new();
-    loop {
-        let newline = text[start..].find('\n').map(|i| start + i);
-        let end = match newline {
-            Some(i) if i > start && text.as_bytes()[i - 1] == b'\r' => i - 1,
-            Some(i) => i,
-            None => text.len(),
-        };
-        lines.push(LineInfo::parse(text, start..end));
-        match newline {
-            Some(i) if i < last => start = i + 1,
-            _ => break,
-        }
-    }
-    lines
-}
-
 /// Lines an action applies to: the non-blank ones, or all of them when every
 /// line is blank (so a cursor on an empty line still gets a marker).
 fn target_lines(lines: &[LineInfo]) -> Vec<&LineInfo> {
@@ -923,6 +704,13 @@ fn target_lines(lines: &[LineInfo]) -> Vec<&LineInfo> {
     } else {
         non_blank
     }
+}
+
+/// The level of the heading at `position`, if there is one.
+pub fn heading_level(text: &str, position: usize) -> Option<u8> {
+    let position = text.floor_char_boundary(position);
+    let lines = covered_lines(text, &(position..position));
+    lines.first()?.heading.map(|(level, _)| level)
 }
 
 fn toggle_heading(text: &str, selection: Range<usize>, level: u8) -> (String, Range<usize>) {
@@ -1059,17 +847,6 @@ impl Nesting {
             children: 0,
         });
     }
-}
-
-/// Width of indentation, with tab stops every four columns as in CommonMark.
-fn columns(indentation: &str) -> usize {
-    indentation.chars().fold(0, |column, c| {
-        if c == '\t' {
-            column + 4 - column % 4
-        } else {
-            column + 1
-        }
-    })
 }
 
 fn toggle_blockquote(text: &str, selection: Range<usize>) -> (String, Range<usize>) {
@@ -1273,6 +1050,36 @@ fn insert_table(text: &str, selection: Range<usize>) -> (String, Range<usize>) {
     let insert = format!("{prefix}{table}{suffix}");
     let cursor = range.start + prefix.len() + FIRST_CELL_OFFSET;
     (splice(text, range, &insert), cursor..cursor)
+}
+
+/// Puts the touched lines into a section with a title that is still to be
+/// written.
+fn wrap_in_section(text: &str, selection: Range<usize>) -> (String, Range<usize>) {
+    let lines = covered_lines(text, &selection);
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+        return (text.to_owned(), selection);
+    };
+    let eol = line_ending(text);
+    // What keeps it in the same quote or list item.
+    let prefix = &text[first.range.start..first.range.start + first.head];
+    let empty = prefix.trim_end();
+    let title = format!("{prefix}<details>{eol}{prefix}<summary>");
+    let open = format!("{title}</summary>{eol}{empty}{eol}");
+    // Markdown only starts again after an empty line.
+    let behind = last.range.end + break_len_after(text, last.range.end);
+    let next_line = text[behind..].lines().next().unwrap_or_default();
+    let gap = if next_line.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{eol}{empty}")
+    };
+    let close = format!("{eol}{empty}{eol}{prefix}</details>{gap}");
+    let edits = [
+        Edit::new(first.range.start..first.range.start, open),
+        Edit::new(last.range.end..last.range.end, close),
+    ];
+    let cursor = first.range.start + title.len();
+    (apply_edits(text, &edits), cursor..cursor)
 }
 
 #[cfg(test)]
@@ -1488,6 +1295,17 @@ mod tests {
     }
 
     #[test]
+    fn the_level_is_that_of_the_line_with_the_cursor() {
+        let text = "# one\n> ### 三\n- ## two\ntext\n#tag";
+        let level = |line: &str| heading_level(text, text.find(line).expect("line") + line.len());
+        assert_eq!(level("# one"), Some(1));
+        assert_eq!(level("> ### 三"), Some(3));
+        assert_eq!(level("- ## two"), Some(2));
+        assert_eq!(level("text"), None);
+        assert_eq!(level("#tag"), None);
+    }
+
+    #[test]
     fn heading_cursor_inside_marker_moves_to_content() {
         assert_eq!(run("#|# title", FormatAction::Heading(2)), "|title");
         assert_eq!(run("#|# title", FormatAction::Heading(1)), "# |title");
@@ -1622,6 +1440,31 @@ mod tests {
 
     fn mark_first_cell(table: &str) -> String {
         format!("| |{}", &table[2..])
+    }
+
+    #[test]
+    fn a_section_goes_around_the_lines() {
+        for (marked, expected) in [
+            ("|", "<details>\n<summary>|</summary>\n\n\n\n</details>"),
+            (
+                "a\n\nb [b\n\n- c] c\nd",
+                "a\n\n<details>\n<summary>|</summary>\n\nb b\n\n- c c\n\n</details>\n\nd",
+            ),
+            (
+                "a|\r\n\r\nb",
+                "<details>\r\n<summary>|</summary>\r\n\r\na\r\n\r\n</details>\r\n\r\nb",
+            ),
+            (
+                "> a\n> b|\n> c",
+                "> a\n> <details>\n> <summary>|</summary>\n>\n> b\n>\n> </details>\n>\n> c",
+            ),
+            (
+                "- a\n  - b|\n- c",
+                "- a\n  <details>\n  <summary>|</summary>\n\n  - b\n\n  </details>\n\n- c",
+            ),
+        ] {
+            assert_eq!(run(marked, FormatAction::Section), expected, "{marked}");
+        }
     }
 
     #[test]

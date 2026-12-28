@@ -1,30 +1,26 @@
 //! The files of boards, and boards as JSON Canvas files of other programs.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
-use super::fs_store::{image_extension, is_safe_image_file_name, note_from_file, read_bounded};
+use super::fs_store::{image_extension, note_from_file, read_bounded};
 use super::{
-    BOARDS_DIR_NAME, DeleteMode, FsNoteStore, IMAGES_DIR_NAME, MAX_IMAGE_BYTES, MAX_IMPORT_BYTES,
+    BOARDS_DIR_NAME, DeleteMode, FsNoteStore, MAX_IMAGE_BYTES, MAX_IMPORT_BYTES, create_folder,
     file_stem_for, json_keeping_unknown_fields, remove_file, strip_bom, write_atomic,
 };
 use crate::boards::json_canvas::{Canvas, Content, EXTENSION, Edge, Node, NoteFile};
 use crate::boards::{Board, BoardId, Card, shortened};
 use crate::error::{CoreError, Result};
 use crate::links::{LinkDirection, LinkGraph, LinkedPair};
-use crate::markdown::extract_local_images;
 use crate::model::{CategoryName, Note, NoteId};
 
 /// Version written into every file, for future migrations.
 const SCHEMA_VERSION: u32 = 1;
 /// The folder by which Obsidian knows a vault. The paths in its canvas files begin there.
 const VAULT_MARKER: &str = ".obsidian";
-/// How many folders of the same name an export makes, one next to the other.
-const MAX_SAME_NAMES: usize = 1_000;
 
 #[derive(Serialize)]
 struct BoardFile<'a> {
@@ -166,37 +162,17 @@ impl FsNoteStore {
         stem: &str,
     ) -> Result<PathBuf> {
         let base = path_in_vault(folder);
-        let mut names = HashSet::new();
-        let mut files = HashMap::new();
-        let mut images = HashSet::new();
-        for note in notes {
-            let name = unique_name(&file_stem_for(&note.display_title("")), &mut names);
-            write_atomic(&folder.join(&name), note.body.as_bytes())?;
-            files.insert(
-                note.id,
-                NoteFile {
-                    path: format!("{base}{name}"),
-                    color: note.color,
-                },
-            );
-            images.extend(extract_local_images(&note.body));
-        }
-        for image in images {
-            // One that is missing or no image at all is missing in the app as well.
-            let Ok(from) = self.resolve_image_path(&image) else {
-                continue;
+        let names = self.write_notes(notes, folder)?;
+        let files = notes.iter().zip(names).map(|(note, name)| {
+            let file = NoteFile {
+                path: format!("{base}{name}"),
+                color: note.color,
             };
-            let (Some(name), Ok(bytes)) = (
-                from.file_name(),
-                read_bounded(&from, "image", MAX_IMAGE_BYTES),
-            ) else {
-                continue;
-            };
-            write_atomic(&folder.join(IMAGES_DIR_NAME).join(name), &bytes)?;
-        }
+            (note.id, file)
+        });
 
         let path = folder.join(format!("{stem}.{EXTENSION}"));
-        let canvas = Canvas::of(board, &files, links);
+        let canvas = Canvas::of(board, &files.collect(), links);
         let json = serde_json::to_vec_pretty(&canvas).map_err(|e| CoreError::json(&path, e))?;
         write_atomic(&path, &json)?;
         Ok(path)
@@ -337,7 +313,7 @@ impl CanvasImport<'_> {
         };
         self.by_node.insert(node.id.clone(), note);
         let area = node.area();
-        self.board.add_cards([Card { note, area }])
+        self.board.add_cards([Card { note, area, .. }])
     }
 
     /// The note for `node`: the one that is there already, if that says the same as `new`.
@@ -371,31 +347,10 @@ impl CanvasImport<'_> {
                 tracing::warn!(path = %path.display(), %error, "leaving out a file of a canvas");
             })
             .ok()?;
-        self.take_images(&new.body);
+        self.store.take_images(&new.body, &self.files.folder);
         let note = self.note(node, new);
         self.by_file.insert(path, note);
         Some(note)
-    }
-
-    /// Copies the images that a note of an exported board shows, unless they are here.
-    fn take_images(&self, body: &str) {
-        for image in extract_local_images(body) {
-            let Ok(to) = self.store.resolve_image_path(&image) else {
-                continue;
-            };
-            let Some(name) = to.file_name().and_then(OsStr::to_str) else {
-                continue;
-            };
-            let from = self.files.folder.join(IMAGES_DIR_NAME).join(name);
-            if to.exists() || !is_safe_image_file_name(name) || !from.is_file() {
-                continue;
-            }
-            let copied = read_bounded(&from, "image", MAX_IMAGE_BYTES)
-                .and_then(|bytes| self.store.keep_image(name, &bytes));
-            if let Err(error) = copied {
-                tracing::warn!(path = %from.display(), %error, "leaving out an image of a canvas");
-            }
-        }
     }
 
     fn add_edge(&mut self, edge: &Edge, graph: &LinkGraph, new_links: &mut Vec<NewLink>) {
@@ -488,42 +443,6 @@ fn path_in_vault(folder: &Path) -> String {
     path
 }
 
-/// Makes a folder in `into` that is named `name`, or `name 2` if there is one already.
-fn create_folder(into: &Path, name: &str) -> Result<PathBuf> {
-    std::fs::create_dir_all(into).map_err(|e| CoreError::io(into, e))?;
-    let mut last = None;
-    for number in 1..=MAX_SAME_NAMES {
-        let folder = into.join(numbered(name, number));
-        match std::fs::create_dir(&folder) {
-            Ok(()) => return Ok(folder),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => last = Some((folder, e)),
-            Err(e) => return Err(CoreError::io(&folder, e)),
-        }
-    }
-    let (folder, error) = last.unwrap_or_else(|| (into.to_owned(), ErrorKind::Other.into()));
-    Err(CoreError::io(folder, error))
-}
-
-/// `stem` as the name of a Markdown file that is not in `names` yet, which can be on a
-/// disk that does not tell capital letters from small ones.
-fn unique_name(stem: &str, names: &mut HashSet<String>) -> String {
-    let mut number = 1;
-    loop {
-        let name = format!("{}.md", numbered(stem, number));
-        if names.insert(name.to_lowercase()) {
-            return name;
-        }
-        number += 1;
-    }
-}
-
-fn numbered(name: &str, number: usize) -> String {
-    match number {
-        1 => name.to_owned(),
-        _ => format!("{name} {number}"),
-    }
-}
-
 /// The board that a file belongs to, by its name. `None` for anything else in the folder.
 fn board_id_of(path: &Path) -> Option<BoardId> {
     let id: BoardId = path
@@ -569,6 +488,7 @@ mod tests {
     use super::*;
     use crate::boards::Area;
     use crate::links::LinkOrigin;
+    use crate::markdown::extract_local_images;
     use crate::model::NoteColor;
     use crate::storage::NoteStore as _;
 
@@ -590,6 +510,7 @@ mod tests {
         let cards = notes.iter().enumerate().map(|(index, note)| Card {
             note: note.id,
             area: Area::new(index as f32 * 300., 0., 200., 100.),
+            ..
         });
         board.add_cards(cards).expect("room");
         store.create_board(&board).expect("create");

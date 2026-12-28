@@ -3,7 +3,8 @@
 //! Monitors a data directory recursively via [`notify::RecommendedWatcher`],
 //! filters events down to tracked note/metadata/category files, and debounces
 //! bursts into coalesced [`WatchEvent::DataChanged`] notifications that the
-//! app's platform event pump can poll without blocking.
+//! app's platform event pump can poll without blocking. [`Changes`] says which
+//! files they are about.
 //!
 //! Tracked paths (relative to the watched data directory):
 //! - `notes/<name>.md` (non-hidden, direct children of `notes/`)
@@ -12,7 +13,9 @@
 //! - `categories.json` and `tile_groups.json` at the root
 //!
 //! Creating, removing or renaming `notes/`, `meta/` or `boards/` itself also
-//! counts, so swapping a whole directory in (restoring a backup) is noticed.
+//! counts, so swapping a whole directory in (restoring a backup) is noticed. So
+//! does anything that appears in `deleted/`: the trash of the system puts notes
+//! back there.
 //!
 //! Lock files (`.floret.lock`), migration markers (`.floret-moved`), first-run
 //! markers (`.seeded`), atomic-write temp files (`*.tmp`, `.floret-*`),
@@ -23,9 +26,12 @@
 //! being watched, re-establishes the watch when it is not (waiting for the
 //! directory to reappear if necessary) and then reports one change.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, TrySendError};
+use std::sync::nonpoison::Mutex;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -63,6 +69,23 @@ pub enum WatchEvent {
     DataChanged,
 }
 
+/// What has changed in the watched data directory.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Changes {
+    /// The tracked files that the system has named.
+    pub files: HashSet<PathBuf>,
+    /// Whether any other file may have changed as well: the system has lost count,
+    /// or a whole directory is another one now.
+    pub is_incomplete: bool,
+}
+
+impl Changes {
+    fn add(&mut self, other: Self) {
+        self.files.extend(other.files);
+        self.is_incomplete |= other.is_incomplete;
+    }
+}
+
 /// Configuration for [`DataDirWatcher`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WatchConfig {
@@ -91,6 +114,9 @@ pub struct DataDirWatcher {
     watched_dir: PathBuf,
     debounce: Duration,
     events: mpsc::Receiver<WatchEvent>,
+    /// Everything since the last [`Self::drain`]. A change is here before the
+    /// event that tells about it.
+    changes: Arc<Mutex<Changes>>,
     stop_tx: Option<mpsc::Sender<Signal>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -133,9 +159,14 @@ impl DataDirWatcher {
         // unpolled consumer never accumulates an unbounded backlog.
         let (out_tx, out_rx) = mpsc::sync_channel::<WatchEvent>(1);
 
+        let changes = Arc::default();
         // Established here rather than on the worker so that failures reach
         // the caller.
-        let mut supervisor = Supervisor::new(watched_dir.clone(), signal_tx.clone())?;
+        let reports = Reports {
+            signals: signal_tx.clone(),
+            changes: Arc::clone(&changes),
+        };
+        let mut supervisor = Supervisor::new(watched_dir.clone(), reports)?;
 
         let debounce = config.debounce;
         let worker = thread::Builder::new()
@@ -160,6 +191,7 @@ impl DataDirWatcher {
             watched_dir,
             debounce,
             events: out_rx,
+            changes,
             stop_tx: Some(signal_tx),
             worker: Some(worker),
         })
@@ -175,16 +207,16 @@ impl DataDirWatcher {
         self.events.try_recv().ok()
     }
 
-    /// Drains all pending events and returns `true` if at least one
+    /// Drains all pending events and returns what has changed if at least one
     /// [`WatchEvent::DataChanged`] arrived since the last poll.
-    pub fn drain(&self) -> bool {
+    pub fn drain(&self) -> Option<Changes> {
         let mut changed = false;
         while let Ok(event) = self.events.try_recv() {
             match event {
                 WatchEvent::DataChanged => changed = true,
             }
         }
-        changed
+        changed.then(|| std::mem::take(&mut *self.changes.lock()))
     }
 }
 
@@ -228,16 +260,30 @@ fn watch_recursive_with_retry(watcher: &mut RecommendedWatcher, path: &Path) -> 
     unreachable!("retry loop always returns on final attempt")
 }
 
-/// Starts a recursive watch on `dir` that reports through `signals`.
-fn start_watch(
-    dir: &Path,
-    signals: &mpsc::Sender<Signal>,
-    generation: u64,
-) -> Result<RecommendedWatcher> {
+/// Where a watch tells what it sees.
+#[derive(Clone)]
+struct Reports {
+    signals: mpsc::Sender<Signal>,
+    changes: Arc<Mutex<Changes>>,
+}
+
+impl Reports {
+    fn changed(&self, changes: Changes) {
+        self.changes.lock().add(changes);
+        let _ = self.signals.send(Signal::Activity);
+    }
+
+    fn lost(&self, generation: u64) {
+        let _ = self.signals.send(Signal::Lost { generation });
+    }
+}
+
+/// Starts a recursive watch on `dir`.
+fn start_watch(dir: &Path, reports: &Reports, generation: u64) -> Result<RecommendedWatcher> {
     let canonical_root = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let raw_root = dir.to_path_buf();
     let cb_canonical = canonical_root.clone();
-    let tx = signals.clone();
+    let reports = reports.clone();
     // Request only create/remove/modify events so Linux inotify does not
     // wake up on read-only opens/closes when Floret itself reloads notes.
     let notify_config = Config::default().with_event_kinds(EventKindMask::CORE);
@@ -246,21 +292,21 @@ fn start_watch(
             Ok(event) => {
                 if is_root_lost_event(&cb_canonical, &raw_root, &event) {
                     tracing::debug!(kind = ?event.kind, "data directory removed or renamed");
-                    let _ = tx.send(Signal::Lost { generation });
-                } else if is_relevant_event(&cb_canonical, &raw_root, &event) {
+                    reports.lost(generation);
+                } else if let Some(changes) = changes_in(&cb_canonical, &raw_root, &event) {
                     tracing::trace!(
                         kind = ?event.kind,
                         paths = ?event.paths,
                         rescan = event.need_rescan(),
                         "relevant data directory event"
                     );
-                    let _ = tx.send(Signal::Activity);
+                    reports.changed(changes);
                 }
             }
             Err(error) => {
                 tracing::warn!(%error, "filesystem watcher reported an error");
                 if is_fatal_error(&cb_canonical, &raw_root, &error) {
-                    let _ = tx.send(Signal::Lost { generation });
+                    reports.lost(generation);
                 }
             }
         },
@@ -274,7 +320,7 @@ fn start_watch(
 /// replacement. Driven by the worker thread.
 struct Supervisor {
     dir: PathBuf,
-    signals: mpsc::Sender<Signal>,
+    reports: Reports,
     /// `None` while the watch is lost.
     watcher: Option<RecommendedWatcher>,
     /// The directory `watcher` was started on.
@@ -287,14 +333,14 @@ struct Supervisor {
 }
 
 impl Supervisor {
-    fn new(dir: PathBuf, signals: mpsc::Sender<Signal>) -> Result<Self> {
+    fn new(dir: PathBuf, reports: Reports) -> Result<Self> {
         // Read before watching: a swap in between then shows up as a mismatch.
         let identity = directory_identity(&dir);
-        let watcher = start_watch(&dir, &signals, 0)?;
+        let watcher = start_watch(&dir, &reports, 0)?;
         let now = Instant::now();
         Ok(Self {
             dir,
-            signals,
+            reports,
             watcher: Some(watcher),
             identity,
             generation: 0,
@@ -345,9 +391,10 @@ impl Supervisor {
             return false;
         }
         self.generation += 1;
-        match start_watch(&self.dir, &self.signals, self.generation) {
+        match start_watch(&self.dir, &self.reports, self.generation) {
             Ok(watcher) => {
                 tracing::info!(dir = %self.dir.display(), "re-established the data directory watch");
+                self.reports.changes.lock().is_incomplete = true;
                 self.watcher = Some(watcher);
                 self.identity = identity;
                 self.established_at = Instant::now();
@@ -485,20 +532,41 @@ fn emit_change(out_tx: &mpsc::SyncSender<WatchEvent>) -> bool {
     }
 }
 
-fn is_relevant_event(canonical_root: &Path, raw_root: &Path, event: &notify::Event) -> bool {
+/// What has changed according to `event`, or `None` if Floret reads nothing of that.
+fn changes_in(canonical_root: &Path, raw_root: &Path, event: &notify::Event) -> Option<Changes> {
     // Kernel/backend overflow notices may carry no paths; always trigger a
     // reload so bulk external changes are never silently missed.
     if event.need_rescan() {
-        return true;
+        return Some(Changes {
+            is_incomplete: true,
+            ..Changes::default()
+        });
     }
     if !is_relevant_event_kind(event.kind) {
-        return false;
+        return None;
     }
-    let may_swap_directory = is_entry_change(event.kind);
-    event.paths.iter().any(|path| {
-        [canonical_root, raw_root].into_iter().any(|root| {
-            is_relevant_path(root, path) || (may_swap_directory && is_tracked_dir(root, path))
-        })
+    let under_root = |path: &Path, is: fn(&Path, &Path) -> bool| {
+        [canonical_root, raw_root]
+            .into_iter()
+            .any(|root| is(root, path))
+    };
+    let named = event.paths.iter();
+    let files: HashSet<PathBuf> = named
+        .filter(|path| under_root(path, is_relevant_path))
+        .cloned()
+        .collect();
+    let entries = if is_entry_change(event.kind) {
+        event.paths.as_slice()
+    } else {
+        &[]
+    };
+    let is_incomplete = entries.iter().any(|path| under_root(path, is_tracked_dir));
+    // A note from the trash is not where it belongs yet. When it is, that is a change
+    // of its own.
+    let is_restored = entries.iter().any(|path| under_root(path, is_restored));
+    (is_incomplete || is_restored || !files.is_empty()).then_some(Changes {
+        files,
+        is_incomplete,
     })
 }
 
@@ -545,6 +613,15 @@ fn is_fatal_error(canonical_root: &Path, raw_root: &Path, error: &notify::Error)
 fn is_tracked_dir(root: &Path, path: &Path) -> bool {
     matches_under(root, path, |segments| {
         matches!(segments, ["notes" | "meta" | "boards"])
+    })
+}
+
+/// Whether `path` is where a note from the trash of the system comes back to.
+/// `<root>/deleted` itself counts, too: what is put into a folder that is new may be there
+/// before that is watched.
+fn is_restored(root: &Path, path: &Path) -> bool {
+    matches_under(root, path, |segments| {
+        matches!(segments, ["deleted"] | ["deleted", _])
     })
 }
 
@@ -737,7 +814,6 @@ fn strip_segments<'a, 'b>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use notify::event::{
@@ -943,7 +1019,11 @@ mod tests {
         ];
         for kind in accepted_kinds {
             let event = notify::Event::new(kind).add_path(note_path.clone());
-            assert!(is_relevant_event(root, root, &event), "expected {kind:?}");
+            let named = Changes {
+                files: HashSet::from([note_path.clone()]),
+                is_incomplete: false,
+            };
+            assert_eq!(changes_in(root, root, &event), Some(named), "{kind:?}");
         }
 
         let ignored_kinds = [
@@ -955,12 +1035,51 @@ mod tests {
         ];
         for kind in ignored_kinds {
             let event = notify::Event::new(kind).add_path(note_path.clone());
-            assert!(!is_relevant_event(root, root, &event), "ignored {kind:?}");
+            assert_eq!(changes_in(root, root, &event), None, "ignored {kind:?}");
         }
 
         // Rescan events have no paths and must always trigger a reload.
         let rescan = notify::Event::new(EventKind::Other).set_flag(Flag::Rescan);
-        assert!(is_relevant_event(root, root, &rescan));
+        let anything = Changes {
+            files: HashSet::new(),
+            is_incomplete: true,
+        };
+        assert_eq!(changes_in(root, root, &rescan), Some(anything));
+    }
+
+    #[test]
+    fn a_rename_names_only_the_file_that_is_tracked() {
+        let root = Path::new("/data/floret");
+        let note = PathBuf::from("/data/floret/notes/abc.md");
+        let event = notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+            .add_path(PathBuf::from("/data/floret/notes/.floret-1.tmp"))
+            .add_path(note.clone());
+        let changes = changes_in(root, root, &event).expect("relevant");
+        assert_eq!(changes.files, HashSet::from([note]));
+        assert!(!changes.is_incomplete);
+    }
+
+    #[test]
+    fn a_note_that_comes_back_from_the_trash_counts() {
+        let root = Path::new("/data/floret");
+        let counts = |kind: EventKind, path: &str| {
+            let event = notify::Event::new(kind).add_path(PathBuf::from(path));
+            let changes = changes_in(root, root, &event);
+            // The other notes stay as they are.
+            assert!(
+                changes
+                    .as_ref()
+                    .is_none_or(|changes| *changes == Changes::default())
+            );
+            changes.is_some()
+        };
+        let created = EventKind::Create(CreateKind::Folder);
+        assert!(counts(created, "/data/floret/deleted"));
+        assert!(counts(created, "/data/floret/deleted/Milk"));
+        assert!(!counts(created, "/data/floret/deleted/Milk/abc.md"));
+        assert!(!counts(created, "/data/floret/other/Milk"));
+        let modified = EventKind::Modify(ModifyKind::Data(DataChange::Content));
+        assert!(!counts(modified, "/data/floret/deleted/Milk"));
     }
 
     #[test]
@@ -1044,7 +1163,7 @@ mod tests {
         ];
         let relevant = |kind, path: &str| {
             let event = notify::Event::new(kind).add_path(PathBuf::from(path));
-            is_relevant_event(root, root, &event)
+            changes_in(root, root, &event).is_some_and(|changes| changes.is_incomplete)
         };
 
         for dir in ["/data/floret/notes", "/data/floret/meta"] {

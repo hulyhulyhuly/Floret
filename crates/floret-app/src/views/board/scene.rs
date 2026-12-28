@@ -212,6 +212,8 @@ pub(super) struct Scene {
     pub lines: Arc<Vec<Line>>,
     /// Those in front last.
     pub cards: Vec<(NoteId, Area)>,
+    /// The cards that are as large as their notes.
+    pub whole: HashSet<NoteId>,
 }
 
 impl Scene {
@@ -244,6 +246,9 @@ impl Scene {
             })
             .collect();
         cards.sort_by_key(|(note, _)| chosen.contains(note));
+        let whole = board.cards().iter();
+        let whole = whole.filter(|card| card.size_before.is_some());
+        let whole = whole.map(|card| card.note).collect();
         let places: HashMap<_, _> = cards.iter().copied().collect();
         let lines = links
             .iter()
@@ -259,6 +264,7 @@ impl Scene {
             frames,
             lines: Arc::new(lines),
             cards,
+            whole,
         }
     }
 
@@ -448,6 +454,7 @@ mod tests {
         let cards = notes.iter().zip(places).map(|(note, (x, y))| Card {
             note: *note,
             area: Area::new(x, y, 200., 100.),
+            ..
         });
         board.add_cards(cards).expect("room");
         (board, notes)

@@ -1,5 +1,6 @@
 //! The About window: emblem, version, tagline, license, source and credits.
 
+use floret_core::HELP_URL;
 use floret_core::i18n::TextKey;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -20,6 +21,7 @@ use crate::views::{centered_window_options, open_in_slot, rescaled_window_size};
 /// Where the source lives; from the workspace manifest.
 const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
 const LICENSE_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/LICENSE");
+
 /// The project whose design Floret's look follows (MIT licensed).
 const FLORAL_NOTEPAPER_URL: &str = "https://github.com/Achilng/floral-notepaper";
 const TECH_BADGES: [&str; 3] = ["Pure Rust", "GPUI", "Zero WebView"];
@@ -191,6 +193,12 @@ fn about_content(theme: &Theme, cx: &App) -> Div {
                 .pt_1()
                 .gap_1()
                 .justify_center()
+                .child(link_button(
+                    "about-help",
+                    Lucide::CircleQuestionMark,
+                    tr_app(cx, AppText::Help),
+                    HELP_URL,
+                ))
                 .child(link_button(
                     "about-source",
                     Lucide::Github,

@@ -1,18 +1,24 @@
 //! What the board does under the pointer and with keys, in a real window.
 
-use floret_core::boards::{Area, Board, CARD_SIZE, Camera, Card, CardSide, MIN_ITEM_SIZE};
+use floret_core::boards::{
+    Area, Board, CARD_SIZE, Camera, Card, CardSide, MAX_ZOOM, MIN_ITEM_SIZE, MIN_ZOOM,
+};
 use floret_core::groups::GroupLayout;
 use floret_core::storage::DeleteMode;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::text::CaretAffinity;
 use gpui_kit::{
-    AppContext as _, Modifiers, MouseButton, MouseDownEvent, TestAppContext, VisualTestContext,
-    point,
+    AppContext as _, Bounds, ClipboardItem, Image, ImageFormat, Modifiers, MouseButton,
+    MouseDownEvent, Pixels, TestAppContext, VisualTestContext, point,
 };
 
 use super::GRID;
+use super::cards::{MAX_SMALL_TEXTS, MIN_TILE_ZOOM};
 use super::scene::Selection;
 use super::testing::{Shown, card_at};
-use crate::test_app::{bounds, close, press};
+use crate::actions::{CloseNoteBesideBoard, TogglePinNote};
+use crate::open_board::HistoryStep;
+use crate::test_app::{bounds, close, drop_files, press};
 
 const NONE: Modifiers = Modifiers {
     control: false,
@@ -210,6 +216,378 @@ fn a_card_gets_another_size_by_its_corner(cx: &mut TestAppContext) {
     assert_eq!(shown.area(0, cx), Area::new(0., 0., width, height));
 }
 
+// ----- Cards as large as their notes -----------------------------------------
+
+/// Double-clicks the lower right corner of a card, with so little zoom that it is in sight.
+fn double_click_corner(shown: &Shown, index: usize, cx: &mut TestAppContext) {
+    look_at(shown, index, MIN_TILE_ZOOM, cx);
+    let card = shown.area(index, cx);
+    shown.double_click((card.right() - 4., card.bottom() - 4.), cx);
+    shown.rest(cx);
+}
+
+/// Shows the upper left corner of a card, at a zoom.
+fn look_at(shown: &Shown, index: usize, zoom: f32, cx: &mut TestAppContext) {
+    let Area { x, y, .. } = shown.area(index, cx);
+    let camera = Camera { x, y, zoom, .. };
+    shown.call(|view, _, cx| view.look_at(camera, cx), cx);
+}
+
+/// Where a card is in the window, and all of its text, if it has any.
+fn card_and_text(
+    shown: &Shown,
+    index: usize,
+    cx: &mut TestAppContext,
+) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
+    let id = shown.app.notes[index];
+    let mut bounds_of = |name: String| bounds(shown.window, name.leak(), cx);
+    let card = bounds_of(format!("card-{id}")).expect("in sight");
+    (card, bounds_of(format!("card-text-{id}")))
+}
+
+/// Whether nothing of a note is cut off on its card, at any zoom that it can be read at.
+fn shows_everything(shown: &Shown, index: usize, cx: &mut TestAppContext) -> bool {
+    [MIN_TILE_ZOOM, 0.6, 0.75, 0.9, 1., 1.3, MAX_ZOOM]
+        .into_iter()
+        .all(|zoom| {
+            look_at(shown, index, zoom, cx);
+            let (card, text) = card_and_text(shown, index, cx);
+            text.expect("a text").bottom() <= card.bottom()
+        })
+}
+
+#[gpui_kit::test]
+fn a_double_click_on_its_corner_makes_a_card_as_large_as_its_note(cx: &mut TestAppContext) {
+    let long = format!("# Long\n\n{}", "- a point\n".repeat(30));
+    let shown = Shown::start(&[&long, "# Short\n\nA line."], &PLACES, cx);
+    let before = shown.area(0, cx);
+    assert!(!shows_everything(&shown, 0, cx));
+    double_click_corner(&shown, 0, cx);
+    let after = shown.area(0, cx);
+    assert!(shows_everything(&shown, 0, cx));
+    assert!(after.height > 3. * before.height, "{after:?}");
+    assert_eq!(after.width, before.width, "wide enough already");
+
+    // Another one brings the earlier size back.
+    double_click_corner(&shown, 0, cx);
+    assert_eq!(shown.area(0, cx), before);
+    for area in [after, before] {
+        shown.keys("secondary-z", cx);
+        assert_eq!(shown.area(0, cx), area);
+    }
+
+    // It takes away room that a note does not need, too.
+    double_click_corner(&shown, 1, cx);
+    let small = shown.area(1, cx);
+    assert!(small.height < CARD_SIZE.1 / 2., "{small:?}");
+    assert!(shows_everything(&shown, 1, cx));
+}
+
+#[gpui_kit::test]
+fn a_card_gets_as_wide_as_the_lines_of_its_note(cx: &mut TestAppContext) {
+    let line = "A line that is a bit longer than a card is wide";
+    let table = "| One | Two |\n|---|---|\n| some words | and quite a few more here |\n";
+    // So long that `TextView` reads it on another thread.
+    let prose = "A lot to read. ".repeat(400);
+    let bodies = [line, table, &prose].map(|text| format!("# A\n\n{text}"));
+    let shown = Shown::start(&bodies.each_ref().map(String::as_str), &PLACES, cx);
+    let mut fitted_width = |index| {
+        double_click_corner(&shown, index, cx);
+        assert!(shows_everything(&shown, index, cx), "{index}");
+        shown.area(index, cx).width
+    };
+    let [line, table, prose] = [0, 1, 2].map(&mut fitted_width);
+    assert!(CARD_SIZE.0 < line && line < prose, "{line}");
+    assert!(CARD_SIZE.0 < table && table < prose, "{table}");
+    // Nobody likes to read lines that are longer than that.
+    assert!((700. ..800.).contains(&prose), "{prose}");
+
+    // One that has been made wider stays that wide.
+    let wide = Area::new(0., 300., 1_000., 100.);
+    shown.change(|board| board.resize_card(shown.app.notes[2], wide), cx);
+    double_click_corner(&shown, 2, cx);
+    let area = shown.area(2, cx);
+    assert!(
+        area.width == wide.width && area.height > wide.height,
+        "{area:?}"
+    );
+    assert!(shows_everything(&shown, 2, cx));
+}
+
+#[gpui_kit::test]
+fn a_card_goes_back_to_the_size_that_somebody_gave_it(cx: &mut TestAppContext) {
+    let long = "A line\n\n".repeat(20);
+    let shown = Shown::start(&[&long], &PLACES, cx);
+    double_click_corner(&shown, 0, cx);
+    let whole = shown.area(0, cx);
+    let corner = (whole.right() - 4., whole.bottom() - 4.);
+    shown.drag(corner, (corner.0 + 50., corner.1 - 100.), NONE, cx);
+    let given = shown.area(0, cx);
+    assert_eq!(given.height, whole.height - 100.);
+    double_click_corner(&shown, 0, cx);
+    assert_eq!(
+        shown.area(0, cx),
+        Area {
+            height: whole.height,
+            ..given
+        }
+    );
+    double_click_corner(&shown, 0, cx);
+    assert_eq!(shown.area(0, cx), given);
+
+    // It remembers that also after it was closed.
+    double_click_corner(&shown, 0, cx);
+    close(shown.window, cx);
+    let shown = shown.in_window_again(cx);
+    assert_eq!(shown.area(0, cx).height, whole.height);
+    double_click_corner(&shown, 0, cx);
+    assert_eq!(shown.area(0, cx), given);
+}
+
+#[gpui_kit::test]
+fn several_cards_become_as_large_as_their_notes_at_once(cx: &mut TestAppContext) {
+    let long = |count| "A line\n\n".repeat(count);
+    let shown = Shown::start(&[&long(20), &long(30)], &PLACES, cx);
+    let notes = shown.app.notes.clone();
+    let heights = |cx: &TestAppContext| [0, 1].map(|index| shown.area(index, cx).height);
+    let toggle = |cx: &mut TestAppContext| {
+        shown.call(|view, _, cx| view.toggle_whole_cards(&notes, cx), cx);
+        shown.rest(cx);
+    };
+    let before = heights(cx);
+    toggle(cx);
+    let whole = heights(cx);
+    assert!(before[0] < whole[0] && whole[0] < whole[1], "{whole:?}");
+    assert!(
+        [0, 1]
+            .into_iter()
+            .all(|ix| shows_everything(&shown, ix, cx))
+    );
+
+    // One of them has another size again, so both of them get as large as their notes.
+    double_click_corner(&shown, 0, cx);
+    toggle(cx);
+    assert_eq!(heights(cx), whole);
+    toggle(cx);
+    assert_eq!(heights(cx), before);
+    shown.keys("secondary-z", cx);
+    assert_eq!(heights(cx), whole, "one step for both of them");
+}
+
+#[gpui_kit::test]
+fn a_card_that_shows_all_of_its_note_gets_higher_and_lower_with_that(cx: &mut TestAppContext) {
+    let text = |count| format!("# A\n\n{}", "A line\n\n".repeat(count));
+    let shown = Shown::start(&[&text(20), &text(20)], &PLACES, cx);
+    double_click_corner(&shown, 0, cx);
+    let stored = shown.board(cx);
+    let height = |index: usize, cx: &mut TestAppContext| {
+        let view = shown.view(cx);
+        let note = shown.app.notes[index];
+        view.read_with(cx, |view, _| view.scene.card(note).expect("a card").height)
+    };
+    let before = height(0, cx);
+    let mut heights = Vec::new();
+    // Near and from far away.
+    for (count, zoom) in [(40, 1.), (3, 0.3), (20, 0.8)] {
+        look_at(&shown, 0, zoom, cx);
+        for note in &shown.app.notes[..2] {
+            shown.app.edit_elsewhere(*note, &text(count), cx);
+        }
+        shown.rest(cx);
+        assert!(shows_everything(&shown, 0, cx), "{count}");
+        heights.push(height(0, cx));
+    }
+    let [higher, lower, back] = heights[..] else {
+        unreachable!("three texts");
+    };
+    assert!(higher > 1.5 * before && lower < before / 2.);
+    assert_eq!(back, before);
+    assert_eq!(height(1, cx), CARD_SIZE.1, "nobody has asked for that");
+    // Nothing has been done to the board, and there is nothing to take back.
+    assert_eq!(shown.board(cx).layout(), stored.layout());
+
+    // Wherever it is put, it still does.
+    shown.app.edit_elsewhere(shown.app.notes[0], &text(10), cx);
+    let (x, y) = on_title(shown.area(0, cx));
+    look_at(&shown, 0, 1., cx);
+    shown.drag((x, y), (x + 50., y), NONE, cx);
+    assert_eq!(shown.area(0, cx).height, height(0, cx));
+    shown.app.edit_elsewhere(shown.app.notes[0], &text(20), cx);
+    assert_eq!(height(0, cx), before);
+    // Going back to where it was leaves it as high as it is.
+    shown.keys("secondary-z", cx);
+    assert_eq!(height(0, cx), before);
+}
+
+#[gpui_kit::test]
+fn a_card_shows_its_text_as_long_as_that_can_be_seen(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["# One\n\nText"; MAX_SMALL_TEXTS + 1], &PLACES, cx);
+    let mut has_text = |zoom| {
+        look_at(&shown, 0, zoom, cx);
+        card_and_text(&shown, 0, cx).1.is_some()
+    };
+    assert!(has_text(1.) && has_text(MIN_TILE_ZOOM) && has_text(0.3));
+    assert!(!has_text(MIN_ZOOM), "too small for anybody");
+
+    // That would take too long with very many of them.
+    let more = shown.app.notes.iter().map(|note| Card {
+        note: *note,
+        area: card_at((3_000., 0.)),
+        ..
+    });
+    shown.change(|board| board.add_cards(more).expect("room"), cx);
+    let mut has_text = |zoom| {
+        look_at(&shown, 0, zoom, cx);
+        card_and_text(&shown, 0, cx).1.is_some()
+    };
+    assert!(has_text(MIN_TILE_ZOOM) && !has_text(0.3));
+}
+
+// ----- What is in the text of a card -----------------------------------------
+
+/// Where a word in the text of a card is on the board.
+fn place_on_card(shown: &Shown, index: usize, word: &str, cx: &mut TestAppContext) -> (f32, f32) {
+    place_of_letter(shown, index, word, word.len() / 2, cx)
+}
+
+/// Where the heading of a section in the text of a card is on the board.
+fn heading_on_card(
+    shown: &Shown,
+    index: usize,
+    title: &str,
+    cx: &mut TestAppContext,
+) -> (f32, f32) {
+    let (x, y) = place_of_letter(shown, index, &format!("[{title}]("), 0, cx);
+    (x + 5., y)
+}
+
+fn place_of_letter(
+    shown: &Shown,
+    index: usize,
+    word: &str,
+    letter: usize,
+    cx: &mut TestAppContext,
+) -> (f32, f32) {
+    let note = shown.app.notes[index];
+    shown.view(cx).read_with(cx, |view, cx| {
+        let text = view.cards[&note].view().expect("a text").read(cx);
+        let at = text.rendered_text().source().find(word);
+        let at = at.expect("in the text") + letter;
+        let place = text.bounds_for_source_offset(at, CaretAffinity::Downstream);
+        view.viewport(cx).to_board(place.expect("drawn").center())
+    })
+}
+
+#[gpui_kit::test]
+fn a_section_on_a_card_opens_with_a_click(cx: &mut TestAppContext) {
+    let body = "# Plan\n\n<details>\n<summary>More</summary>\n\n- [ ] first\n- [ ] second\n\n\
+                </details>\n\n- [ ] third\n";
+    let shown = Shown::start(&[body], &PLACES, cx);
+    let note = shown.app.notes[0];
+    look_at(&shown, 0, 1., cx);
+    // One that shows all of the note grows with it.
+    shown.view(cx).update(cx, |view, cx| {
+        view.toggle_whole_cards(&[note], cx);
+    });
+    cx.run_until_parked();
+    let height = |cx: &mut TestAppContext| {
+        shown.view(cx).read_with(cx, |view, _| {
+            view.scene.card(note).expect("on the board").height
+        })
+    };
+    let shows = |word: &str, cx: &mut TestAppContext| {
+        shown.view(cx).read_with(cx, |view, cx| {
+            let text = view.cards[&note].view().expect("a text").read(cx);
+            text.rendered_text().as_str().contains(word)
+        })
+    };
+    let closed = height(cx);
+    let heading = heading_on_card(&shown, 0, "More", cx);
+    shown.click(heading, NONE, cx);
+    assert!(shows("second", cx));
+    assert!(height(cx) > closed + 30., "{} {closed}", height(cx));
+    // The boxes are those of the note, and not only of what was shown first.
+    let (x, y) = place_on_card(&shown, 0, "second", cx);
+    shown.click((x - CHECKBOX, y), NONE, cx);
+    let ticked = body.replace("[ ] second", "[x] second");
+    assert_eq!(shown.app.body_on_disk(note), ticked);
+    let heading = heading_on_card(&shown, 0, "More", cx);
+    shown.click(heading, NONE, cx);
+    assert!(!shows("second", cx) && shows("third", cx));
+    assert!((height(cx) - closed).abs() < 1., "{} {closed}", height(cx));
+    assert_eq!(shown.app.body_on_disk(note), ticked);
+}
+
+/// How far a checkbox is left of the middle of the word "second", which comes after it.
+const CHECKBOX: f32 = 40.;
+
+#[gpui_kit::test]
+fn a_box_on_a_card_can_be_ticked(cx: &mut TestAppContext) {
+    let body = "# Plan\n\n- [ ] first\n- [ ] second\n";
+    let shown = Shown::start(&[body], &PLACES, cx);
+    let on_disk = || shown.app.body_on_disk(shown.app.notes[0]);
+    let ticked = body.replace("[ ] second", "[x] second");
+    for zoom in [1., MIN_TILE_ZOOM] {
+        look_at(&shown, 0, zoom, cx);
+        let before = shown.sight(cx);
+        let (x, y) = place_on_card(&shown, 0, "second", cx);
+        let checkbox = (x - CHECKBOX, y);
+        shown.click(checkbox, NONE, cx);
+        assert_eq!(on_disk(), ticked, "{zoom}");
+        // The words next to it only select the card.
+        shown.click((x, y), NONE, cx);
+        assert_eq!(on_disk(), ticked);
+        // Twice in a row is two clicks, and does not open the note.
+        shown.double_click(checkbox, cx);
+        assert_eq!(on_disk(), ticked);
+        assert_eq!(shown.sight(cx), before, "no note beside");
+        shown.click(checkbox, NONE, cx);
+        assert_eq!(on_disk(), body);
+    }
+    // Whoever takes hold of it there moves the card.
+    look_at(&shown, 0, 1., cx);
+    let (x, y) = place_on_card(&shown, 0, "second", cx);
+    let checkbox = (x - CHECKBOX, y);
+    shown.drag(checkbox, (checkbox.0 + 100., y), NONE, cx);
+    assert_eq!(on_disk(), body);
+    assert_eq!(shown.area(0, cx), card_at((100., 0.)));
+}
+
+#[gpui_kit::test]
+fn links_on_a_card_lead_somewhere(cx: &mut TestAppContext) {
+    let bodies = [
+        "# One\n\nSee [[Two]] and [web](https://example.com).",
+        "# Two",
+        "# Three",
+    ];
+    let shown = Shown::start(&bodies, &[(0., 0.), (3_000., 2_000.)], cx);
+    let link = place_on_card(&shown, 0, "Two", cx);
+    let before = shown.sight(cx);
+    // The board goes on to the other card, and the second click hits something else there.
+    shown.double_click(link, cx);
+    let selected = shown.view(cx).read_with(cx, |view, _| view.single_card());
+    assert_eq!(selected, Some(shown.app.notes[1]));
+    assert!(shown.sight(cx).encloses(shown.area(1, cx)));
+    assert_eq!(note_count(&shown, cx), 3, "it wrote no new note");
+
+    look_at(&shown, 0, 1., cx);
+    let web = place_on_card(&shown, 0, "web", cx);
+    shown.click(web, NONE, cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com"));
+    // Next to it there is nothing but the card.
+    shown.click((web.0 + 60., web.1), NONE, cx);
+    assert!(shown.sight(cx).width >= before.width - 1.);
+
+    // A note without a card is shown beside the board.
+    let text = "# One\n\nSee [[Three]].";
+    shown.app.edit_elsewhere(shown.app.notes[0], text, cx);
+    let link = place_on_card(&shown, 0, "Three", cx);
+    shown.click(link, NONE, cx);
+    assert!(shown.sight(cx).width < before.width);
+}
+
+// ----- With keys -------------------------------------------------------------
+
 #[gpui_kit::test]
 fn arrow_keys_move_what_is_selected(cx: &mut TestAppContext) {
     let shown = Shown::start(&["one", "two"], &PLACES, cx);
@@ -344,6 +722,47 @@ fn delete_removes_a_link_unless_the_text_has_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn undo_also_takes_links_back(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &PLACES, cx);
+    let notes = shown.app.notes.clone();
+    let (x, y) = on_title(shown.area(1, cx));
+    shown.drag((x, y), (x + 100., y), NONE, cx);
+    let dot = CardSide::Right.middle_of(shown.area(0, cx));
+    shown.drag(dot, shown.area(1, cx).center(), NONE, cx);
+    shown.call(|view, _, cx| view.link(notes[1], notes[0], cx), cx);
+    // Both ways are one line, which is removed as a whole, and comes back as one.
+    let line = (430., CARD_SIZE.1 / 2.);
+    shown.click(line, NONE, cx);
+    shown.keys("delete", cx);
+    assert!(!shown.links(0, 1, cx) && !shown.links(1, 0, cx));
+    shown.keys("secondary-z", cx);
+    assert!(shown.links(0, 1, cx) && shown.links(1, 0, cx));
+
+    shown.keys("secondary-z", cx);
+    assert!(shown.links(0, 1, cx) && !shown.links(1, 0, cx));
+    shown.keys("secondary-z", cx);
+    assert!(!shown.links(0, 1, cx));
+    assert_eq!(shown.area(1, cx), card_at((500., 0.)), "that was before");
+    shown.keys("secondary-shift-z", cx);
+    assert!(shown.links(0, 1, cx) && !shown.links(1, 0, cx));
+}
+
+#[gpui_kit::test]
+fn a_linked_note_goes_from_the_board_together_with_its_line(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    let dot = CardSide::Right.middle_of(shown.area(0, cx));
+    shown.drag(dot, (500., 90.), NONE, cx);
+    let counts = |cx: &mut TestAppContext| shown.view(cx).read_with(cx, |view, _| view.counts());
+    assert_eq!(counts(cx), (2, 1));
+    shown.keys("escape", cx);
+    shown.call(|view, _, cx| view.step(HistoryStep::Undo, cx), cx);
+    assert_eq!(counts(cx), (1, 0));
+    assert_eq!(note_count(&shown, cx), 2, "only the board is as it was");
+    shown.call(|view, _, cx| view.step(HistoryStep::Redo, cx), cx);
+    assert_eq!(counts(cx), (2, 1));
+}
+
+#[gpui_kit::test]
 fn a_link_gets_a_label(cx: &mut TestAppContext) {
     let shown = Shown::start(&["one", "two"], &PLACES, cx);
     let notes = shown.app.notes.clone();
@@ -361,6 +780,30 @@ fn a_link_gets_a_label(cx: &mut TestAppContext) {
 }
 
 // ----- What is in sight ------------------------------------------------------
+
+#[gpui_kit::test]
+fn the_board_is_back_when_the_note_beside_it_is_closed(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two"], &[(0., 0.), (560., 0.)], cx);
+    let camera = |cx: &mut TestAppContext| shown.view(cx).read_with(cx, |view, _| view.camera);
+    let before = camera(cx);
+    // Where this card is, there will be its note.
+    shown.double_click((570., 10.), cx);
+    assert_ne!(camera(cx), before);
+    assert!(shown.sight(cx).contains(shown.area(1, cx).center()));
+    // Nor does it matter what is selected by then.
+    shown.click((570., 20.), NONE, cx);
+    shown.keys("escape", cx);
+    shown.keys("escape", cx);
+    assert_eq!(camera(cx), before);
+
+    // Who has looked somewhere else in the meantime stays there.
+    shown.double_click((570., 10.), cx);
+    shown.scroll((570., 10.), point(0., -3.), NONE, cx);
+    let looked = camera(cx);
+    assert_ne!(looked, before);
+    shown.act(CloseNoteBesideBoard, cx);
+    assert_eq!(camera(cx), looked);
+}
 
 #[gpui_kit::test]
 fn the_wheel_moves_the_board_and_zooms(cx: &mut TestAppContext) {
@@ -441,6 +884,7 @@ fn all_of_a_board_that_nobody_has_seen_is_shown(cx: &mut TestAppContext) {
     let cards = cards.map(|(note, place)| Card {
         note: *note,
         area: card_at(place),
+        ..
     });
     board.add_cards(cards).expect("room");
     store.create_board(&board).expect("stored");
@@ -466,6 +910,96 @@ fn the_card_whose_note_is_edited_stays_in_sight(cx: &mut TestAppContext) {
     let after = shown.sight(cx);
     assert!(after.width < before.width);
     assert!(after.encloses(area));
+}
+
+// ----- Pasting and dropping --------------------------------------------------
+
+/// The note that has been put on the board last, and where it is.
+fn newest(shown: &Shown, cx: &TestAppContext) -> (String, Area) {
+    let card = *shown.board(cx).cards().last().expect("a card");
+    (shown.app.body_on_disk(card.note), card.area)
+}
+
+#[gpui_kit::test]
+fn what_is_pasted_becomes_a_card_at_the_pointer(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    // The pointer is where it was clicked last.
+    shown.click((600., 300.), NONE, cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("Copied\r\n\r\ntext".into()));
+    shown.keys("secondary-v", cx);
+    let (text, area) = newest(&shown, cx);
+    assert_eq!(text, "Copied\n\ntext");
+    assert!(area.contains((600., 300.)), "{area:?}");
+    let selected = shown.view(cx).read_with(cx, |view, _| view.single_card());
+    assert_eq!(selected, Some(shown.board(cx).cards()[1].note));
+
+    // It can be read, and does not cover the last one.
+    shown.keys("secondary-v", cx);
+    let (_, next) = newest(&shown, cx);
+    assert!(!next.overlaps(area), "{next:?} {area:?}");
+    shown.keys("secondary-z", cx);
+    assert_eq!(shown.board(cx).cards().len(), 2);
+}
+
+#[gpui_kit::test]
+fn a_pasted_image_can_be_seen_as_a_whole(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    let image = Image::from_bytes(ImageFormat::Png, b"no real one".to_vec());
+    cx.write_to_clipboard(ClipboardItem::new_image(&image));
+    shown.call(|view, _, cx| view.paste((600., 300.), cx), cx);
+    shown.rest(cx);
+    let (text, _) = newest(&shown, cx);
+    assert!(text.starts_with("![](images/"), "{text}");
+    let whole = |cx: &mut TestAppContext| {
+        let view = shown.view(cx);
+        view.read_with(cx, |view, _| view.scene.whole.len())
+    };
+    assert_eq!(whole(cx), 1);
+    shown.keys("secondary-z", cx);
+    assert_eq!(shown.board(cx).cards().len(), 1, "all of it in one step");
+}
+
+#[gpui_kit::test]
+fn dropped_files_become_cards(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one"], &PLACES, cx);
+    let folder = tempfile::tempdir().expect("temp dir");
+    let files = ["# Alpha", "# Beta"].map(|text| {
+        let path = folder.path().join(format!("{}.md", &text[2..]));
+        std::fs::write(&path, text).expect("written");
+        path
+    });
+    let place = shown.spot((600., 300.), cx);
+    drop_files(shown.window, &files[..1], place, cx);
+    let (text, area) = newest(&shown, cx);
+    assert_eq!(text, "# Alpha");
+    assert!(area.contains((600., 300.)), "{area:?}");
+
+    drop_files(shown.window, &files, place, cx);
+    let board = shown.board(cx);
+    assert_eq!(board.cards().len(), 4);
+    let areas: Vec<_> = board.cards().iter().map(|card| card.area).collect();
+    for (index, area) in areas.iter().enumerate() {
+        assert!(
+            areas[index + 1..]
+                .iter()
+                .all(|other| !area.overlaps(*other))
+        );
+    }
+    assert!(shown.sight(cx).width > 900., "no note is shown beside it");
+}
+
+#[gpui_kit::test]
+fn a_shortcut_is_about_all_cards_that_are_selected(cx: &mut TestAppContext) {
+    let shown = Shown::start(&["one", "two", "three"], &PLACES, cx);
+    shown.click(on_title(shown.area(0, cx)), NONE, cx);
+    shown.click(on_title(shown.area(1, cx)), SHIFT, cx);
+    shown.act(TogglePinNote, cx);
+    let pinned = shown
+        .app
+        .notes
+        .iter()
+        .map(|id| shown.app.on_disk(*id).pinned);
+    assert_eq!(pinned.collect::<Vec<_>>(), [true, true, false]);
 }
 
 // ----- Together with the rest of the app -------------------------------------

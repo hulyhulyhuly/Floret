@@ -3,6 +3,7 @@
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -177,6 +178,9 @@ pub struct AppConfig {
     /// Asks once a day whether there is a new version. Nothing is downloaded
     /// unless the user says so.
     pub check_for_updates: bool = true,
+    /// The main window shows notes as it did the last time.
+    pub remember_view_mode: bool = true,
+    /// How it shows them otherwise.
     pub default_view_mode: ViewMode = ViewMode::Split,
     /// See [`FONT_SIZE_RANGE`].
     pub font_size: u16 = 14,
@@ -208,6 +212,9 @@ pub struct AppConfig {
     pub board_view: bool = true,
     /// Raw HTML embedded in notes is rendered rather than shown as text.
     pub render_raw_html: bool = true,
+    /// What is on lines of its own in a note is shown like that, too. Markdown would join
+    /// the lines of a paragraph.
+    pub keep_line_breaks: bool = true,
     /// Custom data directory; `None` uses the platform default. Must be
     /// absolute, see [`AppConfig::sanitized`].
     pub data_dir_override: Option<PathBuf>,
@@ -224,6 +231,7 @@ pub struct AppConfig {
 
 /// The field naming the data folder, as listed in [`LoadedConfig::ignored`].
 pub const DATA_DIR_OVERRIDE: &str = "data_dir_override";
+const REMEMBER_VIEW_MODE: &str = "remember_view_mode";
 
 /// A loaded [`AppConfig`] and what could not be taken over from the file.
 #[derive(Debug, Clone, PartialEq)]
@@ -280,14 +288,16 @@ impl AppConfig {
             ));
         }
         fit_integer_settings(&mut input);
+        // Before there was this setting, a view other than the usual one was somebody's choice.
+        let chosen_view = input
+            .get("default_view_mode")
+            .and_then(|mode| ViewMode::deserialize(mode).ok())
+            .filter(|mode| *mode != ViewMode::Split);
+        if chosen_view.is_some() && !input.contains_key(REMEMBER_VIEW_MODE) {
+            input.insert(REMEMBER_VIEW_MODE.to_owned(), false.into());
+        }
 
-        // Starting from the serialized defaults covers every field, present
-        // and future, without listing them here.
-        let mut merged = serde_json::to_value(Self::default())?;
-        let mut ignored = Vec::new();
-        overlay(&mut merged, &mut Vec::new(), input, &mut ignored);
-
-        let config = serde_json::from_value::<Self>(merged)?;
+        let (config, mut ignored) = over_defaults::<Self>(input)?;
         let sanitized = config.sanitized();
         if config.data_dir_override.is_some() && sanitized.data_dir_override.is_none() {
             // Dropped for being relative. The library then opens elsewhere,
@@ -414,11 +424,32 @@ fn fit_integer_settings(input: &mut Map<String, Value>) {
     }
 }
 
+/// Reads a JSON object field by field: one that makes no sense has its default. Returns the
+/// dotted names of those, too.
+pub(crate) fn parse_leniently<T>(bytes: &[u8]) -> serde_json::Result<(T, Vec<String>)>
+where
+    T: Default + Serialize + DeserializeOwned,
+{
+    over_defaults(serde_json::from_slice(strip_bom(bytes))?)
+}
+
+fn over_defaults<T>(input: Map<String, Value>) -> serde_json::Result<(T, Vec<String>)>
+where
+    T: Default + Serialize + DeserializeOwned,
+{
+    // Starting from the serialized defaults covers every field, present
+    // and future, without listing them here.
+    let mut merged = serde_json::to_value(T::default())?;
+    let mut ignored = Vec::new();
+    overlay::<T>(&mut merged, &mut Vec::new(), input, &mut ignored);
+    Ok((serde_json::from_value(merged)?, ignored))
+}
+
 /// Copies the values of `input` into the object at `path` inside `config`, one
-/// key at a time, keeping each only if the result still deserializes. Objects
+/// key at a time, keeping each only if the result is still a `T`. Objects
 /// such as `hotkeys` are merged the same way, so one bad entry does not take
 /// its neighbors with it. Unknown keys are skipped.
-fn overlay(
+fn overlay<T: DeserializeOwned>(
     config: &mut Value,
     path: &mut Vec<String>,
     input: Map<String, Value>,
@@ -434,14 +465,14 @@ fn overlay(
         let problem = match (slot(config, path).map(|s| s.is_object()), value) {
             (None, _) => None,
             (Some(true), Value::Object(inner)) => {
-                overlay(config, path, inner, ignored);
+                overlay::<T>(config, path, inner, ignored);
                 None
             }
             // Serde would also read a struct from an array, by position.
             (Some(true), _) => Some("expected an object".to_owned()),
             (Some(false), value) => {
                 let previous = slot(config, path).map(|s| std::mem::replace(s, value));
-                match AppConfig::deserialize(&*config) {
+                match T::deserialize(&*config) {
                     Ok(_) => None,
                     Err(error) => {
                         if let (Some(slot), Some(previous)) = (slot(config, path), previous) {
@@ -471,6 +502,11 @@ pub fn sanitize_ui_scale(scale: f32) -> f32 {
     }
     let clamped = scale.clamp(*UI_SCALE_RANGE.start(), *UI_SCALE_RANGE.end());
     (clamped * 100.).round() / 100.
+}
+
+/// A length that something on the screen can have.
+pub(crate) fn sanitize_length(length: f32) -> Option<f32> {
+    (length.is_finite() && length > 0.).then_some(length)
 }
 
 /// `scale` in whole percent, as shown to the user (`1.25` → `125`).
@@ -554,6 +590,7 @@ mod tests {
     fn defaults_match_the_documented_values() {
         let config = AppConfig::default();
         assert!(config.close_to_tray);
+        assert!(config.remember_view_mode);
         assert_eq!(config.default_view_mode, ViewMode::Split);
         assert_eq!(config.font_size, 14);
         assert_eq!(config.tab_indent_size, 2);
@@ -563,6 +600,7 @@ mod tests {
         assert!(config.tile_double_click_to_edit);
         assert!((config.tile_opacity - 0.96).abs() < f32::EPSILON);
         assert!(config.render_raw_html);
+        assert!(config.keep_line_breaks);
         assert_eq!(config.data_dir_override, None);
         assert!((config.ui_scale - 1.0).abs() < f32::EPSILON);
         assert_eq!(config.ui_font_family, None);
@@ -571,6 +609,20 @@ mod tests {
         assert_eq!(config.shortcuts, []);
         assert!((config.paper_tint - 1.0).abs() < f32::EPSILON);
         assert_eq!(config.sanitized(), config, "defaults are already sane");
+    }
+
+    #[test]
+    fn a_view_that_somebody_has_chosen_stays_the_first_one() {
+        let remembers = |text: &str| {
+            let config = AppConfig::parse(text.as_bytes()).expect("parse").config;
+            config.remember_view_mode
+        };
+        assert!(remembers("{}"));
+        assert!(remembers(r#"{"default_view_mode": "split"}"#));
+        assert!(!remembers(r#"{"default_view_mode": "edit"}"#));
+        assert!(remembers(
+            r#"{"default_view_mode": "edit", "remember_view_mode": true}"#
+        ));
     }
 
     #[test]
@@ -781,6 +833,7 @@ mod tests {
             }],
             close_to_tray: false,
             check_for_updates: false,
+            remember_view_mode: false,
             default_view_mode: ViewMode::Preview,
             font_size: 18,
             tab_indent_size: 4,
@@ -795,6 +848,7 @@ mod tests {
             tile_docking: false,
             board_view: false,
             render_raw_html: false,
+            keep_line_breaks: false,
             data_dir_override: Some(absolute_dir()),
             ui_scale: 1.35,
             ui_font_family: Some("Noto Sans TC".into()),

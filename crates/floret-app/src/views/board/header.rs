@@ -16,11 +16,12 @@ use crate::actions::ShortcutId;
 use crate::assets::Lucide;
 use crate::open_board::HistoryStep;
 use crate::state::FloretAppGlobal;
-use crate::text::{AppText, tr, tr_app, tr_app_fmt};
+use crate::text::{AppText, active_locale, tr, tr_app, tr_app_fmt, trash_name};
 use crate::theme::ui_rems;
-use crate::views::note_actions::{TextPrompt, prompt_for_text};
 use crate::views::note_links::shortened;
 use crate::views::question::Question;
+use crate::views::text_prompt::TextPrompt;
+use crate::views::widgets::folder_dialog;
 
 impl BoardView {
     pub(super) fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -77,7 +78,7 @@ impl BoardView {
                 tool(
                     "board-undo",
                     Lucide::Undo2,
-                    ShortcutId::BoardUndo.hint(tr_app(cx, AppText::UndoBoard), cx),
+                    ShortcutId::BoardUndo.hint(tr_app(cx, AppText::Undo), cx),
                 )
                 .disabled(!can_undo)
                 .on_click(cx.listener(|this, _, _, cx| this.step(HistoryStep::Undo, cx))),
@@ -174,13 +175,13 @@ impl BoardView {
     pub(super) fn prompt_new_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save(cx);
         let prompt = TextPrompt {
-            title: tr_app(cx, AppText::NewBoard).trim_end_matches('…'),
+            title: tr_app(cx, AppText::NewBoard).trim_end_matches('…').into(),
             placeholder: tr_app(cx, AppText::BoardName),
             ok: tr(cx, TextKey::Create),
             initial: String::new(),
             may_be_blank: false,
         };
-        prompt_for_text(prompt, window, cx, |name, cx| {
+        prompt.ask(window, cx, |name, cx| {
             let state = FloretAppGlobal::state(cx);
             state.update(cx, |state, cx| state.create_board(name, cx))
         });
@@ -191,17 +192,21 @@ impl BoardView {
             return;
         };
         let prompt = TextPrompt {
-            title: tr_app(cx, AppText::RenameBoard).trim_end_matches('…'),
+            title: tr_app(cx, AppText::RenameBoard)
+                .trim_end_matches('…')
+                .into(),
             placeholder: tr_app(cx, AppText::BoardName),
             ok: tr(cx, TextKey::Rename),
             initial: board.name().to_owned(),
             may_be_blank: false,
         };
         let view = cx.entity().downgrade();
-        prompt_for_text(prompt, window, cx, move |name, cx| {
-            let renamed = view.update(cx, |this, cx| this.change(|board| board.rename(name), cx));
+        prompt.ask(window, cx, move |name, cx| {
+            let rename = |this: &mut Self, cx: &mut Context<Self>| {
+                this.change_name(|board| board.rename(name), cx)
+            };
             // With the view gone, there is no board to rename any more.
-            renamed.map_or(true, |renamed| renamed.is_some())
+            view.update(cx, rename).unwrap_or(Ok(()))
         });
     }
 
@@ -218,7 +223,12 @@ impl BoardView {
             title: tr_app(cx, AppText::DeleteBoard)
                 .trim_end_matches('…')
                 .into(),
-            description: tr_app_fmt(cx, AppText::DeleteBoardConfirm, &[("name", &name)]).into(),
+            description: tr_app_fmt(
+                cx,
+                AppText::DeleteBoardConfirm,
+                &[("name", &name), ("trash", &trash_name(active_locale(cx)))],
+            )
+            .into(),
             yes: tr(cx, TextKey::Delete),
             yes_variant: ButtonVariant::Danger,
         };
@@ -231,7 +241,7 @@ impl BoardView {
     /// Writes the board into a folder that the user picks, for other programs.
     fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save(cx);
-        let dialog = rfd::AsyncFileDialog::new().set_parent(window);
+        let dialog = folder_dialog(window);
         let app = self.app.clone();
         cx.spawn(async move |_, cx| {
             let Some(folder) = dialog.pick_folder().await else {

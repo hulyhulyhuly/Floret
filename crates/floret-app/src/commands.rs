@@ -4,6 +4,7 @@
 use floret_core::config::ZoomStep;
 use floret_core::i18n::{Locale, TextKey};
 use floret_core::model::NoteId;
+use floret_core::search::toggle_tag_in_query;
 use floret_platform::hotkey::HotkeyAction;
 use floret_platform::single_instance::InstanceMessage;
 use floret_platform::tray::TrayCommand;
@@ -111,6 +112,7 @@ fn zoom(step: ZoomStep, cx: &mut App) {
 fn route_window_requests(state: &Entity<AppState>, cx: &mut App) {
     cx.subscribe(state, |_, event: &AppEvent, cx| match event {
         AppEvent::RequestOpenTile(id) => views::tile::open_tile_window(*id, cx),
+        AppEvent::RequestRestoreTile(id) => views::tile::restore_tile_window(*id, cx),
         AppEvent::RequestOpenQuickNote => views::notepad::open_quick_note_window(None, cx),
         AppEvent::RequestOpenSettings => views::settings::open_settings_window(cx),
         AppEvent::RequestOpenAbout => views::about::open_about_window(cx),
@@ -131,7 +133,7 @@ fn route_window_requests(state: &Entity<AppState>, cx: &mut App) {
         | AppEvent::ConfigChanged
         | AppEvent::FlushEditors
         | AppEvent::RequestLinkPicker(_)
-        | AppEvent::Toast { .. } => {}
+        | AppEvent::Toast(_) => {}
     })
     .detach();
 }
@@ -184,6 +186,21 @@ fn should_quit_after_close(
     }
 }
 
+/// Whether to ask before the main window is closed: Floret would go on in the tray, and
+/// nobody has told the user yet.
+pub fn asks_to_keep_running(cx: &App) -> bool {
+    let state = FloretAppGlobal::state(cx).read(cx);
+    // On a Mac, that is what every app does, and the Dock shows it.
+    crate::keycaps::host_os(cx) != OperatingSystem::Mac
+        && !state.session().knows_tray
+        && !should_quit_after_close(
+            Some(WindowSlot::Main),
+            platform_runtime::tray_active(cx),
+            state.config().close_to_tray,
+            false,
+        )
+}
+
 /// Quits the app. Editors flush unsaved text in their `on_app_quit` hooks.
 pub fn quit(cx: &mut App) {
     cx.quit();
@@ -231,7 +248,12 @@ fn handle_platform_event_with_reload(event: PlatformEvent, reloaded: &mut bool, 
             handle_hotkey(action, cx);
         }
         PlatformEvent::Instance(message) => handle_instance_message(message, reloaded, cx),
-        PlatformEvent::DataDirChanged => ensure_reloaded(reloaded, cx),
+        PlatformEvent::DataDirChanged(changes) => {
+            // Also if a message has just had everything reloaded: it did not say what to read.
+            let state = FloretAppGlobal::state(cx);
+            state.update(cx, |state, cx| state.follow_changes(&changes, cx));
+            *reloaded = true;
+        }
     }
 }
 
@@ -266,7 +288,7 @@ fn handle_instance_message(message: InstanceMessage, reloaded: &mut bool, cx: &m
         }
         InstanceMessage::OpenFile(path) => {
             *reloaded = false;
-            open_file(&path, cx);
+            open_files(vec![path], cx);
         }
         InstanceMessage::Reload => {
             ensure_reloaded(reloaded, cx);
@@ -372,12 +394,24 @@ pub fn show_in_main_window(id: NoteId, cx: &mut App) {
     show_main_window_with(Some(id), cx);
 }
 
-/// Imports a Markdown file passed on the command line or forwarded by a
-/// second launch, selects it and shows the main window.
-pub fn open_file(path: &std::path::Path, cx: &mut App) {
+/// Lists the notes with a tag in the main window, and shows that window.
+pub fn show_tag_in_main_window(tag: &str, cx: &mut App) {
     let state = FloretAppGlobal::state(cx);
-    let note = state.update(cx, |state, cx| state.import_markdown_file(path, cx));
-    show_main_window_with(note, cx);
+    state.update(cx, |state, cx| {
+        state.set_category_filter(CategoryFilter::All, cx);
+        state.set_search_query(&toggle_tag_in_query("", tag), cx);
+        state.show_sidebar(true, cx);
+    });
+    views::main_window::open_or_focus_main_window(cx);
+}
+
+/// Imports files that were picked, dropped, passed on the command line or forwarded by a
+/// second launch as notes, and shows the main window with the first of them.
+pub fn open_files(paths: Vec<std::path::PathBuf>, cx: &mut App) {
+    FloretAppGlobal::state(cx)
+        .update(cx, |state, cx| state.import_and_show(paths, cx))
+        .detach();
+    views::main_window::open_or_focus_main_window(cx);
 }
 
 /// Reopens the tiles that were open when the app last quit, without taking
@@ -537,6 +571,12 @@ fn set_notes_hidden(hidden: bool, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::fs::File;
+    use std::path::Path;
+    use std::time::SystemTime;
+
+    use floret_platform::watcher::Changes;
     use gpui_kit::{OwnedMenuItem, TestAppContext};
 
     use super::*;
@@ -586,6 +626,53 @@ mod tests {
             assert!(state.save_config(&config, cx));
         });
         assert_eq!(quit_label(cx), expected(Locale::TraditionalChinese));
+    }
+
+    #[gpui_kit::test]
+    fn what_the_watcher_names_is_read_whatever_it_looks_like(cx: &mut TestAppContext) {
+        let app = TestApp::start(&["one"], cx);
+        let note = app.notes[0];
+        let [text, sidecar] = app.state.read_with(cx, |state, _| {
+            let store = state.store();
+            let sidecar = store.meta_dir().join(format!("{note}.json"));
+            [store.note_path(note), sidecar]
+        });
+        let set_time_back = |file: &Path| {
+            let file = File::options().write(true).open(file).expect("open");
+            file.set_modified(SystemTime::UNIX_EPOCH).expect("time");
+        };
+        let write = |body: &str| {
+            std::fs::write(&text, body).expect("write");
+            set_time_back(&text);
+        };
+        let shown_after = |events: Vec<PlatformEvent>, cx: &mut TestAppContext| {
+            cx.update(|cx| handle_platform_events(events, cx));
+            let state = app
+                .state
+                .read_with(cx, |state, _| state.note(note).cloned());
+            state.expect("the note is there").body
+        };
+        let reload = || PlatformEvent::Instance(InstanceMessage::Reload);
+        set_time_back(&sidecar);
+        set_time_back(&text);
+        assert_eq!(shown_after(vec![reload()], cx), "one");
+
+        write("two");
+        assert_eq!(shown_after(vec![reload()], cx), "one", "it looks the same");
+        let named = Changes {
+            files: HashSet::from([text.clone()]),
+            is_incomplete: false,
+        };
+        let events = vec![reload(), PlatformEvent::DataDirChanged(named)];
+        assert_eq!(shown_after(events, cx), "two");
+
+        write("six");
+        let anything = Changes {
+            files: HashSet::new(),
+            is_incomplete: true,
+        };
+        let events = vec![PlatformEvent::DataDirChanged(anything)];
+        assert_eq!(shown_after(events, cx), "six");
     }
 
     #[gpui_kit::test]

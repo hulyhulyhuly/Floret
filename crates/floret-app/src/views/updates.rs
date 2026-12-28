@@ -1,8 +1,10 @@
 //! What the user sees of updates: a group in the settings, where everything about
 //! them is done, and a hint in the main window's status bar that leads there.
 
+use std::path::Path;
+
 use floret_core::i18n::TextKey;
-use floret_update::{NotReplaceable, release_page};
+use floret_update::{NotReplaceable, UpdateError, release_page};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex};
@@ -14,7 +16,9 @@ use gpui_kit::{
 use crate::assets::Lucide;
 use crate::text::{AppText, tr, tr_app, tr_app_fmt};
 use crate::updates::{Asked, UpdateStatus, Updates};
-use crate::views::settings::{SettingsPage, WIDE_FIELD, open_settings_window_at, switch_item};
+use crate::views::settings::{
+    Headings, SettingsPage, WIDE_FIELD, open_settings_window_at, switch_item,
+};
 
 /// Looks for a new version and shows the settings, where the answer appears.
 pub(crate) fn check_for_updates(cx: &mut App) {
@@ -24,13 +28,12 @@ pub(crate) fn check_for_updates(cx: &mut App) {
 
 /// The settings group: this version, what is known about a newer one, and what to
 /// do about it.
-pub(crate) fn updates_group(cx: &App) -> SettingGroup {
+pub(crate) fn updates_group(headings: Headings, cx: &App) -> SettingGroup {
     let updates = Updates::global(cx).read(cx);
     let automatic = switch_item(
         tr_app(cx, AppText::CheckAutomatically),
         |c| c.check_for_updates,
         |c, v| c.check_for_updates = v,
-        floret_core::config::AppConfig::default().check_for_updates,
     )
     .description(tr_app(cx, AppText::CheckAutomaticallyHint));
     // See `updates::run_in_background`.
@@ -40,8 +43,8 @@ pub(crate) fn updates_group(cx: &App) -> SettingGroup {
         SettingField::render(|_, _, cx| buttons(cx)),
     )
     .layout(WIDE_FIELD);
-    SettingGroup::new()
-        .title(tr_app(cx, AppText::Updates))
+    headings
+        .group(tr_app(cx, AppText::Updates))
         .item(match summary(updates, cx) {
             Some(summary) => version.description(summary),
             None => version,
@@ -93,16 +96,34 @@ fn summary(updates: &Updates, cx: &App) -> Option<SharedString> {
         }
         UpdateStatus::Ready(release) => with(AppText::UpdateReady, &release.version),
         UpdateStatus::Installing(release) => with(AppText::UpdateInstalling, &release.version),
-        UpdateStatus::Failed(release, error) => {
-            let text = if release.is_some() {
-                AppText::UpdateFailed
-            } else {
-                AppText::UpdateCheckFailed
-            };
-            tr_app_fmt(cx, text, &[("error", error)])
-        }
+        UpdateStatus::Failed(_, error) => explain(error, cx),
     };
     Some(text.into())
+}
+
+/// What has gone wrong and what to do now, for people who do not know how an update works.
+/// The log has the rest.
+fn explain(error: &UpdateError, cx: &App) -> String {
+    let with_path = |text, path: &Path| tr_app_fmt(cx, text, &[("path", &path.display())]);
+    let text = match error {
+        UpdateError::Download { .. } => AppText::UpdateUnreachable,
+        UpdateError::NoRelease => AppText::UpdateNoRelease,
+        UpdateError::NotSigned | UpdateError::BadManifest(_) | UpdateError::Damaged => {
+            AppText::UpdateNotGenuine
+        }
+        UpdateError::TooOld => AppText::UpdateTooOld,
+        UpdateError::NoPackage(_) => AppText::UpdateNoPackage,
+        UpdateError::NotReplaceable(_) => AppText::UpdateNotWritable,
+        UpdateError::DoesNotStart(_) => AppText::UpdateDoesNotStart,
+        UpdateError::NotStarted(_) => AppText::UpdateStartByHand,
+        UpdateError::HalfInstalled { old_files, .. } => {
+            return with_path(AppText::UpdateHalfInstalled, old_files);
+        }
+        UpdateError::Io { path, .. } => return with_path(AppText::UpdateFilesStuck, path),
+        // That is no failure, see `Updates`.
+        UpdateError::Cancelled => return String::new(),
+    };
+    tr_app(cx, text).to_owned()
 }
 
 fn buttons(cx: &App) -> impl IntoElement + use<> {
@@ -174,14 +195,19 @@ fn buttons(cx: &App) -> impl IntoElement + use<> {
         status @ (UpdateStatus::Unknown
         | UpdateStatus::Checking
         | UpdateStatus::UpToDate
-        | UpdateStatus::Failed(None, _)) => row.child(
-            button("update-check", AppText::CheckNow)
-                .outline()
-                .loading(matches!(status, UpdateStatus::Checking))
-                .on_click(|_, _, cx| {
-                    act(cx, |updates, cx| updates.check(Asked::ByTheUser, cx));
-                }),
-        ),
+        | UpdateStatus::Failed(None, _)) => row
+            .child(
+                button("update-check", AppText::CheckNow)
+                    .outline()
+                    .loading(matches!(status, UpdateStatus::Checking))
+                    .on_click(|_, _, cx| {
+                        act(cx, |updates, cx| updates.check(Asked::ByTheUser, cx));
+                    }),
+            )
+            // A browser may get there all the same.
+            .when(matches!(status, UpdateStatus::Failed(..)), |row| {
+                row.child(page("update-page", AppText::OpenDownloadPage, None))
+            }),
     }
 }
 
@@ -216,7 +242,6 @@ mod tests {
     use std::sync::Arc;
 
     use floret_core::i18n::Locale;
-    use floret_update::UpdateError;
     use gpui_kit::TestAppContext;
 
     use super::*;
@@ -252,7 +277,6 @@ mod tests {
     #[gpui_kit::test]
     fn every_status_is_explained_in_every_language(cx: &mut TestAppContext) {
         let app = TestApp::start(&["note"], cx);
-        let error = Arc::new(UpdateError::Damaged);
         let statuses = [
             (UpdateStatus::Checking, ""),
             (UpdateStatus::UpToDate, ""),
@@ -263,12 +287,32 @@ mod tests {
             ),
             (UpdateStatus::Ready(release("99.0.0")), "99.0.0"),
             (UpdateStatus::Installing(release("99.0.0")), "99.0.0"),
-            (UpdateStatus::Failed(None, Arc::clone(&error)), "released"),
-            (
-                UpdateStatus::Failed(Some(release("99.0.0")), error),
-                "released",
-            ),
         ];
+        let failures = [
+            UpdateError::Download {
+                url: "https://example.org".into(),
+                reason: "os error 10061".into(),
+            },
+            UpdateError::NoRelease,
+            UpdateError::NotSigned,
+            UpdateError::BadManifest("line 1".into()),
+            UpdateError::Damaged,
+            UpdateError::TooOld,
+            UpdateError::NoPackage("windows-aarch64".into()),
+            UpdateError::NotReplaceable(NotReplaceable::NotPackaged),
+            UpdateError::DoesNotStart("exit code 1".into()),
+            UpdateError::NotStarted("os error 5".into()),
+            UpdateError::HalfInstalled {
+                cause: Box::new(UpdateError::Damaged),
+                old_files: "old".into(),
+            },
+            UpdateError::Io {
+                action: "write",
+                path: "folder".into(),
+                source: std::io::Error::from_raw_os_error(5),
+            },
+        ];
+        let failures = failures.map(|error| UpdateStatus::Failed(None, Arc::new(error)));
         for locale in Locale::ALL {
             app.state.update(cx, |state, cx| {
                 let config = floret_core::config::AppConfig {
@@ -283,6 +327,14 @@ mod tests {
                 assert!(!shown.is_empty(), "{status:?}");
                 assert!(shown.contains(expected), "{locale:?}: {shown}");
                 assert!(!shown.contains('{'), "{shown}");
+            }
+            for status in &failures {
+                set_status(status.clone(), cx);
+                let shown = shown(cx);
+                assert!(!shown.is_empty(), "{status:?}");
+                for technical in ["error", "http", "code", "line", "windows", "{"] {
+                    assert!(!shown.contains(technical), "{locale:?}: {shown}");
+                }
             }
         }
     }

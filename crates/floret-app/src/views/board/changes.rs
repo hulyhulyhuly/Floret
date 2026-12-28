@@ -1,7 +1,8 @@
 //! What can be done to a board: notes put on it and taken off, links, frames, and order.
 //!
 //! Every change goes through [`AppState::change_board`](crate::state::AppState::change_board)
-//! and is one step for "undo". Links belong to the notes, so "undo" leaves them alone.
+//! and is one step for "undo". So is a change to the links between two notes on the board,
+//! though they belong to the notes.
 
 use floret_core::Result;
 use floret_core::boards::{Area, Board, CARD_SIZE, Card, FrameId, arranged, free_place};
@@ -35,9 +36,43 @@ impl BoardView {
             .update(cx, |state, cx| state.change_board(change, cx))
     }
 
+    /// [`Self::change`] for a name from a dialog, which tells what is wrong with it.
+    pub(super) fn change_name(
+        &mut self,
+        change: impl FnOnce(&mut Board) -> Result<()>,
+        cx: &mut App,
+    ) -> Result<()> {
+        self.store_moves(cx);
+        self.app
+            .update(cx, |state, cx| state.name_on_board(change, cx))
+    }
+
+    /// Has everything that `does` does to the board be one step for "undo".
+    pub(super) fn in_one_step<T>(
+        &mut self,
+        cx: &mut Context<Self>,
+        does: impl FnOnce(&mut Self, &mut Context<Self>) -> T,
+    ) -> T {
+        self.store_moves(cx);
+        let steps = self.app.read(cx).board_steps();
+        let result = does(self, cx);
+        self.app
+            .update(cx, |state, _| state.join_board_steps(steps));
+        result
+    }
+
     /// Stores where things have been moved to. Cards come to the front with that.
     pub(super) fn store_moves(&mut self, cx: &mut App) {
         self.moves_save = None;
+        self.store_places(Board::place_card, cx);
+    }
+
+    /// Stores the size that a card or a frame has been given by hand.
+    pub(super) fn store_size(&mut self, cx: &mut App) {
+        self.store_places(Board::resize_card, cx);
+    }
+
+    fn store_places(&mut self, place_card: fn(&mut Board, NoteId, Area), cx: &mut App) {
         let moves = std::mem::take(&mut self.moves);
         if moves.is_empty() {
             return;
@@ -46,7 +81,7 @@ impl BoardView {
         self.change(
             |board| {
                 for (note, area) in moves.cards {
-                    board.place_card(note, area);
+                    place_card(board, note, area);
                 }
                 for (frame, area) in moves.frames {
                     board.place_frame(frame, area);
@@ -67,7 +102,12 @@ impl BoardView {
         self.add_notes_near(notes, near, cx);
     }
 
-    fn add_notes_near(&mut self, notes: &[NoteId], near: (f32, f32), cx: &mut Context<Self>) {
+    pub(super) fn add_notes_near(
+        &mut self,
+        notes: &[NoteId],
+        near: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
         let (width, height) = CARD_SIZE;
         let new: Vec<Card> = notes
             .iter()
@@ -75,6 +115,7 @@ impl BoardView {
             .map(|note| Card {
                 note: *note,
                 area: Area::new(0., 0., width, height),
+                ..
             })
             .collect();
         let new = self.arranged(&new, (0., 0.), cx);
@@ -93,7 +134,7 @@ impl BoardView {
             height: card.height,
             ..area
         });
-        self.put(&[Card { note, area }], cx);
+        self.put(&[Card { note, area, .. }], cx);
     }
 
     fn put(&mut self, cards: &[Card], cx: &mut Context<Self>) {
@@ -130,10 +171,12 @@ impl BoardView {
         let Some(note) = new else {
             return;
         };
-        self.put(&[Card { note, area }], cx);
-        if let Some(source) = source {
-            self.link(source, note, cx);
-        }
+        self.in_one_step(cx, |this, cx| {
+            this.put(&[Card { note, area, .. }], cx);
+            if let Some(source) = source {
+                this.link(source, note, cx);
+            }
+        });
         self.edit_note(note, cx);
     }
 
@@ -188,10 +231,12 @@ impl BoardView {
         if let Some(line) = self.selection.line.and_then(|line| self.scene.line(line)) {
             let (from, to) = (line.link.from, line.link.to);
             let goes_back = line.link.both_ways;
-            toggle_link(from, to, false, cx);
-            if goes_back {
-                toggle_link(to, from, false, cx);
-            }
+            self.in_one_step(cx, |_, cx| {
+                toggle_link(from, to, false, cx);
+                if goes_back {
+                    toggle_link(to, from, false, cx);
+                }
+            });
             return;
         }
         if self.selection.is_empty() {
@@ -275,7 +320,7 @@ impl BoardView {
                 let (width, height) = known.map_or(CARD_SIZE, |area| (area.width, area.height));
                 let area = Area::new(start.x, y, width, height);
                 y = area.bottom() + FRAME_MARGIN;
-                Card { note, area }
+                Card { note, area, .. }
             })
             .collect();
         let Some(area) = Area::around(cards.iter().map(|card| card.area)) else {
@@ -370,6 +415,7 @@ impl BoardView {
             Some(Card {
                 note: *note,
                 area: self.scene.card(*note)?,
+                ..
             })
         });
         cards.collect()

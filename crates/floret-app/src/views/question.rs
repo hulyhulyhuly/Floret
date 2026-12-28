@@ -1,4 +1,5 @@
-//! Questions that are asked before something is done, with yes or no for an answer.
+//! Questions that are asked before something is done, with yes or no for an answer, or
+//! which of two things to do.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -19,33 +20,58 @@ pub(crate) struct Question {
     pub yes_variant: ButtonVariant,
 }
 
+/// Does what one of the buttons stands for.
+type Act = Box<dyn FnOnce(&mut Window, &mut App)>;
+
 impl Question {
     /// Asks, and calls `go_ahead` if the answer is yes.
-    ///
-    /// The button for that has the focus, so Enter is a yes and Escape a no. Left to itself,
-    /// gpui-component would focus Cancel, and not show it before Tab is pressed: with
-    /// Enter the question would go away, and nothing would tell why the note is still there.
     pub fn ask(self, window: &mut Window, cx: &mut App, go_ahead: impl FnOnce(&mut App) + 'static) {
+        let cancel = tr(cx, TextKey::Cancel);
+        let go_ahead = Box::new(move |_: &mut Window, cx: &mut App| go_ahead(cx));
+        self.open(cancel, Box::new(|_, _| ()), go_ahead, window, cx);
+    }
+
+    /// Asks which of two things to do: `go_ahead`, or `instead`, for which the other button
+    /// is called `no`. Neither is done with Escape.
+    pub fn ask_which(
+        self,
+        no: &'static str,
+        window: &mut Window,
+        cx: &mut App,
+        go_ahead: impl FnOnce(&mut Window, &mut App) + 'static,
+        instead: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        self.open(no, Box::new(instead), Box::new(go_ahead), window, cx);
+    }
+
+    /// The button to go ahead has the focus, so Enter is a yes and Escape a no. Left to
+    /// itself, gpui-component would focus Cancel, and not show it before Tab is pressed: with
+    /// Enter the question would go away, and nothing would tell why the note is still there.
+    fn open(self, no: &'static str, on_no: Act, on_yes: Act, window: &mut Window, cx: &mut App) {
         let focus = cx.focus_handle();
-        let go_ahead = Rc::new(Cell::new(Some(go_ahead)));
-        // Only once: the question can still be clicked while it fades out.
-        let answer_yes = move |window: &mut Window, cx: &mut App| {
-            if let Some(go_ahead) = go_ahead.take() {
+        // One of them, and once: the question can still be clicked while it fades out.
+        let answers = Rc::new(Cell::new(Some((on_no, on_yes))));
+        let answer = move |is_yes: bool, window: &mut Window, cx: &mut App| {
+            if let Some((on_no, on_yes)) = answers.take() {
                 window.close_dialog(cx);
-                go_ahead(cx);
+                if is_yes {
+                    on_yes(window, cx);
+                } else {
+                    on_no(window, cx);
+                }
             }
         };
         window.open_alert_dialog(cx, {
             let focus = focus.clone();
-            move |alert, _, cx| {
-                let on_click = answer_yes.clone();
+            move |alert, _, _| {
+                let (on_yes, on_no) = (answer.clone(), answer.clone());
                 // For Enter while the focus is on the question itself, as after a click on it.
-                let on_enter = answer_yes.clone();
+                let on_enter = answer.clone();
                 alert
                     .title(self.title.clone())
                     .description(self.description.clone())
                     .on_ok(move |_, window, cx| {
-                        on_enter(window, cx);
+                        on_enter(true, window, cx);
                         false
                     })
                     .footer(
@@ -53,8 +79,8 @@ impl Question {
                             .child(
                                 div().debug_selector(|| "answer-no".into()).child(
                                     Button::new("no")
-                                        .label(tr(cx, TextKey::Cancel))
-                                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                                        .label(no)
+                                        .on_click(move |_, window, cx| on_no(false, window, cx)),
                                 ),
                             )
                             .child(
@@ -63,7 +89,7 @@ impl Question {
                                         .label(self.yes)
                                         .with_variant(self.yes_variant)
                                         .track_focus(&focus)
-                                        .on_click(move |_, window, cx| on_click(window, cx)),
+                                        .on_click(move |_, window, cx| on_yes(true, window, cx)),
                                 ),
                             ),
                     )
@@ -79,7 +105,7 @@ mod tests {
     use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
 
     use crate::test_app::{TestApp, bounds, click, press};
-    use crate::views::note_actions::confirm_delete_note;
+    use crate::views::note_actions::confirm_delete_notes;
 
     /// Asks whether to delete the first of two notes. Returns whether both are there after
     /// `answer`.
@@ -90,7 +116,7 @@ mod tests {
         let app = TestApp::start(&["one", "two"], cx);
         let main = app.open_main(cx);
         cx.update_window(main, |_, window, cx| {
-            confirm_delete_note(app.notes[0], window, cx);
+            confirm_delete_notes(vec![app.notes[0]], window, cx);
         })
         .expect("the main window is open");
         cx.run_until_parked();

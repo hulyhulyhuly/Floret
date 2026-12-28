@@ -34,8 +34,8 @@ use crate::platform_runtime::{configured_hotkey, configured_hotkey_mut};
 /// as Escape with nothing to dismiss.
 const PASSED_ON_BY_TEXT_FIELDS: [&str; 2] = ["escape", "secondary-enter"];
 
-/// Looks for text in the note while one is edited, and for notes everywhere else in the
-/// main window.
+/// Looks for text in the note while one is edited, and otherwise for whatever the window
+/// has a search for.
 const SEARCH_KEY: &str = "secondary-f";
 
 /// Something that keys can be chosen for.
@@ -377,7 +377,7 @@ impl Keymap {
             }
             // Keys that work in the whole app come before those of a text field.
             let is_passed_on = scope != Scope::App && PASSED_ON_BY_TEXT_FIELDS.into_iter().any(is)
-                || scope == Scope::Main && is(SEARCH_KEY);
+                || matches!(scope, Scope::Main | Scope::Settings) && is(SEARCH_KEY);
             if is_passed_on {
                 None
             } else if self.in_text_fields.contains(key) {

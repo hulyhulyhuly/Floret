@@ -22,7 +22,7 @@ Floret keeps your notes as plain Markdown files on your own disk and puts them
 where you need them: in a three-pane workspace, in quick-capture windows, or
 as floral paper tiles on your desktop. The whole UI is rendered natively by
 GPUI (Direct3D 11 on Windows, Metal on macOS, wgpu on Linux) through
-[`gpui-kit`](https://crates.io/crates/gpui-kit) 1.0.0. There is no embedded
+[`gpui-kit`](https://crates.io/crates/gpui-kit). There is no embedded
 browser engine anywhere in the stack.
 
 **[Download the latest release](https://github.com/hulyhulyhuly/floret/releases/latest)**
@@ -48,37 +48,51 @@ and see [Install](#install) for what to do with it.
 
 ### Markdown workspace
 
-- **Three view modes**: *Edit*, *Split* (the preview follows your typing) and
-  *Preview*, switchable with `Ctrl/Cmd+1`, `+2` and `+3`.
+- **Three view modes**: *Edit*, *Split* (the preview follows your typing, and both
+  sides scroll together) and *Preview*, switchable with `Ctrl/Cmd+1`, `+2` and `+3`.
+- **Help while typing**: `Enter` goes on with lists, tasks and quotes, `Tab` moves items
+  in and walks through the cells of a table, and `[[` offers the notes to link to.
+  Every note keeps its own cursor, place and steps for undo.
 - **GitHub-Flavored Markdown** parsed by [markdown-rs](https://crates.io/crates/markdown):
   tables, task lists, strikethrough and autolinks. YAML/TOML front matter is
-  hidden from the preview and from derived note titles.
-- **Interactive task checkboxes**: clicking a checkbox in the preview flips
-  `[ ]` ⇄ `[x]` in the source. Only that single byte changes, so your
-  indentation, list markers and `\r\n` line endings survive untouched.
-- **GitHub Alerts**: `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`,
-  `> [!WARNING]` and `> [!CAUTION]` render as tinted callouts with an icon and
-  a localized title.
+  hidden from the preview and from derived note titles. A line break in a note is
+  shown as one, unless you turn off *Settings → Editor → Keep Line Breaks*.
+- **Tasks without the editor**: clicking a checkbox in the preview, on a tile or on a
+  board flips `[ ]` ⇄ `[x]` in the source. Only that single byte changes, so your
+  indentation, list markers and `\r\n` line endings survive untouched. The plus below a
+  list adds tasks to it, one after the other. *Tasks* in the menu of a note takes out
+  what is done, or unticks everything.
+- **Callouts**: GitHub's alerts (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`,
+  `> [!WARNING]` and `> [!CAUTION]`) and those of Obsidian, such as
+  `> [!faq] A title`, render as tinted boxes with an icon and a title.
+- **Sections that can be folded**: `<details>` with a `<summary>`, or a callout with a
+  sign behind its kind: `> [!NOTE]- Title` is closed at first, and `> [!NOTE]+ Title` is
+  open. A click on the heading opens and closes it in the preview, on tiles and on
+  boards, and leaves the note as it is. The toolbar has a button that puts lines into a
+  section.
 - **Links between notes**: write `[[Title of a note]]`, or `[[Title|other words]]`,
   or paste what *Copy Link* in the menu of a note gives you, which keeps leading there
   when the title changes. `Ctrl/Cmd+L` links a note to any other one without a change
   to its text. The status bar shows the linked notes, in both directions.
 - **Boards**: lay notes out in the main window (`Ctrl/Cmd+4`). Each one has a card,
   the links between notes are lines, and a line dragged from the dot of a card to
-  another one links the two. Frames keep cards together, and *Tidy Up* arranges
-  them by their links. Boards go to Obsidian and other programs, and come back, as
-  [JSON Canvas](https://jsoncanvas.org) files.
-- **Command palette / quick switcher** (`Ctrl/Cmd+J`): fuzzy search over notes
-  and built-in commands. Start with `>` to list commands only.
+  another one links the two. Double-click a card to edit its note, or its lower right
+  corner to make it as large as the note, and it stays that way when the text changes.
+  Text, images and files that you paste or drop there become notes. Frames keep cards
+  together, and *Tidy Up* arranges them by their links. Boards go to Obsidian and other
+  programs, and come back, as [JSON Canvas](https://jsoncanvas.org) files.
+- **Command palette / quick switcher** (`Ctrl/Cmd+J`): fuzzy search over the names of
+  notes and built-in commands, and the whole text of all notes. Start with `>` to list
+  commands only.
 - **Task progress badges**: notes with checklists show how many tasks are done,
   in the sidebar and, where there is room, in tile headers.
 - **Syntax-highlighted code blocks** powered by [syntect](https://crates.io/crates/syntect).
 - **Optional raw HTML rendering** (on by default, toggle in *Settings →
   Editor*).
 - **Copyable rendered text**: preview text is selectable across blocks, not
-  just inside one paragraph.
+  just inside one paragraph. `Ctrl/Cmd+F` finds something in it.
 - **Formatting toolbar**: bold, italic, strikethrough, inline code, headings,
-  bullet/ordered/task lists, blockquotes, code blocks, links and tables.
+  bullet/ordered/task lists, blockquotes, code blocks, links, tables and sections.
   Inline and line formats toggle, so applying one again removes it.
 - **Auto-save** after a configurable idle delay (150–5000 ms), plus on blur,
   on `Ctrl/Cmd+S`, when switching notes, when a window closes and on quit.
@@ -88,7 +102,8 @@ and see [Install](#install) for what to do with it.
 
 - **Desktop tiles**: any note can open in its own small window with a compact
   drag header. It shows the live title, the note's color, layer toggles, *open
-  in main window* and *close*.
+  in main window* and *close*. In a narrow tile, the title comes first, and a menu has
+  the rest. A right click opens it, too.
 - **Floral stationery palette**: twelve paper colors, from Buttercup and Sage
   leaf to Poppy and Lily of the valley, each with light and dark variants. Tiles
   and quick notes show the color as a single dot: rest the pointer on it, or
@@ -99,30 +114,40 @@ and see [Install](#install) for what to do with it.
   stay in the palette. *Settings → Appearance → Paper Tint* makes all papers
   paler or stronger.
 - **Translucency**: tile opacity is adjustable from 40 % to 100 %.
-- **Window layers**: keep a tile *always on top*, or *pin it to the desktop*
-  beneath your other windows (Windows and macOS, see [Platform support](#platform-support)).
+- **Window layers**: keep a tile *always on top*, or *at the bottom*, beneath your other
+  windows (Windows and macOS, see [Platform support](#platform-support)).
 - **Geometry persistence**: tiles remember their position and size, and the
-  tiles that were open when you quit reopen at the next launch.
+  tiles that were open when you quit reopen at the next launch. A new one goes where
+  there is room, and never right on top of another.
 - **Inline editing**: double-click a tile to edit it in place (configurable).
   Tiles show rendered Markdown with clickable tasks, or plain text if you
   prefer.
 - **Roll-up**: shrink a tile to its header bar by double-clicking the title or
   pressing `Ctrl/Cmd+Shift+S`; the same again restores its height.
+- **Undo for tiles, too**: `Ctrl/Cmd+Z` brings a tile back to where it was before you
+  moved, resized or rolled it up, or put it into a window with others, and
+  `Ctrl/Cmd+Y` does it again. That you have linked, gathered or stacked tiles can be
+  taken back from each of them. Every window has a history of its own until Floret
+  quits. While you edit the note, the keys are about its text. On Linux, a tile gets its
+  size back, but stays where it is.
 - **Several tiles in one window**, below each other or behind tabs. Hold a tile over
   another one for a moment and let go (Windows and macOS): in the middle for tabs, at
   the top or the bottom for a stack; the other tile shows what would happen. Or
   right-click the title of a tile and choose *Add a Note to This Window…*. Drag a tab
   or the header of a note to another place, or out of the window to give it its own
-  again. The button with the two shapes switches between a stack and tabs.
+  again. The button with the two shapes switches between a stack and tabs. A window that
+  is closed as a whole comes back as a whole.
 - **Links between tiles**: drag the link icon at the bottom of a tile onto another
-  one. Linked tiles light up together and open each other, and the menu of the icon
-  gathers them side by side. A rolled-up tile has a badge with the number of its
-  links instead.
+  one. Linked tiles light up together and open each other. `Ctrl/Cmd+Shift+L` gathers
+  them side by side (Windows and macOS), and `Ctrl/Cmd+Shift+K` stacks them in one
+  window. Both are in the menu of the icon, too. A rolled-up tile has a badge with the
+  number of its links instead.
 - **Snapping**: a tile that you let go near another one, or near the edge of the
   screen, lines up with it (Windows and macOS).
 - **Quick notes**: a small capture window, opened from the tray, a global
   shortcut or `Ctrl/Cmd+Shift+N`, with the note's color and category in its
-  header. A quick note you leave empty is discarded when its window closes.
+  header. It is named after its first line. One that you leave empty is gone when its
+  window closes, and `Ctrl/Cmd+Shift+Backspace` discards any other.
 
 What you do not want, you can switch off: links, snapping and dragging tiles together
 under *Settings → Desktop Tiles*, boards under *Settings → General*.
@@ -139,22 +164,27 @@ under *Settings → Desktop Tiles*, boards under *Settings → General*.
   a case-insensitive search with phrases, exclusions and filters (see
   [Search and tags](#search-and-tags)). Add a category in the sidebar or from
   the category menu of any note. Pinned notes sort first.
+- **Several notes at once**: select them in the list with `Ctrl/Cmd`, `Shift` or
+  `Ctrl/Cmd+A` to color, file, pin, export or delete them. Drag notes onto a category
+  to file them.
 - **Tags**: write `#tag` in a note or list `tags:` in its front matter. The
-  sidebar lists the tags in use; click one to filter by it.
+  sidebar lists the tags in use; click one there, or in a note, to filter by it.
 - **Live reload**: edits made to the files by other programs (an editor, Git, a
   sync tool) show up in the running app.
-- **Import and export**: import `.md`, `.markdown` or `.txt` files (or pass
-  one on the command line) and export any note as pure Markdown.
-- **Images**: paste an image from the clipboard (`Ctrl/Cmd+Shift+V`) and it is
-  stored as `images/<uuid>.<ext>` and linked with a relative path. *Settings →
-  Storage* can move images that no note references any more to the OS trash.
+- **Import and export**: import `.md`, `.markdown` or `.txt` files, as many as you like:
+  choose them, drop them into the window, or pass one on the command line. Export any
+  note as pure Markdown, or all of them into folders by category, with their images.
+- **Images**: paste an image from the clipboard (`Ctrl/Cmd+Shift+V`) or drop it into the
+  text, and it is stored as `images/<uuid>.<ext>` and linked with a relative path.
+  *Settings → Storage* can move images that no note references any more to the OS trash.
 - **Version history**: changing a note keeps the text it replaces, so an
   overwritten note can be brought back, also after an edit by a script or an AI
-  agent. Open it from a note's context menu or the command palette. The 50
-  newest versions of each note are kept (at most 4 MiB); while you type, Floret
-  keeps one every 10 minutes.
-- **Deleting is recoverable**: deleted notes go to the OS trash or Recycle
-  Bin. Their version history does not; it is deleted at once.
+  agent. Open it from a note's context menu or the command palette. It marks what is
+  different in the note now. The 50 newest versions of each note are kept (at most
+  4 MiB); while you type, Floret keeps one every 10 minutes.
+- **Deleting is recoverable**: a button brings a deleted note back at once. Later, it is
+  in the OS trash or Recycle Bin, in a folder with its title. Restore that, and Floret has
+  the note again, with its category, its color and its earlier versions.
 - **Data folder migration**: move the whole library to another folder from
   *Settings → Storage*. Every file is copied and verified byte for byte, and
   the original is left untouched.
@@ -170,9 +200,11 @@ under *Settings → Desktop Tiles*, boards under *Settings → General*.
   [Add-ons](#add-ons)).
 - **Updates from inside the app**: Floret tells you about a new version, and
   installs it when you say so (see [Updates](#updates)).
-- **System tray** menu: *Open main window*, *New note*, *Show notes*,
-  *Hide notes*, *Settings* and *Quit*. Closing the main window can hide Floret
-  to the tray (on by default).
+- **System tray** menu: *Open Floret*, *New Quick Note*, *Show Notes*,
+  *Hide Notes*, *Settings* and *Quit*. Closing the main window can hide Floret
+  to the tray. It asks the first time.
+- **Goes on where you were**: the main window opens where it was, as large as it was, and
+  with the note and the view that it had.
 - **Keyboard shortcuts of your choice.** Every one can be changed in *Settings →
   Shortcuts*: the global ones, which work in every program, and those inside
   Floret. If something else has the keys, Floret says what, and asks before it
@@ -252,7 +284,7 @@ the UI hides those toggles rather than offering controls that do nothing.
 ## Install
 
 The [latest release](https://github.com/hulyhulyhuly/floret/releases/latest) has
-the files, under *Assets*. `<version>` stands for its number, such as `1.0.0`.
+the files, under *Assets*. `<version>` stands for its number, such as `1.1.0`.
 
 | Your computer | File |
 | --- | --- |
@@ -570,6 +602,9 @@ of them. Matching ignores case. The same syntax works in
 A `key:value` clause that is not listed, such as `12:30` or `std::io`, is
 searched as plain text.
 
+The words are marked in the list, in the text and in the preview of the notes that were
+found. `Enter` opens the first one, and `Down` leads to the list.
+
 Tags are part of the note's Markdown, not of the metadata sidecar:
 
 - **Inline**: `#tag` in prose, made of letters, digits, `-`, `_` and `/`,
@@ -605,6 +640,8 @@ floret-cli mcp [--read-only]
 - **For scripts**: `--json` prints results on stdout and errors on stderr as JSON,
   and the [exit code](docs/AGENT_GUIDE.md#6-shared-error-codes) says what kind of
   error it was.
+- **Text from other programs**: `note create` takes what is piped in, but waits no longer
+  than two seconds for it to begin. With `--stdin` it waits for as long as it takes.
 - **Ids**: a note is named by its UUID or by a unique prefix of at least 4 hex
   digits. Store the full `id`, not the `short_id`.
 - **No lost edits**: with `--if-unmodified-since`, a command refuses to change a
@@ -641,8 +678,11 @@ default they are:
 | `Ctrl/Cmd+Q` | Quit | Anywhere |
 | `Ctrl/Cmd+J` | Command palette / quick switcher | Main window |
 | `Ctrl/Cmd+1` / `2` / `3` | Edit / Split / Preview | Main window |
-| `Ctrl/Cmd+F` | Search notes (find in note while the editor has focus) | Main window |
+| `Ctrl/Cmd+F` | Search notes (find in the note while its text or preview has the focus) | Main window |
+| `Ctrl/Cmd+F` | Search the settings | Settings |
 | `Alt+Up` / `Alt+Down` | Previous / next note in sidebar | Main window |
+| `Up` / `Down`, with `Shift` or `Ctrl/Cmd+A` to select | Go through the notes | List of notes |
+| `Enter` / `Delete` | Go on to the text / delete what is selected | List of notes |
 | `F2` | Focus note title | Main window |
 | `Ctrl/Cmd+\` | Toggle sidebar | Main window |
 | `Ctrl/Cmd+P` | Pin or unpin note | Main window |
@@ -659,8 +699,11 @@ default they are:
 | `Esc` | Finish inline editing | Desktop tile |
 | `Ctrl/Cmd+Enter` | Open in main window | Desktop tile |
 | `Ctrl/Cmd+Shift+S` | Roll tile up or down | Desktop tile |
+| `Ctrl/Cmd+Z` / `Ctrl/Cmd+Y` | Undo / redo moving, resizing and linking (when viewing) | Desktop tile |
+| `Ctrl/Cmd+Shift+L` | Gather linked tiles side by side (when viewing) | Desktop tile |
+| `Ctrl/Cmd+Shift+K` | Stack linked tiles in one window (when viewing) | Desktop tile |
 | `Ctrl/Cmd+Shift+P` | Toggle always on top | Desktop tile |
-| `Ctrl/Cmd+Shift+D` | Toggle pin to desktop | Desktop tile |
+| `Ctrl/Cmd+Shift+D` | Toggle keep at bottom | Desktop tile |
 | `Ctrl/Cmd+Alt+=` / `-` | Increase / decrease tile opacity | Desktop tile |
 | `Ctrl/Cmd+Shift+M` | Toggle Markdown rendering on tiles | Desktop tile |
 | `Ctrl/Cmd+Shift+A` | Add a note to the window | Desktop tile |
@@ -676,12 +719,16 @@ default they are:
 | `A` / `F` | Add notes / put a frame around the selection | Board |
 | `←` `→` `↑` `↓`, with `Shift` further | Move the selection, or the board if nothing is selected | Board |
 | `Shift`+click, `Shift`+drag / `Ctrl/Cmd+A` | Select several cards / everything | Board |
+| `Ctrl/Cmd+V` | Make a note of what was copied | Board |
 | `Delete` | Take cards off the board, remove a frame or a link | Board |
 | `Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` | Undo / redo | Board |
 | `Ctrl/Cmd`+wheel, `+` / `-` / `0` / `1` | Zoom / larger / smaller / natural size / show everything | Board |
 | `Ctrl/Cmd+Enter` / `Esc` | Save & close (discards if empty) | Quick note |
 | `Ctrl/Cmd+Shift+T` | Pin quick note as a desktop tile | Quick note |
 | `Ctrl/Cmd+Shift+O` | Open quick note in main window | Quick note |
+| `Ctrl/Cmd+Shift+Backspace` | Discard the quick note | Quick note |
+| `Enter` / `Tab` / `Shift+Tab` | Go on with a list or a quote / move an item in / out | Editor |
+| `Tab` / `Shift+Tab` | Next / previous cell of a table | Editor |
 | `Ctrl/Cmd+S` | Save now | Editor, main window |
 | `Ctrl/Cmd+B` / `I` / `Shift+X` | Bold / italic / strikethrough | Editor |
 | ``Ctrl+` `` / `Ctrl/Cmd+Shift+K` | Inline code / code block (inline code uses `Ctrl` on every OS) | Editor |
@@ -719,13 +766,16 @@ copies use `%APPDATA%\floret` instead:
   build`. An empty folder `data` next to the program changes the latter.
 
 `FLORET_HOME` overrides both rows of the table. You can also move the notes alone to
-any folder, in *Settings → Storage*. Inside the data folder:
+any folder, in *Settings → Storage*. Next to the settings, `session.json` has what
+Floret remembers of the last time, such as the place of the main window. Inside the data
+folder:
 
 ```text
 notes/<uuid>.md       note body (plain Markdown)
 meta/<uuid>.json      metadata sidecar (color, geometry, category, pin, ...)
 images/<uuid>.<ext>   pasted or imported images, referenced as images/<file>
 history/<uuid>.jsonl  earlier texts of a note (deleted together with it)
+deleted/<title>/      a note on its way to the trash, or back from there
 boards/<uuid>.json    a board: where the cards of its notes and its frames are
 categories.json       category list (so empty categories persist)
 tile_groups.json      which tiles share a window
@@ -788,6 +838,10 @@ Floret is an independent, ground-up rewrite in pure Rust on GPUI, with no
 WebView. It contains no source code, stylesheets, artwork or translations from
 Floral Notepaper. See [NOTICE](NOTICE) for details and for third-party
 attributions, such as the bundled [Lucide](https://lucide.dev) icons.
+
+The *Kohaku Gems* theme takes its colors and its name from
+[KohakuTerrarium](https://github.com/Kohaku-Lab/KohakuTerrarium) by
+[Kohaku-Lab](https://github.com/Kohaku-Lab).
 
 Floret also stands on the shoulders of [GPUI](https://www.gpui.rs/) and
 [gpui-component](https://github.com/longbridge/gpui-component) (through

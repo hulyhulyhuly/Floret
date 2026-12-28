@@ -11,9 +11,11 @@ use super::changes::frame_around;
 use super::drag::card_around;
 use super::scene::Target;
 use super::{BoardEvent, BoardView};
+use crate::actions::PasteOnBoard;
 use crate::assets::Lucide;
 use crate::text::{AppText, tr_app};
-use crate::views::note_actions::{TextPrompt, note_menu, prompt_for_text};
+use crate::views::note_actions::notes_menu;
+use crate::views::text_prompt::TextPrompt;
 
 /// A handler of a menu item that does something with the board.
 pub(super) fn act(
@@ -59,6 +61,12 @@ fn ground_items(
             })),
     )
     .item(
+        PopupMenuItem::new(tr_app(cx, AppText::PasteOnBoard))
+            .icon(Icon::new(Lucide::ClipboardPaste))
+            .action(Box::new(PasteOnBoard))
+            .on_click(act(view, move |this, _, cx| this.paste(place, cx))),
+    )
+    .item(
         PopupMenuItem::new(tr_app(cx, AppText::AddNotesToBoard))
             .icon(Icon::new(Lucide::ListPlus))
             .on_click(act(view, |_, _, cx| cx.emit(BoardEvent::ChooseNotes))),
@@ -89,7 +97,8 @@ fn ground_items(
     )
 }
 
-/// What can be done to the card, and then to its note.
+/// What can be done to the card, and then to its note. If it is one of several that are
+/// selected, it is about all of them.
 fn card_items(
     menu: PopupMenu,
     view: &Entity<BoardView>,
@@ -99,8 +108,21 @@ fn card_items(
 ) -> PopupMenu {
     let this = view.read(cx);
     let is_one_of_several = this.is_one_of_several(Target::Card(note));
+    let notes = if is_one_of_several {
+        this.selected_notes().to_vec()
+    } else {
+        vec![note]
+    };
+    let is_whole = this.are_whole(&notes);
     let missing_links = this.missing_links(note, cx);
     let shares_window = this.app.read(cx).tile_group(note).is_some();
+    let fitted = notes.clone();
+    let show_whole = PopupMenuItem::new(tr_app(cx, AppText::ShowWholeCard))
+        .icon(Icon::new(Lucide::Scaling))
+        .checked(is_whole)
+        .on_click(act(view, move |this, _, cx| {
+            this.toggle_whole_cards(&fitted, cx);
+        }));
     let several = |menu: PopupMenu| {
         menu.item(
             PopupMenuItem::new(tr_app(cx, AppText::TidyUpBoard))
@@ -144,6 +166,7 @@ fn card_items(
         single(menu)
     };
     let menu = menu
+        .item(show_whole)
         .item(
             PopupMenuItem::new(tr_app(cx, AppText::FrameSelection))
                 .icon(Icon::new(Lucide::SquareDashed))
@@ -156,11 +179,7 @@ fn card_items(
                 .icon(Icon::new(Lucide::Close))
                 .on_click(act(view, |this, _, cx| this.remove_selection(cx))),
         );
-    if is_one_of_several {
-        menu
-    } else {
-        note_menu(menu.separator(), note, window, cx)
-    }
+    notes_menu(menu.separator(), notes, window, cx)
 }
 
 fn frame_items(menu: PopupMenu, view: &Entity<BoardView>, frame: FrameId, cx: &App) -> PopupMenu {
@@ -225,19 +244,19 @@ impl BoardView {
             return;
         };
         let prompt = TextPrompt {
-            title: tr_app(cx, AppText::FrameTitle),
+            title: tr_app(cx, AppText::FrameTitle).into(),
             placeholder: "",
             ok: tr_app(cx, AppText::Save),
             initial,
             may_be_blank: true,
         };
         let view = cx.entity().downgrade();
-        prompt_for_text(prompt, window, cx, move |title, cx| {
-            let change = |this: &mut Self, cx: &mut Context<Self>| {
-                this.change(|board| board.rename_frame(frame, title), cx)
+        prompt.ask(window, cx, move |title, cx| {
+            let rename = |this: &mut Self, cx: &mut Context<Self>| {
+                this.change_name(|board| board.rename_frame(frame, title), cx)
             };
             // With the view gone, there is no frame to rename any more.
-            view.update(cx, change).map_or(true, |done| done.is_some())
+            view.update(cx, rename).unwrap_or(Ok(()))
         });
     }
 
@@ -251,14 +270,16 @@ impl BoardView {
             return;
         };
         let prompt = TextPrompt {
-            title: tr_app(cx, AppText::EditLinkLabel).trim_end_matches('…'),
+            title: tr_app(cx, AppText::EditLinkLabel)
+                .trim_end_matches('…')
+                .into(),
             placeholder: tr_app(cx, AppText::LinkLabel),
             ok: tr_app(cx, AppText::Save),
             initial: link.label.clone().unwrap_or_default(),
             may_be_blank: true,
         };
         let app = self.app.clone();
-        prompt_for_text(prompt, window, cx, move |label, cx| {
+        prompt.ask(window, cx, move |label, cx| {
             app.update(cx, |state, cx| state.label_link(&link, label, cx))
         });
     }

@@ -77,6 +77,7 @@ impl BoardView {
     pub(super) fn render_picture(
         &self,
         viewport: Viewport,
+        shows_text: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -95,7 +96,7 @@ impl BoardView {
         }
         let cards = self.scene.cards.iter();
         for (note, area) in cards.filter(|(_, area)| area.overlaps(sight)) {
-            picture.extend(self.render_card(*note, *area, viewport, window, cx));
+            picture.extend(self.render_card(*note, *area, viewport, shows_text, window, cx));
         }
         self.render_handles(viewport, &mut picture, cx);
         self.render_drag(viewport, &mut picture, cx);

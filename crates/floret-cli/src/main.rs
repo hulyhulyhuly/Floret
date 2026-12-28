@@ -11,22 +11,29 @@ mod output;
 mod setup;
 
 use std::ffi::OsString;
-use std::io::{self, IsTerminal as _, Read};
+use std::io::{self, BufRead as _, IsTerminal as _, Read};
 use std::process::ExitCode;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use clap::Parser as _;
 use floret_mcp::{ChangeEvent, McpService, ServiceOptions};
 use floret_platform::single_instance::InstanceMessage;
 use tracing_subscriber::EnvFilter;
 
-use crate::args::{Cli, Command, NoteCommand, SetupCommand};
+use crate::args::{Cli, Command, CreateArgs, NoteCommand, SetupCommand};
 use crate::commands::CommandOutput;
 use crate::context::{Context, NotifyMode};
 use crate::error::{CliError, CliResult, ErrorKind};
 
+/// How long `note create` waits for a text that somebody may have piped in without
+/// `--stdin`. With that, it waits for as long as it takes.
+const PIPE_PATIENCE: Duration = Duration::from_secs(2);
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
-    let cli = match parse_cli(&args) {
+    let mut cli = match parse_cli(&args) {
         Ok(cli) => cli,
         Err(code) => return code,
     };
@@ -46,10 +53,48 @@ fn main() -> ExitCode {
         };
     }
 
-    let stdin = io::stdin();
-    let is_tty = stdin.is_terminal();
-    let mut stdin = stdin.lock();
-    run_parsed(cli, &mut stdin, is_tty)
+    let is_tty = io::stdin().is_terminal();
+    if !is_tty && let Some(create) = create_without_body(&mut cli.command) {
+        match has_piped_text(PIPE_PATIENCE) {
+            Some(has_text) => create.body.stdin = has_text,
+            None if create.title.is_none() => {
+                let error = CliError::usage(
+                    "nothing to write: pass --title, --body or --body-file, or --stdin to wait for text that is piped in",
+                );
+                return report_error(&error, cli.json);
+            }
+            None => {
+                if !cli.json {
+                    output::stderr(
+                        "floret-cli: nothing has been piped in yet; pass --stdin to wait for it\n",
+                    );
+                }
+                // Not stdin, which is still being waited for.
+                return run_parsed(cli, &mut io::empty(), is_tty);
+            }
+        }
+    }
+    run_parsed(cli, &mut io::stdin().lock(), is_tty)
+}
+
+fn create_without_body(command: &mut Command) -> Option<&mut CreateArgs> {
+    match command {
+        Command::Note(NoteCommand::Create(args)) if !args.body.is_given() => Some(args),
+        _ => None,
+    }
+}
+
+/// Whether text is piped into this program. `None` if nobody has written any for as long as
+/// `patience`, nor closed the pipe: programs that start others often leave it open and do
+/// neither, so to read until its end could take forever. The text itself stays in stdin.
+fn has_piped_text(patience: Duration) -> Option<bool> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        // Whoever reads the text comes across an error again, and reports it.
+        let is_empty = io::stdin().lock().fill_buf().is_ok_and(<[u8]>::is_empty);
+        sender.send(!is_empty).ok();
+    });
+    receiver.recv_timeout(patience).ok()
 }
 
 fn parse_cli(args: &[OsString]) -> Result<Cli, ExitCode> {
@@ -193,7 +238,7 @@ fn command_reads_stdin(command: &Command) -> bool {
     matches!(
         command,
         Command::Note(
-            NoteCommand::Create(args::CreateArgs {
+            NoteCommand::Create(CreateArgs {
                 body: args::BodySource { stdin: true, .. },
                 ..
             }) | NoteCommand::Update(args::UpdateArgs {

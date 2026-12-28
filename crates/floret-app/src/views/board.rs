@@ -7,8 +7,9 @@
 //! well, and nothing is lost with a board.
 //!
 //! What is drawn ([`picture`]) hears nothing of the pointer. One surface on top of it
-//! does, and asks the [`Scene`] what is there ([`drag`]). What can be done to the board is
-//! in [`changes`], and the ways there are keys (below), the [`header`] and [`menus`].
+//! does, and asks the [`Scene`] what is there ([`drag`]), and the texts of the cards what in
+//! them ([`spots`]). What can be done to the board is in [`changes`], [`fitting`] and
+//! [`pasting`], and the ways there are keys (below), the [`header`] and [`menus`].
 //!
 //! The [main window](crate::views::main_window) shows the board, and next to it the note
 //! that is being edited.
@@ -17,11 +18,14 @@ mod cards;
 mod changes;
 mod curve;
 mod drag;
+mod fitting;
 mod header;
 mod menus;
+mod pasting;
 mod picture;
 mod scaled;
 mod scene;
+mod spots;
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]
@@ -31,18 +35,20 @@ mod viewport;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use floret_core::boards::{Area, BoardId, Camera, MAX_ZOOM, MIN_ZOOM};
+use floret_core::boards::{Area, Board, BoardId, Camera, MAX_ZOOM, MIN_ZOOM};
 use floret_core::model::NoteId;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
     App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
-    Subscription, Task, Window, div,
+    IntoElement, ParentElement as _, Pixels, Point, Render, Size, Styled as _, Subscription, Task,
+    Window, div,
 };
 
 use self::cards::CardText;
 use self::drag::Drag;
+use self::fitting::Fitting;
 use self::scene::{Moves, Scene, Selection, Target};
+use self::spots::CardSpot;
 use self::viewport::Viewport;
 use crate::actions::{
     AddNotesToBoard, BOARD_CONTEXT, ClearSelection, FitBoard, FrameSelection, MagnifyBoard,
@@ -76,37 +82,22 @@ pub(crate) enum BoardEvent {
     ChooseNotes,
 }
 
-/// A note that is dragged from the list onto the board.
-#[derive(Debug, Clone)]
-pub(crate) struct DraggedNote {
-    pub id: NoteId,
-    pub title: SharedString,
-}
-
-/// What a dragged note looks like on its way.
-impl Render for DraggedNote {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .max_w(crate::theme::ui_rems(220.))
-            .px_2()
-            .py_1()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .text_sm()
-            .truncate()
-            .child(self.title.clone())
-    }
+/// Where the user has looked last.
+#[derive(Debug, Clone, Copy, Default)]
+struct Look {
+    camera: Camera,
+    /// How large the board was in the window when it was last seen like this.
+    room: Size<Pixels>,
 }
 
 pub(crate) struct BoardView {
     app: Entity<AppState>,
     /// The board that all of this belongs to.
     board: Option<BoardId>,
+    /// What is in sight. That is somewhere else than `look` while there is too little room
+    /// for the selected card there.
     camera: Camera,
+    look: Look,
     /// The zoom that the user has asked for. That of the camera is the closest one there
     /// is, so many small steps would get nowhere with it.
     zoom: f32,
@@ -118,11 +109,20 @@ pub(crate) struct BoardView {
     scene: Scene,
     cards: HashMap<NoteId, CardText>,
     selection: Selection,
-    /// What is under the pointer while no button is held.
+    /// What is under the pointer while no button is held, and in the text of a card.
     hover: Target,
+    hovered_spot: Option<CardSpot>,
     drag: Option<Drag>,
+    /// What the last click has done something with.
+    used_spot: Option<CardSpot>,
     /// Where things are on their way to another place, which is not stored yet.
     moves: Moves,
+    /// The cards whose notes are being measured, and how many changes there were to the board
+    /// before those that belong together with their new sizes.
+    fittings: Vec<Fitting>,
+    steps_before_fitting: usize,
+    /// How high cards are that follow their notes, as far as that has been worked out.
+    heights: HashMap<NoteId, f32>,
     /// What the menu was opened for, and at which point of the board.
     menu_target: (Target, (f32, f32)),
     focus_handle: FocusHandle,
@@ -155,6 +155,7 @@ impl BoardView {
             app,
             board: None,
             camera: Camera::default(),
+            look: Look::default(),
             zoom: 1.,
             bounds: Bounds::default(),
             is_unseen: false,
@@ -162,8 +163,13 @@ impl BoardView {
             cards: HashMap::new(),
             selection: Selection::default(),
             hover: Target::Board,
+            hovered_spot: None,
             drag: None,
+            used_spot: None,
             moves: Moves::default(),
+            fittings: Vec::new(),
+            steps_before_fitting: 0,
+            heights: HashMap::new(),
             menu_target: (Target::Board, (0., 0.)),
             focus_handle: cx.focus_handle(),
             camera_save: None,
@@ -198,11 +204,18 @@ impl BoardView {
             let camera = open.and_then(|(_, camera)| camera);
             self.is_unseen = camera.is_none();
             self.camera = camera.unwrap_or_default();
+            self.look = Look {
+                camera: self.camera,
+                room: self.bounds.size,
+            };
             self.zoom = self.camera.zoom;
             self.selection = Selection::default();
             self.hover = Target::Board;
+            self.hovered_spot = None;
             self.drag = None;
             self.moves = Moves::default();
+            self.fittings.clear();
+            self.heights.clear();
             // What is still to be stored is of the other board.
             self.camera_save = None;
             self.moves_save = None;
@@ -219,7 +232,7 @@ impl BoardView {
             Scene::new(
                 board,
                 &state.links_between(&notes),
-                &self.moves,
+                &self.unstored_places(board),
                 |note| state.note(note).is_some(),
                 &self.selection.cards,
             )
@@ -230,6 +243,25 @@ impl BoardView {
             self.cards.retain(|note, _| shown.contains(note));
         }
         cx.notify();
+    }
+
+    /// Where things are somewhere else than `board` says.
+    fn unstored_places(&self, board: &Board) -> Moves {
+        let mut places = self.moves.clone();
+        let whole = board
+            .cards()
+            .iter()
+            .filter(|card| card.size_before.is_some());
+        for card in whole {
+            if let Some(height) = self.heights.get(&card.note) {
+                let area = Area {
+                    height: *height,
+                    ..card.area
+                };
+                places.cards.entry(card.note).or_insert(area);
+            }
+        }
+        places
     }
 
     /// Stores what has not been stored yet.
@@ -249,14 +281,27 @@ impl BoardView {
     }
 
     /// The board has got more room in the window, or less. The card that is selected stays
-    /// in sight, for example when its note is opened next to the board.
+    /// in sight, for example when its note is opened next to the board. When that is closed,
+    /// everything is where it was.
     fn set_bounds(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         let selected = self.single_card().and_then(|note| self.scene.card(note));
         let sight = self.viewport(cx).in_sight();
         self.bounds = bounds;
         self.see_if_unseen(cx);
-        if let Some(area) = selected.filter(|area| area.overlaps(sight)) {
-            self.bring_into_sight(area, cx);
+        let Look { camera, room } = self.look;
+        let has_room = bounds.size.width >= room.width && bounds.size.height >= room.height;
+        self.camera = match selected.filter(|area| area.overlaps(sight)) {
+            Some(area) if !has_room => {
+                let looking = Viewport {
+                    camera,
+                    ..self.viewport(cx)
+                };
+                looking.with_in_sight(area)
+            }
+            _ => camera,
+        };
+        if self.camera == camera {
+            self.look.room = bounds.size;
         }
         cx.notify();
     }
@@ -274,6 +319,10 @@ impl BoardView {
             return;
         }
         self.camera = camera;
+        self.look = Look {
+            camera,
+            room: self.bounds.size,
+        };
         self.camera_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
             this.update(cx, |this, cx| this.save_camera(cx)).ok();
@@ -286,7 +335,7 @@ impl BoardView {
         // Else all of it would come into sight the next time, and not what is now.
         let is_first_look = !self.is_unseen && board.is_some_and(|board| board.camera.is_none());
         if self.camera_save.take().is_some() || is_first_look {
-            let camera = self.camera;
+            let camera = self.look.camera;
             self.app.update(cx, |state, _| state.save_camera(camera));
         }
     }
@@ -356,6 +405,11 @@ impl BoardView {
         }
     }
 
+    /// The notes whose cards are selected.
+    pub fn selected_notes(&self) -> &[NoteId] {
+        &self.selection.cards
+    }
+
     /// Selects the card of a note and brings it into sight. `false` if it has none.
     pub fn show_note(&mut self, note: NoteId, cx: &mut Context<Self>) -> bool {
         let Some(area) = self.scene.card(note) else {
@@ -410,16 +464,21 @@ impl BoardView {
             self.look_at(camera.sanitized(), cx);
             return;
         }
-        self.moves = self.scene.places_of(&moved).moved_by(offset);
         // Each press would be one step for "undo" otherwise.
+        self.move_for_now(self.scene.places_of(&moved).moved_by(offset), cx);
+        if let Some(area) = self.scene.bounds_of(&self.selection) {
+            self.bring_into_sight(area, cx);
+        }
+    }
+
+    /// Shows things where `moves` says. That is stored once it has been the same for a while.
+    fn move_for_now(&mut self, moves: Moves, cx: &mut Context<Self>) {
+        self.moves = moves;
         self.moves_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
             this.update(cx, |this, cx| this.store_moves(cx)).ok();
         }));
         self.refresh(cx);
-        if let Some(area) = self.scene.bounds_of(&self.selection) {
-            self.bring_into_sight(area, cx);
-        }
     }
 
     fn on_open_selection(
@@ -444,9 +503,8 @@ impl BoardView {
     /// Does what a double click on `target` does.
     fn open(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         match target {
-            Target::Card(note) | Target::CardCorner(note) | Target::Dot(note, _) => {
-                self.edit_note(note, cx);
-            }
+            Target::Card(note) | Target::Dot(note, _) => self.edit_note(note, cx),
+            Target::CardCorner(note) => self.toggle_whole_cards(&[note], cx),
             Target::Frame(frame) | Target::FrameCorner(frame) => {
                 self.prompt_frame_title(frame, window, cx);
             }
@@ -481,9 +539,11 @@ impl BoardView {
 impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = self.viewport(cx);
-        self.read_cards(viewport, cx);
+        let shows_text = self.shows_text(viewport, window, cx);
+        self.read_cards(viewport, shows_text, cx);
         let ground = self.render_ground(viewport, cx);
-        let picture = self.render_picture(viewport, window, cx);
+        let picture = self.render_picture(viewport, shows_text, window, cx);
+        let fittings = self.render_fittings(window, cx);
         let surface = self.render_surface(cx);
         v_flex()
             .size_full()
@@ -506,6 +566,7 @@ impl Render for BoardView {
             .on_action(cx.listener(|_, _: &AddNotesToBoard, _, cx| {
                 cx.emit(BoardEvent::ChooseNotes);
             }))
+            .on_action(cx.listener(Self::on_paste))
             .on_action(cx.listener(|this, _: &FrameSelection, window, cx| {
                 this.frame_selection(window, cx);
             }))
@@ -525,6 +586,7 @@ impl Render for BoardView {
                     .bg(cx.theme().background)
                     .child(ground)
                     .children(picture)
+                    .children(fittings)
                     .child(surface),
             )
     }
